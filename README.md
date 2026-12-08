@@ -30,6 +30,7 @@ ABI 2 · A6700 FW 2.00 — see [modules/README.md](modules/README.md) for load o
 | [video_modes](modules/video_modes/) | Switcher: 2K / 4K / 5.76K OpenGate, 6K 420, 1080p oversampled | [v0.1.3-test.1](https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.1.3-test.1) |
 | [pplut_still](modules/pplut_still/) | Picture Profile LUTs (PPLUT1–4) in still mode | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/pplut-still-v0.1.0-test.1) |
 | [shutter_angle](modules/shutter_angle/) | True shutter angle display & dial control (Movie / S&Q) | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/shutter-angle-v0.1.0-test.1) |
+| [handheld_assist](modules/handheld_assist/) | Real-time IBIS Hall-sensor stability assist box (60 Hz HUD, zero CP patches) | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/handheld-assist-v0.1.0-test.1) |
 
 ## Features
 

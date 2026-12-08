@@ -30,6 +30,7 @@ ABI 2 · A6700 FW 2.00 — 加载顺序与构建说明见 [modules/README.md](mo
 | [video_modes](modules/video_modes/) | 2K / 4K / 5.76K OpenGate、6K 420、1080p 超采模式切换 | [v0.1.3-test.1](https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.1.3-test.1) |
 | [pplut_still](modules/pplut_still/) | 静态照片模式开启 PP LUT（PPLUT1–4） | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/pplut-still-v0.1.0-test.1) |
 | [shutter_angle](modules/shutter_angle/) | 电影与 S&Q 真快门角度显示与拨盘控制 | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/shutter-angle-v0.1.0-test.1) |
+| [handheld_assist](modules/handheld_assist/) | 手持防抖实时指示框（只读 IBIS 霍尔传感器，60Hz 三色安全区） | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/handheld-assist-v0.1.0-test.1) |
 
 ## Features
 

@@ -1,0 +1,9 @@
+{
+  "name": "handheld_assist",
+  "description": "OM-System-style real-time IBIS Hall-sensor stability assist box for ILCE-6700 FW 2.00 (read-only CP DRAM telemetry, zero CP patches, 60 Hz damped HUD with green/yellow/red safe zone)",
+  "version": "0.1.0-test.1",
+  "abi": 2,
+  "devices": ["a6700"],
+  "modules": ["pilot_handheld_assist.so"],
+  "requires": ["pilot_menu_ui.so", "pilot_canvas.so"]
+}
