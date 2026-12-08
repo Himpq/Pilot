@@ -136,28 +136,6 @@
       }
     },
     {
-      "id": "handheld_assist",
-      "name": "Handheld IBIS Assist",
-      "version": "0.1.0-test.1",
-      "release_tag": "handheld-assist-v0.1.0-test.1",
-      "abi": 2,
-      "devices": ["a6700"],
-      "modules": ["pilot_handheld_assist.so"],
-      "requires": ["pilot_menu_ui.so", "pilot_canvas.so"],
-      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/handheld_assist",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/handheld-assist-v0.1.0-test.1",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/handheld-assist-v0.1.0-test.1/pilot_handheld_assist.so",
-      "size_bytes": 30360,
-      "sha256": "db9a99207631aa92d3ab95b2b76486aac3d5a4db89b5e587232d93368f44b314",
-      "description": "OM-System-style real-time IBIS Hall-sensor stability assist box (read-only CP DRAM telemetry, 60 Hz damped green/yellow/red safe zone, slow-shutter auto-show)",
-      "i18n": {
-        "zh-CN": {
-          "name": "手持防抖指示框 (Handheld IBIS Assist)",
-          "description": "实时读取五轴防抖霍尔传感器位移，60 Hz 绿/黄/红三色安全区提示，支持常显与慢门自动显示"
-        }
-      }
-    },
-    {
       "id": "sdb",
       "name": "Sony Debug Bridge (SDB)",
       "version": "0.1.0",
