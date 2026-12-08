@@ -1056,59 +1056,89 @@ export function App() {
                     if (list.length === 0) {
                       return <div className="info-row muted">{t.noCommunityMatch}</div>;
                     }
-                    return list.map((m) => (
-                      <div className="comm-row" key={m.id}>
-                        <div style={{ minWidth: 0 }}>
-                          <div className="comm-title">
-                            <strong>{m.name}</strong>
-                            <span className="tag muted">@{m.author}</span>
-                            {m.status && <span className="tag warn">{m.status}</span>}
-                          </div>
-                          <div className="comm-desc">{m.description}</div>
-                          {m.notes && (
-                            <div className="comm-desc" style={{ color: "var(--warn)" }}>
-                              {t.labelNote}: {m.notes}
+                    return list.map((m) => {
+                      const isDirectSo =
+                        !!m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so");
+                      const soName = isDirectSo
+                        ? m.downloadUrl!.split("/").pop()?.split("?")[0]
+                        : undefined;
+                      const localSha = soName ? installedShaMap.get(soName) : undefined;
+                      const installed = localSha !== undefined;
+                      const upToDate =
+                        installed &&
+                        !!m.sha256 &&
+                        localSha === m.sha256.toLowerCase();
+                      return (
+                        <div className="comm-row" key={m.id}>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="comm-title">
+                              <strong>{m.name}</strong>
+                              <span className="tag muted">@{m.author}</span>
+                              {m.status && <span className="tag warn">{m.status}</span>}
+                              {upToDate ? (
+                                <span className="tag ok">{t.tagUpToDate}</span>
+                              ) : installed ? (
+                                <span className="tag warn">{t.tagUpdateAvail}</span>
+                              ) : null}
                             </div>
-                          )}
-                          <div className="comm-meta mono">
-                            <span>
-                              {t.labelModel}: {m.models.join(", ")}
-                            </span>
-                            <span>FW: {m.firmware.join(", ")}</span>
-                            {m.requires.length > 0 && (
+                            <div className="comm-desc">{m.description}</div>
+                            {m.notes && (
+                              <div className="comm-desc" style={{ color: "var(--warn)" }}>
+                                {t.labelNote}: {m.notes}
+                              </div>
+                            )}
+                            <div className="comm-meta mono">
                               <span>
-                                {t.labelDeps}: {m.requires.join(", ")}
+                                {t.labelModel}: {m.models.join(", ")}
                               </span>
+                              <span>FW: {m.firmware.join(", ")}</span>
+                              {m.requires.length > 0 && (
+                                <span>
+                                  {t.labelDeps}: {m.requires.join(", ")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="action-btns">
+                            {m.repo && (
+                              <button className="btn ghost" onClick={() => openUrl(m.repo)}>
+                                {t.btnRepo}
+                              </button>
+                            )}
+                            {isDirectSo ? (
+                              <button
+                                className={upToDate ? "btn" : "btn primary"}
+                                disabled={!activeSd || !!downloadingId || !inTauri || upToDate}
+                                title={
+                                  upToDate
+                                    ? t.tipUpToDate
+                                    : activeSd
+                                      ? t.tipInstallTo(activeSd.drive)
+                                      : t.tipInsertSd
+                                }
+                                onClick={() =>
+                                  onDirectInstall(m.id, m.name, m.downloadUrl!, m.sha256, soName)
+                                }
+                              >
+                                {downloadingId === m.id
+                                  ? t.btnInstalling
+                                  : upToDate
+                                    ? t.btnUpToDate
+                                    : installed
+                                      ? t.btnUpdate
+                                      : t.btnInstall}
+                              </button>
+                            ) : (
+                              m.releases && (
+                                <button className="btn" onClick={() => openUrl(m.releases)}>
+                                  {t.btnDownload}
+                                </button>
+                              )
                             )}
                           </div>
                         </div>
-                        <div className="action-btns">
-                          {m.repo && (
-                            <button className="btn ghost" onClick={() => openUrl(m.repo)}>
-                              {t.btnRepo}
-                            </button>
-                          )}
-                          {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
-                            <button
-                              className="btn"
-                              disabled={!activeSd || !!downloadingId || !inTauri}
-                              title={activeSd ? t.tipInstallTo(activeSd.drive) : t.tipInsertSd}
-                              onClick={() =>
-                                onDirectInstall(m.id, m.name, m.downloadUrl!, m.sha256)
-                              }
-                            >
-                              {downloadingId === m.id ? t.btnInstalling : t.btnInstall}
-                            </button>
-                          ) : (
-                            m.releases && (
-                              <button className="btn" onClick={() => openUrl(m.releases)}>
-                                {t.btnDownload}
-                              </button>
-                            )
-                          )}
-                        </div>
-                      </div>
-                    ));
+                      );
+                    });
                   })()}
 
                   {commTab === "ports" && (() => {
