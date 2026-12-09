@@ -26,7 +26,7 @@
 
 ## 安装与加载顺序
 
-1. 从 [Releases](https://github.com/Himpq/Pilot/releases/tag/handheld-assist-v0.1.0-test.1) 下载预编译的 `pilot_handheld_assist.so` 与配套 `pilot_canvas.so`，复制到 SD 卡 `/pilot/` 目录。
+1. 从 [Releases](https://github.com/Himpq/Pilot/releases/tag/handheld-assist-v0.1.0-test.1) 下载预编译的 `pilot_handheld_assist.so`，并确保已安装 `pilot_menu_ui.so` 与 [PilotCanvas v0.4.0+](https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.4.0)（`pilot_canvas.so`），复制到 SD 卡 `/pilot/` 目录。
 2. 在 `/pilot/modules.json` 中确保 `pilot_menu_ui.so` 与 `pilot_canvas.so` 排在 `pilot_handheld_assist.so` 之前：
 
 ```json
@@ -39,7 +39,6 @@
 }
 ```
 
-> **说明**：当前测试版依赖新版 `pilot_canvas.so` 的纹理叠加运行时（相关底层接口暂未并入主线源码），请务必使用本 Release 附带的 `pilot_canvas.so`。
 
 ## 已知限制
 
