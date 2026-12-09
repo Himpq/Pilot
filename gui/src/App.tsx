@@ -22,6 +22,7 @@ import {
   runUipcAction,
   scanCameras,
   scanSdCards,
+  syncLatestPilotDso,
   toggleModule,
 } from "./api";
 import { type Lang, MESSAGES, loadInitialLang } from "./i18n";
@@ -413,6 +414,9 @@ export function App() {
       const res = await runApAction(action);
       setApResult(res);
       setStatusMsg({ err: !res.ok, text: res.summary });
+      if (res.detectedState === "staging_exists") {
+        setApAdvOpen(true);
+      }
       if (action === "prepare_ap") {
         void loadPatchOverview();
       }
@@ -441,6 +445,23 @@ export function App() {
     void runApNow(action);
   };
 
+  const syncPilotNow = async () => {
+    if (!inTauri || patchBusy) return;
+    setPatchBusy("ap:sync_pilot");
+    setApLog("");
+    setStatusMsg({ text: t.btnSyncPilot });
+    try {
+      const res = await syncLatestPilotDso();
+      setStatusMsg({ err: !res.ok, text: res.summary });
+      void loadPatchOverview();
+    } catch (e) {
+      setStatusMsg({ err: true, text: String(e) });
+      setApLog((prev) => (prev ? `${prev}\nERROR: ${String(e)}` : `ERROR: ${String(e)}`));
+    } finally {
+      setPatchBusy(null);
+    }
+  };
+
   const runUipcNow = async (action: UipcAction) => {
     if (!inTauri || patchBusy) return;
     setPatchBusy(`uipc:${action}`);
@@ -450,6 +471,9 @@ export function App() {
       const res = await runUipcAction(action);
       setUipcResult(res);
       setStatusMsg({ err: !res.ok, text: res.summary });
+      if (res.detectedState === "staging_exists" || res.detectedState === "danger") {
+        setUipcAdvOpen(true);
+      }
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
       setUipcLog((prev) => (prev ? `${prev}\nERROR: ${String(e)}` : `ERROR: ${String(e)}`));
@@ -1310,6 +1334,13 @@ export function App() {
                         onClick={() => execAp("writer_check")}
                       >
                         {t.btnWriterCheck}
+                      </button>
+                      <button
+                        className="btn"
+                        disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                        onClick={() => void syncPilotNow()}
+                      >
+                        {t.btnSyncPilot}
                       </button>
                       <button
                         className="btn"

@@ -39,6 +39,113 @@ static int json_expect(struct json_cursor *json, char expected)
     return 1;
 }
 
+static int json_peek(struct json_cursor *json, char *ch_out)
+{
+    json_skip_space(json);
+    if (json->cursor == json->end) return 0;
+    *ch_out = *json->cursor;
+    return 1;
+}
+
+static int json_parse_string(struct json_cursor *json,
+                             char *out,
+                             size_t cap)
+{
+    if (!json_expect(json, '"')) return 0;
+    size_t len = 0;
+    while (json->cursor < json->end && *json->cursor != '"') {
+        unsigned char ch = (unsigned char)*json->cursor++;
+        if (ch < 0x20 || ch == '\\' || len + 1 >= cap) return 0;
+        out[len++] = (char)ch;
+    }
+    if (json->cursor == json->end || *json->cursor++ != '"') return 0;
+    out[len] = '\0';
+    return 1;
+}
+
+static int json_parse_module_name(struct json_cursor *json,
+                                  char out[PILOT_MODULE_NAME_CAPACITY])
+{
+    if (!json_parse_string(json, out, PILOT_MODULE_NAME_CAPACITY)) return 0;
+    size_t len = strlen(out);
+    if (len < 4 || strcmp(out + len - 3, ".so") != 0 ||
+        out[0] == '.' || strstr(out, ".."))
+        return 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char ch = (unsigned char)out[i];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' ||
+              ch == '.'))
+            return 0;
+    }
+    return 1;
+}
+
+static int json_parse_bool(struct json_cursor *json, int *val_out)
+{
+    json_skip_space(json);
+    size_t rem = (size_t)(json->end - json->cursor);
+    if (rem >= 4 && memcmp(json->cursor, "true", 4) == 0) {
+        json->cursor += 4;
+        *val_out = 1;
+        return 1;
+    }
+    if (rem >= 5 && memcmp(json->cursor, "false", 5) == 0) {
+        json->cursor += 5;
+        *val_out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int json_parse_module_entry_obj(struct json_cursor *json,
+                                       char name[PILOT_MODULE_NAME_CAPACITY],
+                                       int *enabled_out)
+{
+    if (!json_expect(json, '{')) return 0;
+    int has_name = 0;
+    int enabled = 1;
+    char next = 0;
+    if (!json_peek(json, &next)) return 0;
+    while (next != '}') {
+        char key[32];
+        if (!json_parse_string(json, key, sizeof(key)) ||
+            !json_expect(json, ':'))
+            return 0;
+        if (strcmp(key, "name") == 0) {
+            if (has_name || !json_parse_module_name(json, name)) return 0;
+            has_name = 1;
+        } else if (strcmp(key, "enabled") == 0) {
+            if (!json_parse_bool(json, &enabled)) return 0;
+        } else {
+            return 0;
+        }
+        if (!json_peek(json, &next)) return 0;
+        if (next == ',') {
+            ++json->cursor;
+            if (!json_peek(json, &next) || next == '}') return 0;
+            continue;
+        }
+        break;
+    }
+    if (!has_name || !json_expect(json, '}')) return 0;
+    *enabled_out = enabled;
+    return 1;
+}
+
+static int append_module_name(char names[PILOT_MODULE_MAX_COUNT]
+                                        [PILOT_MODULE_NAME_CAPACITY],
+                              size_t *count,
+                              const char *name,
+                              int enabled)
+{
+    if (!enabled) return 1;
+    if (*count >= PILOT_MODULE_MAX_COUNT) return 0;
+    memcpy(names[*count], name, strlen(name) + 1);
+    ++(*count);
+    return 1;
+}
+
 static int parse_modules_json(const char *data,
                               size_t length,
                               char names[PILOT_MODULE_MAX_COUNT]
@@ -47,50 +154,66 @@ static int parse_modules_json(const char *data,
 {
     struct json_cursor json = {data, data + length};
     size_t count = 0;
-    if (!json_expect(&json, '{')) return 0;
+    char key[16];
+    char container = 0;
 
-    json_skip_space(&json);
-    if (json.cursor == json.end || *json.cursor++ != '"') return 0;
-    static const char key[] = "modules";
-    for (size_t i = 0; i < sizeof(key) - 1; ++i) {
-        if (json.cursor == json.end || *json.cursor++ != key[i]) return 0;
-    }
-    if (!json_expect(&json, '"') || !json_expect(&json, ':') ||
-        !json_expect(&json, '['))
+    if (!json_expect(&json, '{')) return 0;
+    if (!json_parse_string(&json, key, sizeof(key)) ||
+        strcmp(key, "modules") != 0 || !json_expect(&json, ':') ||
+        !json_peek(&json, &container))
         return 0;
 
-    json_skip_space(&json);
-    while (json.cursor < json.end && *json.cursor != ']') {
-        if (count >= PILOT_MODULE_MAX_COUNT || !json_expect(&json, '"'))
-            return 0;
-        size_t name_length = 0;
-        while (json.cursor < json.end && *json.cursor != '"') {
-            unsigned char ch = (unsigned char)*json.cursor++;
-            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
-                  (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' ||
-                  ch == '.'))
+    if (container == '[') {
+        ++json.cursor;
+        char next = 0;
+        if (!json_peek(&json, &next)) return 0;
+        while (next != ']') {
+            char name[PILOT_MODULE_NAME_CAPACITY];
+            int enabled = 1;
+            if (next == '"') {
+                if (!json_parse_module_name(&json, name)) return 0;
+            } else if (next == '{') {
+                if (!json_parse_module_entry_obj(&json, name, &enabled))
+                    return 0;
+            } else {
                 return 0;
-            if (name_length + 1 >= PILOT_MODULE_NAME_CAPACITY) return 0;
-            names[count][name_length++] = (char)ch;
+            }
+            if (!append_module_name(names, &count, name, enabled)) return 0;
+            if (!json_peek(&json, &next)) return 0;
+            if (next == ',') {
+                ++json.cursor;
+                if (!json_peek(&json, &next) || next == ']') return 0;
+                continue;
+            }
+            break;
         }
-        if (json.cursor == json.end || *json.cursor++ != '"' ||
-            name_length < 4 ||
-            strcmp(names[count] + name_length - 3, ".so") != 0 ||
-            names[count][0] == '.' || strstr(names[count], ".."))
-            return 0;
-        names[count][name_length] = '\0';
-        ++count;
-
-        json_skip_space(&json);
-        if (json.cursor < json.end && *json.cursor == ',') {
-            ++json.cursor;
-            json_skip_space(&json);
-            continue;
+        if (!json_expect(&json, ']')) return 0;
+    } else if (container == '{') {
+        ++json.cursor;
+        char next = 0;
+        if (!json_peek(&json, &next)) return 0;
+        while (next != '}') {
+            char name[PILOT_MODULE_NAME_CAPACITY];
+            int enabled = 0;
+            if (!json_parse_module_name(&json, name) ||
+                !json_expect(&json, ':') ||
+                !json_parse_bool(&json, &enabled) ||
+                !append_module_name(names, &count, name, enabled))
+                return 0;
+            if (!json_peek(&json, &next)) return 0;
+            if (next == ',') {
+                ++json.cursor;
+                if (!json_peek(&json, &next) || next == '}') return 0;
+                continue;
+            }
+            break;
         }
-        break;
+        if (!json_expect(&json, '}')) return 0;
+    } else {
+        return 0;
     }
 
-    if (!json_expect(&json, ']') || !json_expect(&json, '}')) return 0;
+    if (!json_expect(&json, '}')) return 0;
     json_skip_space(&json);
     if (json.cursor != json.end) return 0;
     *count_out = count;

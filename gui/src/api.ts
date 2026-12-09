@@ -106,6 +106,10 @@ export async function runUipcAction(action: UipcAction): Promise<PatchRunResult>
   return invoke<PatchRunResult>("run_uipc_action", { action });
 }
 
+export async function syncLatestPilotDso(): Promise<PatchRunResult> {
+  return invoke<PatchRunResult>("sync_latest_pilot_dso");
+}
+
 export async function onPatchLog(
   handler: (event: PatchLogEvent) => void
 ): Promise<UnlistenFn> {

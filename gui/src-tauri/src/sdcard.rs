@@ -36,11 +36,32 @@ fn load_modules_map(pilot_dir: &Path) -> Result<Map<String, Value>, String> {
         .map_err(|e| format!("读取 modules.json 失败: {e}"))?;
     let val: Value = serde_json::from_str(&text)
         .map_err(|e| format!("解析 modules.json 失败: {e}"))?;
-    let mods = val
-        .get("modules")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
+    let mut mods = Map::new();
+    match val.get("modules") {
+        Some(Value::Object(obj)) => {
+            mods = obj.clone();
+        }
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                match item {
+                    Value::String(name) => {
+                        mods.insert(name.clone(), Value::Bool(true));
+                    }
+                    Value::Object(entry) => {
+                        if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
+                            let enabled = entry
+                                .get("enabled")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(true);
+                            mods.insert(name.to_string(), Value::Bool(enabled));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
     Ok(mods)
 }
 

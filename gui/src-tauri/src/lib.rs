@@ -103,6 +103,13 @@ async fn run_uipc_action(app: tauri::AppHandle, action: String) -> Result<PatchR
 }
 
 #[tauri::command]
+async fn sync_latest_pilot_dso(app: tauri::AppHandle) -> Result<PatchRunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || patcher::sync_latest_pilot_dso(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn fetch_community_catalog() -> CommunityCatalog {
     tauri::async_runtime::spawn_blocking(community::fetch_community_catalog)
         .await
@@ -164,6 +171,7 @@ pub fn run() {
             get_patch_overview,
             run_ap_action,
             run_uipc_action,
+            sync_latest_pilot_dso,
             fetch_community_catalog,
             open_external_url,
             download_and_install_module,

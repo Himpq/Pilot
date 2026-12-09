@@ -1,5 +1,6 @@
 use chrono::Local;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -493,6 +494,64 @@ fn spawn_and_stream(
     Ok((code, full))
 }
 
+fn parse_common_flash_error(code: i32, out: &str) -> Option<(String, bool, String)> {
+    if out.contains("Pilot flash staging files already exist")
+        || out.contains("CP flash staging files already exist")
+    {
+        return Some((
+            "staging_exists".to_string(),
+            false,
+            "检测到相机内有残留暂存文件，请点击「维护选项」→「清理暂存」后再试".to_string(),
+        ));
+    }
+    if out.contains("--clean-foreign --yes")
+        || out.contains("cp-clean-foreign --yes")
+        || out.contains("contains an unrecognized file")
+    {
+        return Some((
+            "foreign_staging".to_string(),
+            false,
+            "检测到非当前版本 Pilot 的残留暂存文件，请核对日志 SHA-256 后使用命令行 clean-foreign --yes 清理".to_string(),
+        ));
+    }
+    if out.contains("/etc/ld.so.preload exists") {
+        return Some((
+            "preload_present".to_string(),
+            false,
+            "检测到相机存在 /etc/ld.so.preload（可能已安装其他工具），为防冲突已中止".to_string(),
+        ));
+    }
+    if out.contains("timed out waiting for") {
+        return Some((
+            "timeout".to_string(),
+            false,
+            "等待相机响应超时，请检查相机状态或重新插拔 USB 后重试".to_string(),
+        ));
+    }
+    if out.contains("visible Sony devices: 0") || out.contains("No Sony") {
+        return Some((
+            "no_device".to_string(),
+            false,
+            "未检测到可用的 Sony 相机，请检查 USB 连接、MSC 模式及 WinUSB 驱动".to_string(),
+        ));
+    }
+    if code != 0 && out.contains("authentication") && !out.contains("round 2 authentication passed") {
+        return Some((
+            "auth_failed".to_string(),
+            false,
+            "相机 USB 服务认证失败，请重新插拔数据线或重启相机后再试".to_string(),
+        ));
+    }
+    if out.contains("cannot read /usr/lib/appFw.so") || out.contains("cannot read /cp/cpapp-b.bin") {
+        return Some((
+            "read_failed".to_string(),
+            false,
+            "无法通过 Jiritsu 读取相机固件，请检查 USB 连接后重试".to_string(),
+        ));
+    }
+    None
+}
+
 fn parse_ap_result(action: &str, code: i32, out: &str) -> (String, bool, String) {
     if action == "prepare_ap" && code == 0 {
         if out.contains("already_installed") && out.contains("true")
@@ -581,6 +640,23 @@ fn parse_ap_result(action: &str, code: i32, out: &str) -> (String, bool, String)
     if code == 0 {
         return ("ok".to_string(), false, "操作完成".to_string());
     }
+    if let Some(parsed) = parse_common_flash_error(code, out) {
+        return parsed;
+    }
+    if out.contains("appFw size does not match") {
+        return (
+            "unknown".to_string(),
+            false,
+            "相机 appFw.so 大小与目标固件不匹配，请勿写入".to_string(),
+        );
+    }
+    if out.contains("AP binary or patch windows do not match") {
+        return (
+            "unknown".to_string(),
+            false,
+            "appFw.so 与当前配置不匹配，请检查固件版本或先执行只读预检".to_string(),
+        );
+    }
     ("error".to_string(), false, format!("执行失败 (退出码 {})", code))
 }
 
@@ -646,6 +722,23 @@ fn parse_uipc_result(action: &str, code: i32, out: &str) -> (String, bool, Strin
     }
     if code == 0 {
         return ("ok".to_string(), false, "操作完成".to_string());
+    }
+    if let Some(parsed) = parse_common_flash_error(code, out) {
+        return parsed;
+    }
+    if out.contains("CP patch windows are corrupted") {
+        return (
+            "danger".to_string(),
+            false,
+            "检测到 CP 补丁窗口损坏，请在「维护选项」中执行紧急修复".to_string(),
+        );
+    }
+    if out.contains("CP image is unrecognized") {
+        return (
+            "unknown".to_string(),
+            false,
+            "CP 镜像与原厂 A6700 2.00 不匹配，无法操作".to_string(),
+        );
     }
     ("error".to_string(), false, format!("执行失败 (退出码 {})", code))
 }
@@ -800,5 +893,186 @@ pub fn run_uipc_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, 
         can_write,
         summary,
         output,
+    })
+}
+
+const PILOT_DSO_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/Himpq/Pilot/main/targets/a6700/pilot.json";
+
+#[derive(Debug, Deserialize)]
+struct PilotDsoManifest {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    release_tag: String,
+    download_url: String,
+    #[serde(default)]
+    size_bytes: u64,
+    sha256: String,
+}
+
+fn emit_ap_log(app: &AppHandle, stream: &str, line: &str) {
+    let _ = app.emit(
+        "patch-log",
+        PatchLogEvent {
+            target: "ap_patch".to_string(),
+            stream: stream.to_string(),
+            line: line.to_string(),
+        },
+    );
+}
+
+fn sha256_hex_bytes(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    format!("{:x}", hasher.finalize())
+}
+
+fn is_valid_aarch64_elf64(data: &[u8]) -> bool {
+    data.len() >= 64
+        && data.len() <= 65536
+        && &data[0..4] == b"\x7fELF"
+        && data[4] == 2
+        && data[5] == 1
+        && data[18] == 0xb7
+        && data[19] == 0x00
+}
+
+fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.output()
+        .map_err(|e| format!("启动 curl.exe 失败: {e}"))
+}
+
+pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> {
+    let _guard = RunningGuard::acquire()?;
+    let (vendor, data_root) =
+        find_pilot_roots().ok_or_else(|| "未定位到 Pilot 运行环境".to_string())?;
+    let local_pilot = vendor.join("build").join("pilot.so");
+
+    let mut logs: Vec<String> = Vec::new();
+    let mut log_line = |stream: &str, msg: String| {
+        emit_ap_log(app, stream, &msg);
+        logs.push(msg);
+    };
+
+    log_line("info", format!("正在获取最新 pilot.so 清单: {PILOT_DSO_MANIFEST_URL}"));
+    let manifest_out = run_curl(&["-fsSL", "--connect-timeout", "10", "--max-time", "20", PILOT_DSO_MANIFEST_URL])?;
+    if !manifest_out.status.success() {
+        let err = String::from_utf8_lossy(&manifest_out.stderr).trim().to_string();
+        return Err(format!("拉取 pilot.so 清单失败: {err}"));
+    }
+    let manifest: PilotDsoManifest = serde_json::from_slice(&manifest_out.stdout)
+        .map_err(|e| format!("解析 pilot.so 清单失败: {e}"))?;
+    let expected_sha = manifest.sha256.trim().to_lowercase();
+    if expected_sha.len() != 64 {
+        return Err("远端 pilot.json 中的 sha256 无效".to_string());
+    }
+
+    let current_sha = fs::read(&local_pilot).map(|b| sha256_hex_bytes(&b)).unwrap_or_default();
+    let ver_label = if manifest.version.is_empty() {
+        manifest.release_tag.as_str()
+    } else {
+        manifest.version.as_str()
+    };
+    if current_sha == expected_sha {
+        log_line("info", format!("本地 pilot.so 已是最新版本 ({ver_label}, sha256={current_sha})"));
+        return Ok(PatchRunResult {
+            target: "ap_patch".to_string(),
+            action: "sync_pilot".to_string(),
+            ok: true,
+            exit_code: 0,
+            detected_state: "ok".to_string(),
+            can_write: false,
+            summary: format!("本地 pilot.so 已是最新 ({ver_label})，可直接点击「更新 pilot.so」刷入相机"),
+            output: logs.join("\n"),
+        });
+    }
+
+    log_line("info", format!("发现新版本 pilot.so ({ver_label})，正在下载: {}", manifest.download_url));
+    let temp_dir = data_root.join("tmp");
+    fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+    let temp_file = temp_dir.join("pilot.so.download");
+    let temp_str = temp_file.to_string_lossy().to_string();
+
+    let dl_out = run_curl(&[
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "60",
+        "-o",
+        &temp_str,
+        &manifest.download_url,
+    ])?;
+    if !dl_out.status.success() {
+        let _ = fs::remove_file(&temp_file);
+        let err = String::from_utf8_lossy(&dl_out.stderr).trim().to_string();
+        return Err(format!("下载 pilot.so 失败: {err}"));
+    }
+
+    let bytes = fs::read(&temp_file).map_err(|e| format!("读取下载文件失败: {e}"))?;
+    let _ = fs::remove_file(&temp_file);
+    if !is_valid_aarch64_elf64(&bytes) {
+        return Err("下载的 pilot.so 不是有效的 AArch64 ELF64 模块".to_string());
+    }
+    if manifest.size_bytes > 0 && bytes.len() as u64 != manifest.size_bytes {
+        return Err(format!(
+            "pilot.so 大小不匹配: 期望 {} 字节，实际 {} 字节",
+            manifest.size_bytes,
+            bytes.len()
+        ));
+    }
+    let actual_sha = sha256_hex_bytes(&bytes);
+    if actual_sha != expected_sha {
+        return Err(format!(
+            "pilot.so SHA-256 校验失败: 期望 {expected_sha}，实际 {actual_sha}"
+        ));
+    }
+
+    if let Some(parent) = local_pilot.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建 build 目录失败: {e}"))?;
+    }
+    fs::write(&local_pilot, &bytes).map_err(|e| format!("写入本地 pilot.so 失败: {e}"))?;
+    log_line("info", format!("已更新本地 pilot.so ({} bytes, sha256={actual_sha})", bytes.len()));
+
+    if let Some(plan) = find_latest_ap_plan(&data_root) {
+        let plan_pilot = plan.join("pilot.so");
+        fs::write(&plan_pilot, &bytes).map_err(|e| format!("同步 plan/pilot.so 失败: {e}"))?;
+        let plan_json_path = plan.join("patch.json");
+        if let Ok(raw) = fs::read_to_string(&plan_json_path) {
+            if let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert(
+                        "pilot_dso".to_string(),
+                        serde_json::json!({
+                            "size_bytes": bytes.len(),
+                            "sha256": actual_sha
+                        }),
+                    );
+                    if let Ok(updated) = serde_json::to_string_pretty(&doc) {
+                        let _ = fs::write(&plan_json_path, format!("{updated}\n"));
+                    }
+                }
+            }
+        }
+        log_line("info", format!("已同步更新方案目录: {}", plan.display()));
+    }
+
+    Ok(PatchRunResult {
+        target: "ap_patch".to_string(),
+        action: "sync_pilot".to_string(),
+        ok: true,
+        exit_code: 0,
+        detected_state: "ok".to_string(),
+        can_write: false,
+        summary: format!("已拉取最新 pilot.so ({ver_label})，请连接相机后点击「更新 pilot.so」"),
+        output: logs.join("\n"),
     })
 }
