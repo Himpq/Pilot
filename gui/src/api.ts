@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   CameraDevice,
   CommunityCatalog,
+  GuiUpdateInfo,
   PatchLogEvent,
   PatchOverview,
   PatchRunResult,
@@ -144,6 +145,22 @@ export async function checkServiceDriver(): Promise<ServiceDriverStatus> {
 
 export async function installWinusbDriver(): Promise<ServiceDriverStatus> {
   return invoke<ServiceDriverStatus>("install_winusb_driver");
+}
+
+export async function checkGuiUpdate(currentVersion: string): Promise<GuiUpdateInfo> {
+  return invoke<GuiUpdateInfo>("check_gui_update", { currentVersion });
+}
+
+export async function applyGuiUpdate(
+  downloadUrl: string,
+  expectedSha256: string,
+  expectedSize: number
+): Promise<void> {
+  return invoke<void>("apply_gui_update", {
+    downloadUrl,
+    expectedSha256,
+    expectedSize,
+  });
 }
 
 export async function onFileDrop(handlers: {

@@ -1,0 +1,8 @@
+﻿{
+  "version": "0.1.1",
+  "release_tag": "gui-v0.1.1",
+  "download_url": "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.1/PilotManager-win64.zip",
+  "sha256": "53dd787f304545f0e4132dc9518e895a22f1deac1959a7a6233fd13969250df0",
+  "size_bytes": 16559035,
+  "notes": "支持模块社区版本检测、modules.json 与 pilot.so v0.2.2 兼容、独立 pilot.so 更新菜单、便携版原地自更新及刷写报错中文提示。"
+}

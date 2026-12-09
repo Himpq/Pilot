@@ -1,6 +1,6 @@
 [package]
 name = "pilot-gui"
-version = "0.1.0"
+version = "0.1.1"
 description = "Pilot Camera Status & SD Card Manager"
 edition = "2021"
 

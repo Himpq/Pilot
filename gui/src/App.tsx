@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type ApAction,
   type UipcAction,
+  applyGuiUpdate,
   backupModulesJson,
+  checkGuiUpdate,
   checkServiceDriver,
   downloadAndInstallModule,
   fetchCommunityCatalog,
@@ -29,6 +31,7 @@ import { type Lang, MESSAGES, loadInitialLang } from "./i18n";
 import type {
   CameraDevice,
   CommunityCatalog,
+  GuiUpdateInfo,
   PatchOverview,
   PatchRunResult,
   PilotModuleItem,
@@ -47,7 +50,7 @@ type PageId =
   | "settings";
 type CommunityTab = "official" | "community" | "ports";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.1.1";
 const PILOT_REPO_URL = "https://github.com/Himpq/Pilot";
 
 const BUILD_STACK = [
@@ -108,6 +111,9 @@ export function App() {
   const [uipcLog, setUipcLog] = useState<string>("");
   const [apAdvOpen, setApAdvOpen] = useState(false);
   const [uipcAdvOpen, setUipcAdvOpen] = useState(false);
+  const [guiUpdate, setGuiUpdate] = useState<GuiUpdateInfo | null>(null);
+  const [guiUpdateChecking, setGuiUpdateChecking] = useState(false);
+  const [guiUpdating, setGuiUpdating] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
     title: string;
     message: string;
@@ -446,6 +452,43 @@ export function App() {
     void runApNow(action);
   };
 
+  const runCheckGuiUpdate = async (silent = false) => {
+    if (!inTauri || guiUpdateChecking) return;
+    setGuiUpdateChecking(true);
+    try {
+      const info = await checkGuiUpdate(APP_VERSION);
+      setGuiUpdate(info);
+      if (!silent) {
+        setStatusMsg({
+          text: info.hasUpdate ? t.guiUpdateAvailable(info.latestVersion) : t.guiUpToDate,
+        });
+      }
+    } catch (e) {
+      if (!silent) {
+        setStatusMsg({ err: true, text: String(e) });
+      }
+    } finally {
+      setGuiUpdateChecking(false);
+    }
+  };
+
+  const runApplyGuiUpdate = async () => {
+    if (!inTauri || !guiUpdate || guiUpdating) return;
+    setGuiUpdating(true);
+    setStatusMsg({ text: t.applyingGuiUpdate });
+    try {
+      await applyGuiUpdate(guiUpdate.downloadUrl, guiUpdate.sha256, guiUpdate.sizeBytes);
+    } catch (e) {
+      setStatusMsg({ err: true, text: String(e) });
+      setGuiUpdating(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!inTauri) return;
+    void runCheckGuiUpdate(true);
+  }, []);
+
   const syncPilotNow = async () => {
     if (!inTauri || patchBusy) return;
     setPatchBusy("ap:sync_pilot");
@@ -665,7 +708,9 @@ export function App() {
             onClick={() => setPage("settings")}
           >
             <span>{t.navSettings}</span>
-            <span className="nav-pill">v{APP_VERSION}</span>
+            <span className="nav-pill">
+              {guiUpdate?.hasUpdate ? t.updateBadge : `v${APP_VERSION}`}
+            </span>
           </button>
         </div>
       </aside>
@@ -1616,11 +1661,46 @@ export function App() {
               <div className="group-box">
                 <div className="group-head">
                   <span>{t.aboutGroup}</span>
-                  <span className="mono">v{APP_VERSION}</span>
+                  <button
+                    className="btn ghost"
+                    disabled={!inTauri || guiUpdateChecking || guiUpdating}
+                    onClick={() => void runCheckGuiUpdate(false)}
+                  >
+                    {guiUpdateChecking ? t.checkingGuiUpdate : t.btnCheckGuiUpdate}
+                  </button>
                 </div>
                 <div className="info-row">
-                  <div>{t.appVersionLabel}</div>
-                  <div className="mono muted">Pilot Manager v{APP_VERSION}</div>
+                  <div>
+                    <div>{t.appVersionLabel}</div>
+                    {guiUpdate?.hasUpdate && guiUpdate.notes && (
+                      <div className="info-sub">{guiUpdate.notes}</div>
+                    )}
+                  </div>
+                  <div className="action-btns" style={{ alignItems: "center" }}>
+                    <span className="mono muted">
+                      Pilot Manager v{APP_VERSION}
+                      {guiUpdate && !guiUpdate.hasUpdate ? ` (${t.guiUpToDate})` : ""}
+                    </span>
+                    {guiUpdate?.hasUpdate && (
+                      <>
+                        {guiUpdate.canSelfUpdate && (
+                          <button
+                            className="btn primary"
+                            disabled={guiUpdating}
+                            onClick={() => void runApplyGuiUpdate()}
+                          >
+                            {guiUpdating ? t.applyingGuiUpdate : t.btnApplyGuiUpdate}
+                          </button>
+                        )}
+                        <button
+                          className="btn ghost"
+                          onClick={() => openUrl(guiUpdate.releaseUrl)}
+                        >
+                          {t.openReleasePage}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 <div className="info-row">
                   <div>{t.licenseLabel}</div>

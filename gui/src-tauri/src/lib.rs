@@ -3,6 +3,7 @@ mod community;
 mod driver;
 mod patcher;
 mod sdcard;
+mod updater;
 
 use camera::{CameraDevice, SdCardInfo};
 use community::CommunityCatalog;
@@ -10,6 +11,7 @@ use driver::ServiceDriverStatus;
 use patcher::{PatchOverview, PatchRunResult};
 use sdcard::PilotModuleItem;
 use std::process::Command;
+use updater::GuiUpdateInfo;
 
 #[tauri::command]
 async fn scan_sd_cards() -> Vec<SdCardInfo> {
@@ -154,6 +156,27 @@ async fn install_winusb_driver() -> Result<ServiceDriverStatus, String> {
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn check_gui_update(current_version: String) -> Result<GuiUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || updater::check_gui_update(&current_version))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn apply_gui_update(
+    app: tauri::AppHandle,
+    download_url: String,
+    expected_sha256: String,
+    expected_size: u64,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::apply_gui_update(&app, &download_url, &expected_sha256, expected_size)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -177,6 +200,8 @@ pub fn run() {
             download_and_install_module,
             check_service_driver,
             install_winusb_driver,
+            check_gui_update,
+            apply_gui_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pilot Manager");

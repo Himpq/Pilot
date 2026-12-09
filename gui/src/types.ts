@@ -163,3 +163,16 @@ export interface ServiceDriverStatus {
   helperAvailable: boolean;
   detail: string;
 }
+
+export interface GuiUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseTag: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  sha256: string;
+  sizeBytes: number;
+  notes: string;
+  canSelfUpdate: boolean;
+}
