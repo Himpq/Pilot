@@ -112,8 +112,9 @@ pub fn check_gui_update(current_version: &str) -> Result<GuiUpdateInfo, String> 
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!("获取 GUI 版本信息失败: {err}"));
     }
+    let body = out.stdout.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&out.stdout);
     let manifest: RemoteGuiManifest =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("解析 version.json 失败: {e}"))?;
+        serde_json::from_slice(body).map_err(|e| format!("解析 version.json 失败: {e}"))?;
 
     let has_update = parse_semver(&manifest.version) > parse_semver(current_version);
     let release_url = if manifest.release_tag.is_empty() {
