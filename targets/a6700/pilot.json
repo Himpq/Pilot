@@ -1,7 +1,7 @@
 {
-  "version": "0.1.1",
-  "release_tag": "gui-v0.1.1",
-  "download_url": "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.1/pilot.so",
+  "version": "0.2.2",
+  "release_tag": "v0.2.2",
+  "download_url": "https://github.com/Himpq/Pilot/releases/download/v0.2.2/pilot.so",
   "size_bytes": 51440,
   "sha256": "ed48142f92f2039310621495988c16c9ef5220ef3cfa2dde8f06901858a7fd38"
 }
