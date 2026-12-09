@@ -42,6 +42,7 @@ type PageId =
   | "community"
   | "logs"
   | "ap_patch"
+  | "pilot_dso"
   | "uipc"
   | "settings";
 type CommunityTab = "official" | "community" | "ports";
@@ -643,6 +644,12 @@ export function App() {
         >
           <span>{t.navAp}</span>
           {apResult && <span className="nav-pill">{apBadge.text}</span>}
+        </button>
+        <button
+          className={`nav-item ${page === "pilot_dso" ? "active" : ""}`}
+          onClick={() => setPage("pilot_dso")}
+        >
+          <span>{t.navPilotDso}</span>
         </button>
         <button
           className={`nav-item ${page === "uipc" ? "active" : ""}`}
@@ -1336,20 +1343,6 @@ export function App() {
                         {t.btnWriterCheck}
                       </button>
                       <button
-                        className="btn"
-                        disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                        onClick={() => void syncPilotNow()}
-                      >
-                        {t.btnSyncPilot}
-                      </button>
-                      <button
-                        className="btn"
-                        disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                        onClick={() => execAp("update_pilot", t.confirmApUpdatePilot)}
-                      >
-                        {t.btnUpdatePilot}
-                      </button>
-                      <button
                         className="btn danger-outline"
                         disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
                         onClick={() => execAp("restore", t.confirmApRestore)}
@@ -1366,6 +1359,82 @@ export function App() {
                     </div>
                   </div>
                 )}
+              </div>
+
+              <div className="group-box" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+                <div className="group-head">
+                  <span>{t.execLog}</span>
+                  <button className="btn ghost" onClick={() => setApLog("")} disabled={!apLog}>
+                    {t.clear}
+                  </button>
+                </div>
+                <pre
+                  ref={apLogRef}
+                  className="log-pre patch-log"
+                  style={{ border: "none", borderRadius: 0 }}
+                >
+                  {apLog || t.noOutput}
+                </pre>
+              </div>
+            </div>
+          </>
+        )}
+
+        {page === "pilot_dso" && (
+          <>
+            <header className="page-header">
+              <div className="page-title">
+                {t.navPilotDso}
+                {apResult && (
+                  <span className={`tag ${apBadge.cls}`} style={{ marginLeft: 8 }}>
+                    {apBadge.text}
+                  </span>
+                )}
+              </div>
+            </header>
+            <div className="page-body">
+              <div className="group-box">
+                <div className="meta-strip">
+                  <span>
+                    {t.pilotDsoSubtitle}
+                    {patchInfo?.ap.pilotSize ? ` · ${fmtSize(patchInfo.ap.pilotSize)}` : ""}
+                  </span>
+                  <span className={`tag ${patchInfo?.ap.ready ? "ok" : "danger"}`}>
+                    {patchInfo?.ap.ready ? t.statusReady : t.statusMissing}
+                  </span>
+                </div>
+                <div className="action-row">
+                  <div className="action-btns">
+                    <button
+                      className="btn primary"
+                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                      onClick={() => void syncPilotNow()}
+                    >
+                      {t.btnSyncPilot}
+                    </button>
+                    <button
+                      className="btn danger-outline"
+                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                      onClick={() => execAp("update_pilot", t.confirmApUpdatePilot)}
+                    >
+                      {t.btnUpdatePilot}
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                      onClick={() => execAp("check")}
+                    >
+                      {t.btnCheckHash}
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                      onClick={() => execAp("clean")}
+                    >
+                      {t.btnClean}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="group-box" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>

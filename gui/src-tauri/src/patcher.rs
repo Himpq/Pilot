@@ -549,6 +549,13 @@ fn parse_common_flash_error(code: i32, out: &str) -> Option<(String, bool, Strin
             "无法通过 Jiritsu 读取相机固件，请检查 USB 连接后重试".to_string(),
         ));
     }
+    if out.contains("reason=remount_ro") || out.contains("remount_ro failed") {
+        return Some((
+            "remount_ro_busy".to_string(),
+            false,
+            "文件已写入，但 /usr 挂回只读被占用（旧 pilot.so 仍在运行）；请勿继续写入，拔电池重启后点「校验」确认".to_string(),
+        ));
+    }
     None
 }
 

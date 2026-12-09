@@ -10,6 +10,8 @@ export const MESSAGES = {
     navLogs: "日志查看",
     navAp: "AP 补丁",
     navUipc: "UIPC v4",
+    navPilotDso: "pilot.so 更新",
+    pilotDsoSubtitle: "/usr/lib/pilot.so · Pilot 核心引导组件",
     navSettings: "设置",
 
     ready: "就绪",
@@ -184,6 +186,8 @@ export const MESSAGES = {
     navLogs: "Logs",
     navAp: "AP Patch",
     navUipc: "UIPC v4",
+    navPilotDso: "pilot.so",
+    pilotDsoSubtitle: "/usr/lib/pilot.so · Pilot Core Bootstrap",
     navSettings: "Settings",
 
     ready: "Ready",

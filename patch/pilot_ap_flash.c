@@ -1321,6 +1321,13 @@ static void run_update_pilot(void)
                            bootstrap_result);
         return;
     }
+    if (ro_result == -16) {
+        /* Replacing a running /usr/lib/pilot.so leaves the unlinked old inode
+         * mapped by appFw until reboot, so remount(MS_RDONLY) returns -EBUSY
+         * even though the new file and directory are already synced. */
+        emit_result("RESULT=OK\nmode=pilot\natomic=1\nfsync=1\nreadback=OK\nremount_ro=ebusy_in_use");
+        return;
+    }
     if (ro_result < 0) {
         emit_result("RESULT=FAIL\nreason=remount_ro\nrecovery=do_not_reboot");
         return;
