@@ -1,8 +1,7 @@
-/* Native 0x2A7 (scr7001_1005) generic option picker integration.
- * Included by pilot_menu_ui.c after ui_log() and helper declarations. */
+/* Native option picker (scr7001_1005) integration.
+ * Included by pilot_menu_ui.c after ui_log() and helper declarations.
+ * Per-model offsets live in targets/<model>.h. */
 
-#define PILOT_OPT_SCREEN_ID        0x2A7u
-#define PILOT_OPT_GROUP_ID         0x536u
 #define PILOT_OPT_CHOICE_KEY_BASE  0x2000u
 #define PILOT_OPT_CHOICES_MAX      16u
 #define PILOT_LIST_VAL_KEY_BASE    0x2020u
@@ -10,20 +9,6 @@
 #define PILOT_RID_OPT_TITLE        0x02FFFF04u
 #define PILOT_RID_OPT_CHOICE_BASE  0x02FFFF60u
 #define PILOT_RID_LIST_VAL_BASE    0x02FFFF80u
-
-/* ILCE-6700 2.00 appFw.so offsets for 0x2A7 option picker */
-#define APPFW_STOCK_OPT_DESC_OFF   0x4BE5F58ull /* group 0x33B On/Off descriptor (0xB0 B) */
-#define APPFW_STOCK_OPT_ROW_OFF    0x4BB14F8ull /* group 0x33B row[0] template (0xA0 B) */
-#define APPFW_OPT_DESC_SIZE        0xB0ull
-#define APPFW_OPT_ROW_SIZE         0xA0ull
-
-#define APPFW_ACCESSOR_VTABLE_OFF  0x4B4DBD0ull /* GOT 0x4E5B430 -> +0x10 has 313 slots */
-#define APPFW_ACCESSOR_HEADER_QWS  2u
-#define APPFW_ACCESSOR_SLOTS       313u
-
-#define APPFW_GOT_2A7_CONFIRM      0x4F19520ull /* -> 0x29ed258 */
-#define APPFW_2A7_GET_FOCUSED_OFF  0x29ECE68ull /* returns const uint32_t * */
-#define APPFW_2A7_CLOSE_OFF        0x29ED1D0ull /* closes 0x2A7 back to caller screen */
 
 typedef void *(*accessor_ptr_fn)(void *self, uint32_t key);
 typedef uint32_t (*accessor_u32_fn)(void *self, uint32_t key);
@@ -97,6 +82,20 @@ static void pilot_bind_list_val_row(size_t row, const char *val_str)
         PILOT_RID_LIST_ITEM_BASE + (uint32_t)row;
     *(uint32_t *)(g_list_val_descs[row] + 0x0Cull) = PILOT_RID_EMPTY;
     *(uint32_t *)(g_list_val_descs[row] + 0x20ull) = PILOT_OPT_SCREEN_ID;
+#ifdef PILOT_MODEL_FX30
+    memset(g_list_val_descs[row] + 0x28ull, 1, 9);
+    *(uint32_t *)(g_list_val_descs[row] + 0x34ull) = 1u;
+    *(uintptr_t *)(g_list_val_descs[row] + 0x38ull) =
+        (uintptr_t)g_list_val_rows[row];
+    *(uintptr_t *)(g_list_val_descs[row] + 0x50ull) =
+        g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+    *(uintptr_t *)(g_list_val_descs[row] + 0x58ull) =
+        g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+    *(uintptr_t *)(g_list_val_descs[row] + 0x60ull) = 0ull;
+    *(uintptr_t *)(g_list_val_descs[row] + 0x68ull) = 0ull;
+    *(uintptr_t *)(g_list_val_descs[row] + 0x88ull) = 0ull;
+    *(uintptr_t *)(g_list_val_descs[row] + 0x90ull) = 0ull;
+#else
     *(uint32_t *)(g_list_val_descs[row] + 0x40ull) = 1u;
     *(uintptr_t *)(g_list_val_descs[row] + 0x48ull) =
         (uintptr_t)g_list_val_rows[row];
@@ -108,6 +107,7 @@ static void pilot_bind_list_val_row(size_t row, const char *val_str)
     *(uintptr_t *)(g_list_val_descs[row] + 0x78ull) = 0ull;
     *(uintptr_t *)(g_list_val_descs[row] + 0x98ull) = 0ull;
     *(uintptr_t *)(g_list_val_descs[row] + 0xA0ull) = 0ull;
+#endif
 
     memcpy(g_list_val_rows[row], g_stock_opt_row, APPFW_OPT_ROW_SIZE);
     *(uint32_t *)(g_list_val_rows[row] + 0x00ull) =
@@ -115,16 +115,30 @@ static void pilot_bind_list_val_row(size_t row, const char *val_str)
     *(uint32_t *)(g_list_val_rows[row] + 0x04ull) =
         PILOT_RID_LIST_VAL_BASE + (uint32_t)row;
     *(uint32_t *)(g_list_val_rows[row] + 0x0Cull) = PILOT_RID_EMPTY;
+#ifdef PILOT_MODEL_FX30
+    memset(g_list_val_rows[row] + 0x18ull, 1, 9);
+    *(uintptr_t *)(g_list_val_rows[row] + 0x38ull) =
+        g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+    *(uint32_t *)(g_list_val_rows[row] + 0x40ull) = 0u;
+    *(uintptr_t *)(g_list_val_rows[row] + 0x58ull) = 0ull;
+    *(uintptr_t *)(g_list_val_rows[row] + 0x78ull) =
+        g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+    *(uint32_t *)(g_list_val_rows[row] + 0x8Cull) = 0u;
+    *(uintptr_t *)(g_list_val_rows[row] + 0x90ull) = 0ull;
+#else
     *(uint32_t *)(g_list_val_rows[row] + 0x48ull) = 0u;
     *(uintptr_t *)(g_list_val_rows[row] + 0x60ull) = 0ull;
     *(uintptr_t *)(g_list_val_rows[row] + 0x80ull) =
         g_appfw_base + APPFW_VISIBILITY_OK_OFF;
     *(uint32_t *)(g_list_val_rows[row] + 0x94ull) = 0u;
     *(uintptr_t *)(g_list_val_rows[row] + 0x98ull) = 0ull;
+#endif
 }
 
 static void *pilot_acc_get_group_desc_hook(void *self, uint32_t group_id)
 {
+    if (!g_in_pilot_293 && !g_pilot_2a7_active)
+        return g_orig_acc_get_group_desc(self, group_id);
     if (group_id == PILOT_OPT_GROUP_ID)
         return g_opt_setting_desc;
     if (is_pilot_list_val_group(group_id))
@@ -134,15 +148,28 @@ static void *pilot_acc_get_group_desc_hook(void *self, uint32_t group_id)
 
 static void *pilot_acc_get_row_desc_hook(void *self, uint32_t item_key)
 {
+    if (!g_in_pilot_293 && !g_pilot_2a7_active)
+        return g_orig_acc_get_row_desc(self, item_key);
+#ifdef PILOT_MODEL_FX30
+    /* On FX30, slot 4 (0x1dbe034) returns uint32_t *(row + 0x40) (choice value),
+     * while slot 189 (0x1dbcf14) returns the opt_row struct pointer. */
+    if (is_pilot_opt_choice_key(item_key))
+        return (void *)(uintptr_t)(item_key - PILOT_OPT_CHOICE_KEY_BASE);
+    if (is_pilot_list_val_key(item_key))
+        return (void *)(uintptr_t)0u;
+#else
     if (is_pilot_opt_choice_key(item_key))
         return g_opt_rows[item_key - PILOT_OPT_CHOICE_KEY_BASE];
     if (is_pilot_list_val_key(item_key))
         return g_list_val_rows[item_key - PILOT_LIST_VAL_KEY_BASE];
+#endif
     return g_orig_acc_get_row_desc(self, item_key);
 }
 
 static uint32_t pilot_acc_is_row_visible_hook(void *self, uint32_t item_key)
 {
+    if (!g_in_pilot_293 && !g_pilot_2a7_active)
+        return g_orig_acc_is_row_visible(self, item_key);
     if (is_pilot_opt_choice_key(item_key))
         return (item_key - PILOT_OPT_CHOICE_KEY_BASE) < g_pilot_2a7_choice_count
                    ? 1u
@@ -156,6 +183,8 @@ static uint32_t pilot_acc_is_row_visible_hook(void *self, uint32_t item_key)
 
 static uint32_t pilot_acc_get_setting_val_hook(void *self, uint32_t group_id)
 {
+    if (!g_in_pilot_293 && !g_pilot_2a7_active)
+        return g_orig_acc_get_setting_val(self, group_id);
     if (group_id == PILOT_OPT_GROUP_ID)
         return g_pilot_2a7_cur_value;
     if (is_pilot_list_val_group(group_id))
@@ -165,6 +194,8 @@ static uint32_t pilot_acc_get_setting_val_hook(void *self, uint32_t group_id)
 
 static uint32_t pilot_acc_item_to_group_hook(void *self, uint32_t item_key)
 {
+    if (!g_in_pilot_293 && !g_pilot_2a7_active)
+        return g_orig_acc_item_to_group(self, item_key);
     if (is_pilot_opt_choice_key(item_key))
         return PILOT_OPT_GROUP_ID;
     if (is_pilot_list_val_key(item_key))
@@ -174,6 +205,8 @@ static uint32_t pilot_acc_item_to_group_hook(void *self, uint32_t item_key)
 
 static void *pilot_acc_get_row_struct_hook(void *self, uint32_t item_key)
 {
+    if (!g_in_pilot_293 && !g_pilot_2a7_active)
+        return g_orig_acc_get_row_struct(self, item_key);
     if (is_pilot_opt_choice_key(item_key))
         return g_opt_rows[item_key - PILOT_OPT_CHOICE_KEY_BASE];
     if (is_pilot_list_val_key(item_key))
@@ -183,6 +216,8 @@ static void *pilot_acc_get_row_struct_hook(void *self, uint32_t item_key)
 
 static void *pilot_acc_get_group_struct_hook(void *self, uint32_t group_id)
 {
+    if (!g_in_pilot_293 && !g_pilot_2a7_active)
+        return g_orig_acc_get_group_struct(self, group_id);
     /* vtable[+0x4c0] (slot 152, is_nonsetting_group) simply checks
      * (vtable[+0x670](group_id) != NULL). Returning NULL for setting-backed
      * virtual groups (0x2A7 picker group and 0x293 rows with right-aligned
@@ -214,6 +249,19 @@ static void pilot_2a7_prepare_choices(const char *title,
     *(uint32_t *)(g_opt_setting_desc + 0x00ull) = PILOT_RID_OPT_TITLE;
     *(uint32_t *)(g_opt_setting_desc + 0x0Cull) = PILOT_RID_EMPTY;
     *(uint32_t *)(g_opt_setting_desc + 0x20ull) = PILOT_OPT_SCREEN_ID;
+#ifdef PILOT_MODEL_FX30
+    memset(g_opt_setting_desc + 0x28ull, 1, 9);
+    *(uint32_t *)(g_opt_setting_desc + 0x34ull) = (uint32_t)count;
+    *(uintptr_t *)(g_opt_setting_desc + 0x38ull) = (uintptr_t)g_opt_rows;
+    *(uintptr_t *)(g_opt_setting_desc + 0x50ull) =
+        g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+    *(uintptr_t *)(g_opt_setting_desc + 0x58ull) =
+        g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+    *(uintptr_t *)(g_opt_setting_desc + 0x60ull) = 0ull;
+    *(uintptr_t *)(g_opt_setting_desc + 0x68ull) = 0ull;
+    *(uintptr_t *)(g_opt_setting_desc + 0x88ull) = 0ull;
+    *(uintptr_t *)(g_opt_setting_desc + 0x90ull) = 0ull;
+#else
     *(uint32_t *)(g_opt_setting_desc + 0x40ull) = (uint32_t)count;
     *(uintptr_t *)(g_opt_setting_desc + 0x48ull) = (uintptr_t)g_opt_rows;
     *(uintptr_t *)(g_opt_setting_desc + 0x60ull) =
@@ -227,6 +275,7 @@ static void pilot_2a7_prepare_choices(const char *title,
     *(uintptr_t *)(g_opt_setting_desc + 0x78ull) = 0ull;
     *(uintptr_t *)(g_opt_setting_desc + 0x98ull) = 0ull;
     *(uintptr_t *)(g_opt_setting_desc + 0xA0ull) = 0ull;
+#endif
 
     for (size_t i = 0; i < count; ++i) {
         g_opt_choice_strings[i] = choices[i] ? choices[i] : "";
@@ -236,12 +285,24 @@ static void pilot_2a7_prepare_choices(const char *title,
         *(uint32_t *)(g_opt_rows[i] + 0x04ull) =
             PILOT_RID_OPT_CHOICE_BASE + (uint32_t)i;
         *(uint32_t *)(g_opt_rows[i] + 0x0Cull) = PILOT_RID_EMPTY;
+#ifdef PILOT_MODEL_FX30
+        memset(g_opt_rows[i] + 0x18ull, 1, 9);
+        *(uintptr_t *)(g_opt_rows[i] + 0x38ull) =
+            g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+        *(uint32_t *)(g_opt_rows[i] + 0x40ull) = (uint32_t)i;
+        *(uintptr_t *)(g_opt_rows[i] + 0x58ull) = 0ull;
+        *(uintptr_t *)(g_opt_rows[i] + 0x78ull) =
+            g_appfw_base + APPFW_VISIBILITY_OK_OFF;
+        *(uint32_t *)(g_opt_rows[i] + 0x8Cull) = 0u;
+        *(uintptr_t *)(g_opt_rows[i] + 0x90ull) = 0ull;
+#else
         *(uint32_t *)(g_opt_rows[i] + 0x48ull) = (uint32_t)i;
         *(uintptr_t *)(g_opt_rows[i] + 0x60ull) = 0ull;
         *(uintptr_t *)(g_opt_rows[i] + 0x80ull) =
             g_appfw_base + APPFW_VISIBILITY_OK_OFF;
         *(uint32_t *)(g_opt_rows[i] + 0x94ull) = 0u;
         *(uintptr_t *)(g_opt_rows[i] + 0x98ull) = 0ull;
+#endif
     }
 }
 
@@ -304,21 +365,21 @@ static int install_pilot_option_2a7(void)
 
     uintptr_t *vt = g_accessor_vtable_buf + APPFW_ACCESSOR_HEADER_QWS;
     g_orig_accessor_vtable = got_acc;
-    g_orig_acc_get_group_desc   = (accessor_ptr_fn)vt[2];
-    g_orig_acc_get_row_desc     = (accessor_ptr_fn)vt[4];
-    g_orig_acc_is_row_visible   = (accessor_u32_fn)vt[50];
-    g_orig_acc_get_setting_val  = (accessor_u32_fn)vt[82];
-    g_orig_acc_item_to_group    = (accessor_u32_fn)vt[94];
-    g_orig_acc_get_row_struct   = (accessor_ptr_fn)vt[203];
-    g_orig_acc_get_group_struct = (accessor_ptr_fn)vt[206];
+    g_orig_acc_get_group_desc   = (accessor_ptr_fn)vt[APPFW_ACC_SLOT_GET_GROUP_DESC];
+    g_orig_acc_get_row_desc     = (accessor_ptr_fn)vt[APPFW_ACC_SLOT_GET_ROW_DESC];
+    g_orig_acc_is_row_visible   = (accessor_u32_fn)vt[APPFW_ACC_SLOT_IS_ROW_VISIBLE];
+    g_orig_acc_get_setting_val  = (accessor_u32_fn)vt[APPFW_ACC_SLOT_GET_SETTING_VAL];
+    g_orig_acc_item_to_group    = (accessor_u32_fn)vt[APPFW_ACC_SLOT_ITEM_TO_GROUP];
+    g_orig_acc_get_row_struct   = (accessor_ptr_fn)vt[APPFW_ACC_SLOT_GET_ROW_STRUCT];
+    g_orig_acc_get_group_struct = (accessor_ptr_fn)vt[APPFW_ACC_SLOT_GET_GROUP_STRUCT];
 
-    vt[2]   = (uintptr_t)pilot_acc_get_group_desc_hook;
-    vt[4]   = (uintptr_t)pilot_acc_get_row_desc_hook;
-    vt[50]  = (uintptr_t)pilot_acc_is_row_visible_hook;
-    vt[82]  = (uintptr_t)pilot_acc_get_setting_val_hook;
-    vt[94]  = (uintptr_t)pilot_acc_item_to_group_hook;
-    vt[203] = (uintptr_t)pilot_acc_get_row_struct_hook;
-    vt[206] = (uintptr_t)pilot_acc_get_group_struct_hook;
+    vt[APPFW_ACC_SLOT_GET_GROUP_DESC]   = (uintptr_t)pilot_acc_get_group_desc_hook;
+    vt[APPFW_ACC_SLOT_GET_ROW_DESC]     = (uintptr_t)pilot_acc_get_row_desc_hook;
+    vt[APPFW_ACC_SLOT_IS_ROW_VISIBLE]   = (uintptr_t)pilot_acc_is_row_visible_hook;
+    vt[APPFW_ACC_SLOT_GET_SETTING_VAL]  = (uintptr_t)pilot_acc_get_setting_val_hook;
+    vt[APPFW_ACC_SLOT_ITEM_TO_GROUP]    = (uintptr_t)pilot_acc_item_to_group_hook;
+    vt[APPFW_ACC_SLOT_GET_ROW_STRUCT]   = (uintptr_t)pilot_acc_get_row_struct_hook;
+    vt[APPFW_ACC_SLOT_GET_GROUP_STRUCT] = (uintptr_t)pilot_acc_get_group_struct_hook;
 
     g_orig_2a7_confirm = (ctrl_event_fn)got_2a7_confirm;
 

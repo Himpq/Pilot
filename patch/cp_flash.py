@@ -53,11 +53,16 @@ def load_config(path):
         raise ValueError("CP file patch description required")
     if (spec["target"]["model"], spec["target"]["firmware"]) != (data["target"]["model"], data["target"]["firmware"]):
         raise ValueError("CP description does not match camera model and firmware")
-    if (spec["target"]["model"], spec["target"]["firmware"]) != ("Sony ILCE-6700", "2.00"):
-        raise ValueError("the hardened CP writer supports Sony ILCE-6700 firmware 2.00 only")
+    model_fw = (spec["target"]["model"], spec["target"]["firmware"])
     layout = [(offset, len(before)) for _, offset, before, _ in iter_cp_windows(spec)]
-    if layout != [(0x39FE52, 4), (0xB0AD68, 568)]:
-        raise ValueError("CP patch must use the ILCE-6700 2.00 UIPC v4 hook and handler windows")
+    if model_fw == ("Sony ILCE-6700", "2.00"):
+        if layout != [(0x39FE52, 4), (0xB0AD68, 568)]:
+            raise ValueError("CP patch must use the ILCE-6700 2.00 UIPC v4 hook and handler windows")
+    elif spec["target"]["model"] == "Sony ILME-FX30":
+        if layout != [(0x359002, 4), (0xA717B0, 624)]:
+            raise ValueError("CP patch must use the ILME-FX30 UIPC v4 hook and handler windows")
+    else:
+        raise ValueError("the hardened CP writer supports Sony ILCE-6700 2.00 and Sony ILME-FX30 only")
     return spec
 
 

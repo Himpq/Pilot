@@ -4,7 +4,7 @@
   "purpose": "Load the persistent Pilot bootstrap at appFw DT_INIT return and record the loader result.",
   "target": {
     "model": "Sony ILME-FX30",
-    "firmware": "unknown",
+    "firmware": "6.01",
     "binary_size": 79032104,
     "binary_sha256": "72d9136ff0ace1a10220f3da354fb61b1b8aa61236b62f5a42d5cbe4afb24883",
     "patched_binary_sha256": "7bc8582f98c06554c2e8a84e59a60c61f4bd6501b03c099bc4355d34b02f6ce5",
