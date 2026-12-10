@@ -84,29 +84,40 @@ fn open_in_explorer(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn get_patch_overview() -> PatchOverview {
-    tauri::async_runtime::spawn_blocking(patcher::get_patch_overview)
+async fn get_patch_overview(model_id: Option<String>) -> PatchOverview {
+    tauri::async_runtime::spawn_blocking(move || patcher::get_patch_overview(model_id))
         .await
         .expect("patch overview task failed")
 }
 
 #[tauri::command]
-async fn run_ap_action(app: tauri::AppHandle, action: String) -> Result<PatchRunResult, String> {
-    tauri::async_runtime::spawn_blocking(move || patcher::run_ap_action(&app, &action))
+async fn run_ap_action(
+    app: tauri::AppHandle,
+    action: String,
+    model_id: Option<String>,
+) -> Result<PatchRunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || patcher::run_ap_action(&app, &action, model_id))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn run_uipc_action(app: tauri::AppHandle, action: String) -> Result<PatchRunResult, String> {
-    tauri::async_runtime::spawn_blocking(move || patcher::run_uipc_action(&app, &action))
+async fn run_uipc_action(
+    app: tauri::AppHandle,
+    action: String,
+    model_id: Option<String>,
+) -> Result<PatchRunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || patcher::run_uipc_action(&app, &action, model_id))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn sync_latest_pilot_dso(app: tauri::AppHandle) -> Result<PatchRunResult, String> {
-    tauri::async_runtime::spawn_blocking(move || patcher::sync_latest_pilot_dso(&app))
+async fn sync_latest_pilot_dso(
+    app: tauri::AppHandle,
+    model_id: Option<String>,
+) -> Result<PatchRunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || patcher::sync_latest_pilot_dso(&app, model_id))
         .await
         .map_err(|e| e.to_string())?
 }

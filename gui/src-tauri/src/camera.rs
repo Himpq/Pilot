@@ -9,6 +9,7 @@ pub struct CameraDevice {
     pub pnp_id: String,
     pub status: String,
     pub mode_hint: String,
+    pub matched_model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -237,11 +238,14 @@ pub fn scan_sony_cameras() -> Vec<CameraDevice> {
         .map(|it| {
             let name = it.name.unwrap_or_else(|| "Sony Camera".to_string());
             let pnp_class = it.pnp_class.unwrap_or_default();
+            let pnp_id = it.pnp_id.unwrap_or_default();
+            let matched_model_id = crate::patcher::infer_model_from_usb_name(&name);
             CameraDevice {
                 mode_hint: infer_usb_mode(&name, &pnp_class),
                 name,
-                pnp_id: it.pnp_id.unwrap_or_default(),
+                pnp_id,
                 status: it.status.unwrap_or_else(|| "OK".to_string()),
+                matched_model_id,
             }
         })
         .collect()

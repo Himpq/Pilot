@@ -103,6 +103,13 @@ export function App() {
   });
 
   // Patcher state
+  const [selectedModelId, setSelectedModelId] = useState<string>(() => {
+    try {
+      return localStorage.getItem("pilot-gui-model") || "a6700";
+    } catch {
+      return "a6700";
+    }
+  });
   const [patchInfo, setPatchInfo] = useState<PatchOverview | null>(null);
   const [patchBusy, setPatchBusy] = useState<string | null>(null);
   const [apResult, setApResult] = useState<PatchRunResult | null>(null);
@@ -178,14 +185,57 @@ export function App() {
       .catch(() => setDriverStatus(null));
   }, [inTauri, drive, t]);
 
-  const loadPatchOverview = useCallback(async () => {
-    if (!inTauri) return;
-    try {
-      setPatchInfo(await getPatchOverview());
-    } catch (e) {
-      setStatusMsg({ err: true, text: String(e) });
-    }
-  }, [inTauri]);
+  const loadPatchOverview = useCallback(
+    async (modelOverride?: string) => {
+      if (!inTauri) return;
+      const targetModel = modelOverride ?? selectedModelId;
+      try {
+        const info = await getPatchOverview(targetModel);
+        setPatchInfo(info);
+        if (info.activeModelId && info.activeModelId !== targetModel) {
+          setSelectedModelId(info.activeModelId);
+        }
+      } catch (e) {
+        setStatusMsg({ err: true, text: String(e) });
+      }
+    },
+    [inTauri, selectedModelId]
+  );
+
+  const changeTargetModel = useCallback(
+    (nextId: string) => {
+      setSelectedModelId(nextId);
+      setApResult(null);
+      setUipcResult(null);
+      setApLog("");
+      setUipcLog("");
+      try {
+        localStorage.setItem("pilot-gui-model", nextId);
+      } catch {
+        // ignore
+      }
+      void loadPatchOverview(nextId);
+    },
+    [loadPatchOverview]
+  );
+
+  const detectedUsbCam = useMemo(
+    () => cameras.find((c) => !!c.matchedModelId) ?? null,
+    [cameras]
+  );
+  const detectedUsbProfile = useMemo(() => {
+    if (!detectedUsbCam?.matchedModelId) return null;
+    return (
+      patchInfo?.models.find((m) => m.id === detectedUsbCam.matchedModelId) ?? null
+    );
+  }, [detectedUsbCam, patchInfo]);
+  const usbModelMismatch = useMemo(() => {
+    if (!detectedUsbCam?.matchedModelId) return false;
+    return detectedUsbCam.matchedModelId !== selectedModelId;
+  }, [detectedUsbCam, selectedModelId]);
+  const activeDsoSoname = patchInfo?.ap.dsoSoname || "pilot.so";
+  const activeDsoPath = patchInfo?.ap.dsoPath || "/usr/lib/pilot.so";
+  const activeModelLabel = patchInfo?.ap.model || selectedModelId.toUpperCase();
 
   const loadCommunity = useCallback(async () => {
     if (!inTauri) return;
@@ -418,7 +468,7 @@ export function App() {
     setApLog("");
     setStatusMsg({ text: t.runningAp(action) });
     try {
-      const res = await runApAction(action);
+      const res = await runApAction(action, selectedModelId);
       setApResult(res);
       setStatusMsg({ err: !res.ok, text: res.summary });
       if (res.detectedState === "staging_exists") {
@@ -437,6 +487,21 @@ export function App() {
 
   const execAp = (action: ApAction, confirmText?: string) => {
     if (!inTauri || patchBusy) return;
+    const isWriteAction =
+      action === "install" ||
+      action === "restore" ||
+      action === "update_pilot" ||
+      action === "full_uninstall";
+    if (isWriteAction && usbModelMismatch && detectedUsbCam) {
+      setStatusMsg({
+        err: true,
+        text: t.usbMismatchBlocked(
+          detectedUsbProfile?.camera ?? detectedUsbCam.name,
+          activeModelLabel
+        ),
+      });
+      return;
+    }
     if (confirmText) {
       setConfirmModal({
         title: t.confirmApTitle,
@@ -493,9 +558,9 @@ export function App() {
     if (!inTauri || patchBusy) return;
     setPatchBusy("ap:sync_pilot");
     setApLog("");
-    setStatusMsg({ text: t.btnSyncPilot });
+    setStatusMsg({ text: t.btnSyncPilotDso(activeDsoSoname) });
     try {
-      const res = await syncLatestPilotDso();
+      const res = await syncLatestPilotDso(selectedModelId);
       setStatusMsg({ err: !res.ok, text: res.summary });
       void loadPatchOverview();
     } catch (e) {
@@ -512,7 +577,7 @@ export function App() {
     setUipcLog("");
     setStatusMsg({ text: t.runningCp(action) });
     try {
-      const res = await runUipcAction(action);
+      const res = await runUipcAction(action, selectedModelId);
       setUipcResult(res);
       setStatusMsg({ err: !res.ok, text: res.summary });
       if (res.detectedState === "staging_exists" || res.detectedState === "danger") {
@@ -528,6 +593,20 @@ export function App() {
 
   const execUipc = (action: UipcAction, confirmText?: string) => {
     if (!inTauri || patchBusy) return;
+    const isWriteAction =
+      action === "cp_install" ||
+      action === "cp_restore" ||
+      action === "cp_repair_restore";
+    if (isWriteAction && usbModelMismatch && detectedUsbCam) {
+      setStatusMsg({
+        err: true,
+        text: t.usbMismatchBlocked(
+          detectedUsbProfile?.camera ?? detectedUsbCam.name,
+          activeModelLabel
+        ),
+      });
+      return;
+    }
     if (confirmText) {
       setConfirmModal({
         title: t.confirmCpTitle,
@@ -650,6 +729,34 @@ export function App() {
           </span>
         </div>
 
+        <div style={{ padding: "0 12px 10px" }}>
+          <div className="nav-group" style={{ padding: "0 0 4px" }}>
+            {t.targetModelLabel}
+          </div>
+          <select
+            className="select"
+            style={{ width: "100%", fontSize: 12 }}
+            value={selectedModelId}
+            disabled={!!patchBusy}
+            onChange={(e) => changeTargetModel(e.target.value)}
+          >
+            {(patchInfo?.models.length
+              ? patchInfo.models
+              : [
+                  {
+                    id: "a6700",
+                    camera: "Sony ILCE-6700",
+                    firmware: "2.00",
+                  },
+                ]
+            ).map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.camera.replace(/^Sony\s+/, "")} ({m.firmware})
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="nav-group">{t.navGeneral}</div>
         <button
           className={`nav-item ${page === "devices" ? "active" : ""}`}
@@ -717,6 +824,36 @@ export function App() {
 
       {/* Right content area */}
       <main className="main">
+        {usbModelMismatch && detectedUsbCam?.matchedModelId && (
+          <div
+            className="meta-strip"
+            style={{
+              margin: "10px 20px 0",
+              padding: "8px 12px",
+              borderRadius: 8,
+              border: "1px solid var(--warn)",
+              background: "rgba(245, 158, 11, 0.12)",
+              color: "var(--warn)",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            <span>
+              {t.usbMismatchBanner(
+                detectedUsbProfile?.camera ?? detectedUsbCam.name,
+                activeModelLabel
+              )}
+            </span>
+            <button
+              className="btn"
+              disabled={!!patchBusy}
+              onClick={() => changeTargetModel(detectedUsbCam.matchedModelId!)}
+            >
+              {t.btnSwitchToDetected(detectedUsbCam.matchedModelId)}
+            </button>
+          </div>
+        )}
         {page === "devices" && (
           <>
             <header className="page-header">
@@ -1035,7 +1172,15 @@ export function App() {
                       return <div className="info-row muted">{t.noOfficialMatch}</div>;
                     }
                     return list.map((m) => {
-                      const localSha = m.modules
+                      const targetSo =
+                        m.artifacts?.[selectedModelId] || m.modules[0];
+                      const modelSupported =
+                        m.devices.length === 0 ||
+                        m.devices.includes(selectedModelId);
+                      const localSha = [
+                        ...(targetSo ? [targetSo] : []),
+                        ...m.modules,
+                      ]
                         .map((so) => installedShaMap.get(so))
                         .find((v) => v !== undefined);
                       const installed = localSha !== undefined;
@@ -1052,6 +1197,11 @@ export function App() {
                             <div className="comm-title">
                               <strong>{displayName}</strong>
                               <span className="tag muted mono">v{m.version}</span>
+                              {!modelSupported && (
+                                <span className="tag danger">
+                                  {t.modelUnsupportedBadge(selectedModelId)}
+                                </span>
+                              )}
                               {upToDate ? (
                                 <span className="tag ok">{t.tagUpToDate}</span>
                               ) : installed ? (
@@ -1060,7 +1210,7 @@ export function App() {
                             </div>
                             <div className="comm-desc">{displayDesc}</div>
                             <div className="comm-meta mono">
-                              <span>{m.modules.join(", ")}</span>
+                              <span>{targetSo || m.modules.join(", ")}</span>
                               <span>
                                 {t.labelModel}: {m.devices.join(", ")}
                               </span>
@@ -1080,7 +1230,13 @@ export function App() {
                             {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
                               <button
                                 className={upToDate ? "btn" : "btn primary"}
-                                disabled={!activeSd || !!downloadingId || !inTauri || upToDate}
+                                disabled={
+                                  !activeSd ||
+                                  !!downloadingId ||
+                                  !inTauri ||
+                                  upToDate ||
+                                  !modelSupported
+                                }
                                 title={
                                   upToDate
                                     ? t.tipUpToDate
@@ -1094,7 +1250,7 @@ export function App() {
                                     displayName,
                                     m.downloadUrl!,
                                     m.sha256,
-                                    m.modules[0]
+                                    targetSo
                                   )
                                 }
                               >
@@ -1326,7 +1482,7 @@ export function App() {
               <div className="group-box">
                 <div className="meta-strip">
                   <span>
-                    {patchInfo?.ap.model ?? "ILCE-6700"} · FW {patchInfo?.ap.firmware ?? "2.00"} · /usr/lib/appFw.so
+                    {activeModelLabel} · FW {patchInfo?.ap.firmware ?? "-"} · /usr/lib/appFw.so
                   </span>
                   <span className={`tag ${patchInfo?.ap.ready ? "ok" : "danger"}`}>
                     {patchInfo?.ap.ready ? t.statusReady : t.statusMissing}
@@ -1354,7 +1510,9 @@ export function App() {
                         !inTauri ||
                         !apResult?.canWrite
                       }
-                      onClick={() => execAp("install", t.confirmApInstall)}
+                      onClick={() =>
+                        execAp("install", t.confirmApInstallDso(activeDsoPath))
+                      }
                     >
                       {patchBusy === "ap:install" ? t.stepWriting : t.stepWrite}
                     </button>
@@ -1441,7 +1599,7 @@ export function App() {
               <div className="group-box">
                 <div className="meta-strip">
                   <span>
-                    {t.pilotDsoSubtitle}
+                    {t.pilotDsoSubtitle(activeDsoPath)}
                     {patchInfo?.ap.pilotSize ? ` · ${fmtSize(patchInfo.ap.pilotSize)}` : ""}
                   </span>
                   <span className={`tag ${patchInfo?.ap.ready ? "ok" : "danger"}`}>
@@ -1455,14 +1613,19 @@ export function App() {
                       disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
                       onClick={() => void syncPilotNow()}
                     >
-                      {t.btnSyncPilot}
+                      {t.btnSyncPilotDso(activeDsoSoname)}
                     </button>
                     <button
                       className="btn danger-outline"
                       disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                      onClick={() => execAp("update_pilot", t.confirmApUpdatePilot)}
+                      onClick={() =>
+                        execAp(
+                          "update_pilot",
+                          t.confirmApUpdatePilotDso(activeDsoPath)
+                        )
+                      }
                     >
-                      {t.btnUpdatePilot}
+                      {t.btnUpdatePilotDso(activeDsoSoname)}
                     </button>
                     <button
                       className="btn"
@@ -1523,7 +1686,7 @@ export function App() {
               <div className="group-box">
                 <div className="meta-strip">
                   <span>
-                    {patchInfo?.ap.model ?? "ILCE-6700"} · FW {patchInfo?.ap.firmware ?? "2.00"} · /cp/cpapp-b.bin
+                    {activeModelLabel} · FW {patchInfo?.ap.firmware ?? "-"} · /cp/cpapp-b.bin
                   </span>
                   <span className={`tag ${patchInfo?.uipc.ready ? "ok" : "danger"}`}>
                     {patchInfo?.uipc.ready ? t.statusReady : t.statusMissing}

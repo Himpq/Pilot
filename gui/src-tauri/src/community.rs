@@ -44,6 +44,8 @@ pub struct OfficialModuleEntry {
     #[serde(default)]
     pub modules: Vec<String>,
     #[serde(default)]
+    pub artifacts: HashMap<String, String>,
+    #[serde(default)]
     pub requires: Vec<String>,
     #[serde(default)]
     pub repo: String,

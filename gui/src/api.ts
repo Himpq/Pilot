@@ -77,8 +77,8 @@ export async function pickSoFile(): Promise<string | null> {
   return typeof selected === "string" ? selected : null;
 }
 
-export async function getPatchOverview(): Promise<PatchOverview> {
-  return invoke<PatchOverview>("get_patch_overview");
+export async function getPatchOverview(modelId?: string): Promise<PatchOverview> {
+  return invoke<PatchOverview>("get_patch_overview", { modelId: modelId ?? null });
 }
 
 export type ApAction =
@@ -99,16 +99,22 @@ export type UipcAction =
   | "cp_repair_restore"
   | "cp_clean";
 
-export async function runApAction(action: ApAction): Promise<PatchRunResult> {
-  return invoke<PatchRunResult>("run_ap_action", { action });
+export async function runApAction(
+  action: ApAction,
+  modelId?: string
+): Promise<PatchRunResult> {
+  return invoke<PatchRunResult>("run_ap_action", { action, modelId: modelId ?? null });
 }
 
-export async function runUipcAction(action: UipcAction): Promise<PatchRunResult> {
-  return invoke<PatchRunResult>("run_uipc_action", { action });
+export async function runUipcAction(
+  action: UipcAction,
+  modelId?: string
+): Promise<PatchRunResult> {
+  return invoke<PatchRunResult>("run_uipc_action", { action, modelId: modelId ?? null });
 }
 
-export async function syncLatestPilotDso(): Promise<PatchRunResult> {
-  return invoke<PatchRunResult>("sync_latest_pilot_dso");
+export async function syncLatestPilotDso(modelId?: string): Promise<PatchRunResult> {
+  return invoke<PatchRunResult>("sync_latest_pilot_dso", { modelId: modelId ?? null });
 }
 
 export async function onPatchLog(

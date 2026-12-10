@@ -3,6 +3,7 @@ export interface CameraDevice {
   pnpId: string;
   status: string;
   modeHint: string;
+  matchedModelId?: string | null;
 }
 
 export interface SdCardInfo {
@@ -39,10 +40,23 @@ export interface PilotModuleItem {
   moduleLogBytes: number;
 }
 
+export interface PilotModelProfile {
+  id: string;
+  camera: string;
+  firmware: string;
+  dsoSoname: string;
+  dsoPath: string;
+  moduleModelSymbol: string;
+  hasPatchMap: boolean;
+  hasPilotDso: boolean;
+}
+
 export interface ApPatchInfo {
   ready: boolean;
   model: string;
   firmware: string;
+  dsoSoname: string;
+  dsoPath: string;
   baselineSha256Short: string;
   patchedSha256Short: string;
   writerSize: number;
@@ -66,6 +80,8 @@ export interface PatchOverview {
   vendorRoot: string;
   pythonBin: string;
   pythonOk: boolean;
+  activeModelId: string;
+  models: PilotModelProfile[];
   ap: ApPatchInfo;
   uipc: UipcPatchInfo;
 }
@@ -100,6 +116,7 @@ export interface OfficialModuleEntry {
   abi: number;
   devices: string[];
   modules: string[];
+  artifacts?: Record<string, string>;
   requires: string[];
   repo: string;
   releases: string;

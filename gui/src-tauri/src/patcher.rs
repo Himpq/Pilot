@@ -39,10 +39,25 @@ impl Drop for RunningGuard {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PilotModelProfile {
+    pub id: String,
+    pub camera: String,
+    pub firmware: String,
+    pub dso_soname: String,
+    pub dso_path: String,
+    pub module_model_symbol: String,
+    pub has_patch_map: bool,
+    pub has_pilot_dso: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ApPatchInfo {
     pub ready: bool,
     pub model: String,
     pub firmware: String,
+    pub dso_soname: String,
+    pub dso_path: String,
     pub baseline_sha256_short: String,
     pub patched_sha256_short: String,
     pub writer_size: u64,
@@ -70,6 +85,8 @@ pub struct PatchOverview {
     pub vendor_root: String,
     pub python_bin: String,
     pub python_ok: bool,
+    pub active_model_id: String,
+    pub models: Vec<PilotModelProfile>,
     pub ap: ApPatchInfo,
     pub uipc: UipcPatchInfo,
 }
@@ -96,8 +113,119 @@ pub struct PatchRunResult {
 }
 
 fn has_pilot_root_markers(dir: &Path) -> bool {
-    dir.join("tools").join("pilot.py").is_file()
-        && dir.join("targets").join("a6700").join("patch.json").is_file()
+    dir.join("tools").join("pilot.py").is_file() && dir.join("models.json").is_file()
+}
+
+fn default_a6700_profile(vendor: Option<&Path>) -> PilotModelProfile {
+    PilotModelProfile {
+        id: "a6700".to_string(),
+        camera: "Sony ILCE-6700".to_string(),
+        firmware: "2.00".to_string(),
+        dso_soname: "pilot.so".to_string(),
+        dso_path: "/usr/lib/pilot.so".to_string(),
+        module_model_symbol: "pilot_module_model_a6700".to_string(),
+        has_patch_map: vendor
+            .map(|v| v.join("targets/a6700/patch.json").is_file())
+            .unwrap_or(false),
+        has_pilot_dso: vendor
+            .map(|v| v.join("build/pilot.so").is_file())
+            .unwrap_or(false),
+    }
+}
+
+fn load_model_profiles(vendor: &Path) -> (String, Vec<PilotModelProfile>) {
+    let mut default_id = "a6700".to_string();
+    let mut profiles = Vec::new();
+    if let Ok(raw) = fs::read_to_string(vendor.join("models.json")) {
+        let trimmed = raw.trim_start_matches('\u{feff}');
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(def) = doc.get("default").and_then(|x| x.as_str()) {
+                default_id = def.to_string();
+            }
+            if let Some(map) = doc.get("models").and_then(|x| x.as_object()) {
+                for (id, entry) in map {
+                    let camera = entry
+                        .get("camera")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(id)
+                        .to_string();
+                    let firmware = entry
+                        .get("firmware")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("-")
+                        .to_string();
+                    let dso_soname = entry
+                        .get("dso_soname")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("pilot.so")
+                        .to_string();
+                    let dso_path = entry
+                        .get("dso_path")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("/usr/lib/pilot.so")
+                        .to_string();
+                    let module_model_symbol = entry
+                        .get("module_model_symbol")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let has_patch_map = vendor.join("targets").join(id).join("patch.json").is_file();
+                    let has_pilot_dso = vendor.join("build").join(&dso_soname).is_file();
+                    profiles.push(PilotModelProfile {
+                        id: id.clone(),
+                        camera,
+                        firmware,
+                        dso_soname,
+                        dso_path,
+                        module_model_symbol,
+                        has_patch_map,
+                        has_pilot_dso,
+                    });
+                }
+            }
+        }
+    }
+    if profiles.is_empty() {
+        profiles.push(default_a6700_profile(Some(vendor)));
+    } else {
+        profiles.sort_by(|a, b| {
+            let a_def = a.id == default_id;
+            let b_def = b.id == default_id;
+            b_def.cmp(&a_def).then_with(|| a.id.cmp(&b.id))
+        });
+    }
+    (default_id, profiles)
+}
+
+fn resolve_active_profile(vendor: &Path, requested: Option<&str>) -> (PilotModelProfile, Vec<PilotModelProfile>) {
+    let (default_id, profiles) = load_model_profiles(vendor);
+    let wanted = requested
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_id.as_str());
+    let active = profiles
+        .iter()
+        .find(|p| p.id == wanted)
+        .or_else(|| profiles.iter().find(|p| p.id == default_id))
+        .or_else(|| profiles.first())
+        .cloned()
+        .unwrap_or_else(|| default_a6700_profile(Some(vendor)));
+    (active, profiles)
+}
+
+/// Best-effort USB device name -> Pilot model_id matching against `models.json`.
+pub fn infer_model_from_usb_name(usb_name: &str) -> Option<String> {
+    let name_up = usb_name.to_uppercase();
+    let (vendor, _) = find_pilot_roots()?;
+    let (_, profiles) = load_model_profiles(&vendor);
+    for p in &profiles {
+        let cam_up = p.camera.to_uppercase();
+        let short_up = cam_up.strip_prefix("SONY ").unwrap_or(&cam_up);
+        if (!short_up.is_empty() && name_up.contains(short_up)) || name_up.contains(&cam_up) {
+            return Some(p.id.clone());
+        }
+    }
+    None
 }
 
 /// Returns (pilot_root, data_root)
@@ -185,16 +313,15 @@ fn short_hex(s: &str) -> String {
     }
 }
 
-fn ap_plans_root(data_root: &Path) -> PathBuf {
-    data_root.join("gui-ap-plans")
+fn ap_plans_root(data_root: &Path, model_id: &str) -> PathBuf {
+    data_root.join("gui-ap-plans").join(model_id)
 }
 
 fn state_dir_path(data_root: &Path) -> PathBuf {
     data_root.join("gui-device-state")
 }
 
-fn find_latest_ap_plan(data_root: &Path) -> Option<PathBuf> {
-    let root = ap_plans_root(data_root);
+fn scan_plans_in_dir(root: &Path, dso_soname: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(root).ok()?;
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|x| x.path()))
@@ -202,27 +329,42 @@ fn find_latest_ap_plan(data_root: &Path) -> Option<PathBuf> {
             p.is_dir()
                 && p.join("patch.json").is_file()
                 && p.join("pilot_ap_flash.so").is_file()
-                && p.join("pilot.so").is_file()
+                && p.join(dso_soname).is_file()
         })
         .collect();
     dirs.sort();
     dirs.pop()
 }
 
-pub fn get_patch_overview() -> PatchOverview {
+fn find_latest_ap_plan(data_root: &Path, model_id: &str, dso_soname: &str) -> Option<PathBuf> {
+    if let Some(p) = scan_plans_in_dir(&ap_plans_root(data_root, model_id), dso_soname) {
+        return Some(p);
+    }
+    if model_id == "a6700" {
+        return scan_plans_in_dir(&data_root.join("gui-ap-plans"), dso_soname);
+    }
+    None
+}
+
+pub fn get_patch_overview(model_id: Option<String>) -> PatchOverview {
     let (python_bin, python_ok) = find_python_bin();
     let (vendor, data_root) = match find_pilot_roots() {
         Some(r) => r,
         None => {
+            let fallback = default_a6700_profile(None);
             return PatchOverview {
                 workspace_root: String::new(),
                 vendor_root: String::new(),
                 python_bin,
                 python_ok,
+                active_model_id: fallback.id.clone(),
+                models: vec![fallback.clone()],
                 ap: ApPatchInfo {
                     ready: false,
                     model: "未知".to_string(),
                     firmware: "-".to_string(),
+                    dso_soname: fallback.dso_soname,
+                    dso_path: fallback.dso_path,
                     baseline_sha256_short: String::new(),
                     patched_sha256_short: String::new(),
                     writer_size: 0,
@@ -243,54 +385,60 @@ pub fn get_patch_overview() -> PatchOverview {
         }
     };
 
+    let (profile, models) = resolve_active_profile(&vendor, model_id.as_deref());
+    let patch_map_rel = format!("targets/{}/patch.json", profile.id);
+    let patch_map_path = vendor.join("targets").join(&profile.id).join("patch.json");
+    let pilot_dso_rel = format!("build/{}", profile.dso_soname);
+    let pilot_dso_path = vendor.join("build").join(&profile.dso_soname);
+
     let ap_required = [
-        ("tools/pilot.py", vendor.join("tools/pilot.py")),
-        ("targets/a6700/patch.json", vendor.join("targets/a6700/patch.json")),
-        ("patch/pilot_ap_flash.so", vendor.join("patch/pilot_ap_flash.so")),
-        ("build/pilot.so", vendor.join("build/pilot.so")),
-        ("patch/cpload_run.py", vendor.join("patch/cpload_run.py")),
+        ("tools/pilot.py".to_string(), vendor.join("tools/pilot.py")),
+        (patch_map_rel.clone(), patch_map_path.clone()),
+        ("patch/pilot_ap_flash.so".to_string(), vendor.join("patch/pilot_ap_flash.so")),
+        (pilot_dso_rel, pilot_dso_path.clone()),
+        ("patch/cpload_run.py".to_string(), vendor.join("patch/cpload_run.py")),
     ];
     let mut ap_missing = Vec::new();
     for (label, path) in &ap_required {
         if !path.is_file() {
-            ap_missing.push((*label).to_string());
+            ap_missing.push(label.clone());
         }
     }
 
     let uipc_required = [
-        ("tools/pilot.py", vendor.join("tools/pilot.py")),
-        ("targets/a6700/patch.json", vendor.join("targets/a6700/patch.json")),
-        ("patch/pilot_cp_flash.so", vendor.join("patch/pilot_cp_flash.so")),
-        ("patch/cp_flash.py", vendor.join("patch/cp_flash.py")),
-        ("patch/cpload_run.py", vendor.join("patch/cpload_run.py")),
+        ("tools/pilot.py".to_string(), vendor.join("tools/pilot.py")),
+        (patch_map_rel, patch_map_path.clone()),
+        ("patch/pilot_cp_flash.so".to_string(), vendor.join("patch/pilot_cp_flash.so")),
+        ("patch/cp_flash.py".to_string(), vendor.join("patch/cp_flash.py")),
+        ("patch/cpload_run.py".to_string(), vendor.join("patch/cpload_run.py")),
     ];
     let mut uipc_missing = Vec::new();
     for (label, path) in &uipc_required {
         if !path.is_file() {
-            uipc_missing.push((*label).to_string());
+            uipc_missing.push(label.clone());
         }
     }
 
     let ap_writer_size = fs::metadata(vendor.join("patch/pilot_ap_flash.so"))
         .map(|m| m.len())
         .unwrap_or(0);
-    let pilot_size = fs::metadata(vendor.join("build/pilot.so"))
+    let pilot_size = fs::metadata(&pilot_dso_path)
         .map(|m| m.len())
         .unwrap_or(0);
     let cp_writer_size = fs::metadata(vendor.join("patch/pilot_cp_flash.so"))
         .map(|m| m.len())
         .unwrap_or(0);
 
-    let mut model = "Sony ILCE-6700".to_string();
-    let mut firmware = "2.00".to_string();
+    let mut model = profile.camera.clone();
+    let mut firmware = profile.firmware.clone();
     let mut ap_base_short = String::new();
     let mut ap_patched_short = String::new();
-    let mut cp_id = "a6700-cp-uipc-v4".to_string();
+    let mut cp_id = format!("{}-cp-uipc-v4", profile.id);
     let mut cp_base_short = String::new();
     let mut cp_patched_short = String::new();
-    let mut windows_desc = "2 个窗口 (Hook 4B + Handler 568B)".to_string();
+    let mut windows_desc = String::new();
 
-    if let Ok(raw) = fs::read_to_string(vendor.join("targets/a6700/patch.json")) {
+    if let Ok(raw) = fs::read_to_string(&patch_map_path) {
         let trimmed = raw.trim_start_matches('\u{feff}');
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
             if let Some(t) = v.get("target") {
@@ -338,7 +486,7 @@ pub fn get_patch_overview() -> PatchOverview {
         }
     }
 
-    let active_plan_dir = find_latest_ap_plan(&data_root)
+    let active_plan_dir = find_latest_ap_plan(&data_root, &profile.id, &profile.dso_soname)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
 
@@ -347,10 +495,14 @@ pub fn get_patch_overview() -> PatchOverview {
         vendor_root: vendor.to_string_lossy().to_string(),
         python_bin,
         python_ok,
+        active_model_id: profile.id.clone(),
+        models,
         ap: ApPatchInfo {
             ready: python_ok && ap_missing.is_empty(),
             model,
             firmware,
+            dso_soname: profile.dso_soname,
+            dso_path: profile.dso_path,
             baseline_sha256_short: ap_base_short,
             patched_sha256_short: ap_patched_short,
             writer_size: ap_writer_size,
@@ -559,7 +711,12 @@ fn parse_common_flash_error(code: i32, out: &str) -> Option<(String, bool, Strin
     None
 }
 
-fn parse_ap_result(action: &str, code: i32, out: &str) -> (String, bool, String) {
+fn parse_ap_result(
+    action: &str,
+    code: i32,
+    out: &str,
+    profile: &PilotModelProfile,
+) -> (String, bool, String) {
     if action == "prepare_ap" && code == 0 {
         if out.contains("already_installed") && out.contains("true")
             || out.contains("already installed")
@@ -594,7 +751,7 @@ fn parse_ap_result(action: &str, code: i32, out: &str) -> (String, bool, String)
         return (
             "patched".to_string(),
             false,
-            "/usr/lib/pilot.so 已更新，请拔电池彻底断电重启相机".to_string(),
+            format!("{} 已更新，请拔电池彻底断电重启相机", profile.dso_path),
         );
     }
     if out.contains("install: appFw patch is already present") {
@@ -605,19 +762,24 @@ fn parse_ap_result(action: &str, code: i32, out: &str) -> (String, bool, String)
         );
     }
     if out.contains("state: patched") {
+        let missing_marker = format!("missing {}", profile.dso_path);
         if out.contains("persistent bootstrap: mismatch")
+            || out.contains(&missing_marker)
             || out.contains("missing /usr/lib/pilot.so")
         {
             return (
                 "patched_pilot_mismatch".to_string(),
                 false,
-                "AP 补丁已安装，但 /usr/lib/pilot.so 与本地不一致（可用维护项更新）".to_string(),
+                format!(
+                    "AP 补丁已安装，但 {} 与本地不一致（可用维护项更新）",
+                    profile.dso_path
+                ),
             );
         }
         return (
             "patched".to_string(),
             false,
-            "只读校验通过：已安装 AP 补丁且 pilot.so 一致".to_string(),
+            format!("只读校验通过：已安装 AP 补丁且 {} 一致", profile.dso_soname),
         );
     }
     if out.contains("state: baseline") || out.contains("state: mixed") {
@@ -654,7 +816,10 @@ fn parse_ap_result(action: &str, code: i32, out: &str) -> (String, bool, String)
         return (
             "unknown".to_string(),
             false,
-            "相机 appFw.so 大小与目标固件不匹配，请勿写入".to_string(),
+            format!(
+                "相机 appFw.so 大小与目标固件（{} {}）不匹配，请勿写入",
+                profile.camera, profile.firmware
+            ),
         );
     }
     if out.contains("AP binary or patch windows do not match") {
@@ -667,7 +832,12 @@ fn parse_ap_result(action: &str, code: i32, out: &str) -> (String, bool, String)
     ("error".to_string(), false, format!("执行失败 (退出码 {})", code))
 }
 
-fn parse_uipc_result(action: &str, code: i32, out: &str) -> (String, bool, String) {
+fn parse_uipc_result(
+    action: &str,
+    code: i32,
+    out: &str,
+    profile: &PilotModelProfile,
+) -> (String, bool, String) {
     if out.contains("CP install VERIFIED OK") {
         return (
             "patched".to_string(),
@@ -744,25 +914,36 @@ fn parse_uipc_result(action: &str, code: i32, out: &str) -> (String, bool, Strin
         return (
             "unknown".to_string(),
             false,
-            "CP 镜像与原厂 A6700 2.00 不匹配，无法操作".to_string(),
+            format!(
+                "CP 镜像与原厂 {} {} 不匹配，无法操作",
+                profile.camera, profile.firmware
+            ),
         );
     }
     ("error".to_string(), false, format!("执行失败 (退出码 {})", code))
 }
 
-pub fn run_ap_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, String> {
+pub fn run_ap_action(
+    app: &AppHandle,
+    action: &str,
+    model_id: Option<String>,
+) -> Result<PatchRunResult, String> {
     let _guard = RunningGuard::acquire()?;
     let (vendor, data_root) =
         find_pilot_roots().ok_or_else(|| "未定位到 Pilot 运行环境".to_string())?;
+    let (profile, _) = resolve_active_profile(&vendor, model_id.as_deref());
     let cli = vendor.join("tools").join("pilot.py");
     let transport_root = vendor.join("patch");
     let state_dir = state_dir_path(&data_root);
     fs::create_dir_all(&state_dir).map_err(|e| format!("创建状态目录失败: {}", e))?;
 
+    let default_map = vendor.join("targets").join(&profile.id).join("patch.json");
+    let default_pilot = vendor.join("build").join(&profile.dso_soname);
+
     let mut args: Vec<String> = vec!["flash".to_string()];
 
     if action == "prepare_ap" {
-        let plans = ap_plans_root(&data_root);
+        let plans = ap_plans_root(&data_root, &profile.id);
         fs::create_dir_all(&plans).map_err(|e| format!("创建方案目录失败: {}", e))?;
         let ts = Local::now().format("%Y%m%d_%H%M%S");
         let out_dir = plans.join(format!("plan-{}", ts));
@@ -770,28 +951,29 @@ pub fn run_ap_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, St
         args.extend([
             "prepare-ap".to_string(),
             "--map".to_string(),
-            vendor.join("targets/a6700/patch.json").to_string_lossy().to_string(),
+            default_map.to_string_lossy().to_string(),
             "--pilot".to_string(),
-            vendor.join("build/pilot.so").to_string_lossy().to_string(),
+            default_pilot.to_string_lossy().to_string(),
             "--transport-root".to_string(),
             transport_root.to_string_lossy().to_string(),
             "--output-dir".to_string(),
             out_dir.to_string_lossy().to_string(),
         ]);
     } else {
-        let (map_path, writer_path, pilot_path) = if let Some(plan) = find_latest_ap_plan(&data_root) {
-            (
-                plan.join("patch.json"),
-                plan.join("pilot_ap_flash.so"),
-                plan.join("pilot.so"),
-            )
-        } else {
-            (
-                vendor.join("targets/a6700/patch.json"),
-                vendor.join("patch/pilot_ap_flash.so"),
-                vendor.join("build/pilot.so"),
-            )
-        };
+        let (map_path, writer_path, pilot_path) =
+            if let Some(plan) = find_latest_ap_plan(&data_root, &profile.id, &profile.dso_soname) {
+                (
+                    plan.join("patch.json"),
+                    plan.join("pilot_ap_flash.so"),
+                    plan.join(&profile.dso_soname),
+                )
+            } else {
+                (
+                    default_map,
+                    vendor.join("patch/pilot_ap_flash.so"),
+                    default_pilot,
+                )
+            };
 
         let (subcmd, need_yes) = match action {
             "check" => ("check", false),
@@ -833,7 +1015,7 @@ pub fn run_ap_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, St
             },
         );
     }
-    let (detected_state, can_write, summary) = parse_ap_result(action, code, &output);
+    let (detected_state, can_write, summary) = parse_ap_result(action, code, &output, &profile);
     Ok(PatchRunResult {
         target: "ap_patch".to_string(),
         action: action.to_string(),
@@ -846,10 +1028,15 @@ pub fn run_ap_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, St
     })
 }
 
-pub fn run_uipc_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, String> {
+pub fn run_uipc_action(
+    app: &AppHandle,
+    action: &str,
+    model_id: Option<String>,
+) -> Result<PatchRunResult, String> {
     let _guard = RunningGuard::acquire()?;
     let (vendor, data_root) =
         find_pilot_roots().ok_or_else(|| "未定位到 Pilot 运行环境".to_string())?;
+    let (profile, _) = resolve_active_profile(&vendor, model_id.as_deref());
     let cli = vendor.join("tools").join("pilot.py");
     let transport_root = vendor.join("patch");
     let state_dir = state_dir_path(&data_root);
@@ -865,11 +1052,12 @@ pub fn run_uipc_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, 
         _ => return Err(format!("不支持的 UIPC 操作: {}", action)),
     };
 
+    let map_path = vendor.join("targets").join(&profile.id).join("patch.json");
     let mut args = vec![
         "flash".to_string(),
         subcmd.to_string(),
         "--map".to_string(),
-        vendor.join("targets/a6700/patch.json").to_string_lossy().to_string(),
+        map_path.to_string_lossy().to_string(),
         "--transport-root".to_string(),
         transport_root.to_string_lossy().to_string(),
         "--state-dir".to_string(),
@@ -890,7 +1078,7 @@ pub fn run_uipc_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, 
             },
         );
     }
-    let (detected_state, can_write, summary) = parse_uipc_result(action, code, &output);
+    let (detected_state, can_write, summary) = parse_uipc_result(action, code, &output, &profile);
     Ok(PatchRunResult {
         target: "uipc".to_string(),
         action: action.to_string(),
@@ -902,9 +1090,6 @@ pub fn run_uipc_action(app: &AppHandle, action: &str) -> Result<PatchRunResult, 
         output,
     })
 }
-
-const PILOT_DSO_MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/Himpq/Pilot/main/targets/a6700/pilot.json";
 
 #[derive(Debug, Deserialize)]
 struct PilotDsoManifest {
@@ -957,11 +1142,19 @@ fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("启动 curl.exe 失败: {e}"))
 }
 
-pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> {
+pub fn sync_latest_pilot_dso(
+    app: &AppHandle,
+    model_id: Option<String>,
+) -> Result<PatchRunResult, String> {
     let _guard = RunningGuard::acquire()?;
     let (vendor, data_root) =
         find_pilot_roots().ok_or_else(|| "未定位到 Pilot 运行环境".to_string())?;
-    let local_pilot = vendor.join("build").join("pilot.so");
+    let (profile, _) = resolve_active_profile(&vendor, model_id.as_deref());
+    let local_pilot = vendor.join("build").join(&profile.dso_soname);
+    let manifest_url = format!(
+        "https://raw.githubusercontent.com/Himpq/Pilot/main/targets/{}/pilot.json",
+        profile.id
+    );
 
     let mut logs: Vec<String> = Vec::new();
     let mut log_line = |stream: &str, msg: String| {
@@ -969,14 +1162,17 @@ pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> 
         logs.push(msg);
     };
 
-    log_line("info", format!("正在获取最新 pilot.so 清单: {PILOT_DSO_MANIFEST_URL}"));
-    let manifest_out = run_curl(&["-fsSL", "--connect-timeout", "10", "--max-time", "20", PILOT_DSO_MANIFEST_URL])?;
+    log_line(
+        "info",
+        format!("正在获取最新 {} 清单: {manifest_url}", profile.dso_soname),
+    );
+    let manifest_out = run_curl(&["-fsSL", "--connect-timeout", "10", "--max-time", "20", &manifest_url])?;
     if !manifest_out.status.success() {
         let err = String::from_utf8_lossy(&manifest_out.stderr).trim().to_string();
-        return Err(format!("拉取 pilot.so 清单失败: {err}"));
+        return Err(format!("拉取 {} 清单失败: {err}", profile.dso_soname));
     }
     let manifest: PilotDsoManifest = serde_json::from_slice(&manifest_out.stdout)
-        .map_err(|e| format!("解析 pilot.so 清单失败: {e}"))?;
+        .map_err(|e| format!("解析 {} 清单失败: {e}", profile.dso_soname))?;
     let expected_sha = manifest.sha256.trim().to_lowercase();
     if expected_sha.len() != 64 {
         return Err("远端 pilot.json 中的 sha256 无效".to_string());
@@ -989,7 +1185,13 @@ pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> 
         manifest.version.as_str()
     };
     if current_sha == expected_sha {
-        log_line("info", format!("本地 pilot.so 已是最新版本 ({ver_label}, sha256={current_sha})"));
+        log_line(
+            "info",
+            format!(
+                "本地 {} 已是最新版本 ({ver_label}, sha256={current_sha})",
+                profile.dso_soname
+            ),
+        );
         return Ok(PatchRunResult {
             target: "ap_patch".to_string(),
             action: "sync_pilot".to_string(),
@@ -997,15 +1199,24 @@ pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> 
             exit_code: 0,
             detected_state: "ok".to_string(),
             can_write: false,
-            summary: format!("本地 pilot.so 已是最新 ({ver_label})，可直接点击「更新 pilot.so」刷入相机"),
+            summary: format!(
+                "本地 {} 已是最新 ({ver_label})，可直接点击「更新 {}」刷入相机",
+                profile.dso_soname, profile.dso_soname
+            ),
             output: logs.join("\n"),
         });
     }
 
-    log_line("info", format!("发现新版本 pilot.so ({ver_label})，正在下载: {}", manifest.download_url));
+    log_line(
+        "info",
+        format!(
+            "发现新版本 {} ({ver_label})，正在下载: {}",
+            profile.dso_soname, manifest.download_url
+        ),
+    );
     let temp_dir = data_root.join("tmp");
     fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
-    let temp_file = temp_dir.join("pilot.so.download");
+    let temp_file = temp_dir.join(format!("{}.download", profile.dso_soname));
     let temp_str = temp_file.to_string_lossy().to_string();
 
     let dl_out = run_curl(&[
@@ -1021,17 +1232,18 @@ pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> 
     if !dl_out.status.success() {
         let _ = fs::remove_file(&temp_file);
         let err = String::from_utf8_lossy(&dl_out.stderr).trim().to_string();
-        return Err(format!("下载 pilot.so 失败: {err}"));
+        return Err(format!("下载 {} 失败: {err}", profile.dso_soname));
     }
 
     let bytes = fs::read(&temp_file).map_err(|e| format!("读取下载文件失败: {e}"))?;
     let _ = fs::remove_file(&temp_file);
     if !is_valid_aarch64_elf64(&bytes) {
-        return Err("下载的 pilot.so 不是有效的 AArch64 ELF64 模块".to_string());
+        return Err(format!("下载的 {} 不是有效的 AArch64 ELF64 模块", profile.dso_soname));
     }
     if manifest.size_bytes > 0 && bytes.len() as u64 != manifest.size_bytes {
         return Err(format!(
-            "pilot.so 大小不匹配: 期望 {} 字节，实际 {} 字节",
+            "{} 大小不匹配: 期望 {} 字节，实际 {} 字节",
+            profile.dso_soname,
             manifest.size_bytes,
             bytes.len()
         ));
@@ -1039,19 +1251,29 @@ pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> 
     let actual_sha = sha256_hex_bytes(&bytes);
     if actual_sha != expected_sha {
         return Err(format!(
-            "pilot.so SHA-256 校验失败: 期望 {expected_sha}，实际 {actual_sha}"
+            "{} SHA-256 校验失败: 期望 {expected_sha}，实际 {actual_sha}",
+            profile.dso_soname
         ));
     }
 
     if let Some(parent) = local_pilot.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建 build 目录失败: {e}"))?;
     }
-    fs::write(&local_pilot, &bytes).map_err(|e| format!("写入本地 pilot.so 失败: {e}"))?;
-    log_line("info", format!("已更新本地 pilot.so ({} bytes, sha256={actual_sha})", bytes.len()));
+    fs::write(&local_pilot, &bytes)
+        .map_err(|e| format!("写入本地 {} 失败: {e}", profile.dso_soname))?;
+    log_line(
+        "info",
+        format!(
+            "已更新本地 {} ({} bytes, sha256={actual_sha})",
+            profile.dso_soname,
+            bytes.len()
+        ),
+    );
 
-    if let Some(plan) = find_latest_ap_plan(&data_root) {
-        let plan_pilot = plan.join("pilot.so");
-        fs::write(&plan_pilot, &bytes).map_err(|e| format!("同步 plan/pilot.so 失败: {e}"))?;
+    if let Some(plan) = find_latest_ap_plan(&data_root, &profile.id, &profile.dso_soname) {
+        let plan_pilot = plan.join(&profile.dso_soname);
+        fs::write(&plan_pilot, &bytes)
+            .map_err(|e| format!("同步 plan/{} 失败: {e}", profile.dso_soname))?;
         let plan_json_path = plan.join("patch.json");
         if let Ok(raw) = fs::read_to_string(&plan_json_path) {
             if let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -1079,7 +1301,10 @@ pub fn sync_latest_pilot_dso(app: &AppHandle) -> Result<PatchRunResult, String> 
         exit_code: 0,
         detected_state: "ok".to_string(),
         can_write: false,
-        summary: format!("已拉取最新 pilot.so ({ver_label})，请连接相机后点击「更新 pilot.so」"),
+        summary: format!(
+            "已拉取最新 {} ({ver_label})，请连接相机后点击「更新 {}」",
+            profile.dso_soname, profile.dso_soname
+        ),
         output: logs.join("\n"),
     })
 }
