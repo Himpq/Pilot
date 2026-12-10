@@ -26,19 +26,20 @@
 
 ## 安装与加载顺序
 
-1. 从 [Releases](https://github.com/Himpq/Pilot/releases/tag/handheld-assist-v0.1.0-test.1) 下载预编译的 `pilot_handheld_assist.so`，并确保已安装 `pilot_menu_ui.so` 与 [PilotCanvas v0.4.0+](https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.4.0)（`pilot_canvas.so`），复制到 SD 卡 `/pilot/` 目录。
-2. 在 `/pilot/modules.json` 中确保 `pilot_menu_ui.so` 与 `pilot_canvas.so` 排在 `pilot_handheld_assist.so` 之前：
+1. 将 [Handheld IBIS Assist](https://github.com/Himpq/Pilot/releases/tag/handheld-assist-v0.1.0-test.1) 的 `pilot_handheld_assist.so` 复制到 SD 卡 `/pilot/`。依赖需单独安装：`pilot_menu_ui.so` 和 [PilotCanvas v0.4.0+](https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.4.0)（`pilot_canvas.so`）也放在同一目录。
+2. 已有 `/pilot/modules.json` 时，保留原有模块列表，只添加缺少的条目，确认这三个模块均已启用，并按 `pilot_menu_ui.so` → `pilot_canvas.so` → `pilot_handheld_assist.so` 的相对顺序加载，不要重复添加。
+
+首次安装且没有 `modules.json` 时，可以用下面的示例：
 
 ```json
 {
   "modules": [
-    { "path": "/pilot/pilot_menu_ui.so", "enabled": true },
-    { "path": "/pilot/pilot_canvas.so", "enabled": true },
-    { "path": "/pilot/pilot_handheld_assist.so", "enabled": true }
+    "pilot_menu_ui.so",
+    "pilot_canvas.so",
+    "pilot_handheld_assist.so"
   ]
 }
 ```
-
 
 ## 已知限制
 
