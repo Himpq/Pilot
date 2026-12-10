@@ -102,7 +102,7 @@
       "kind": "file",
       "target": {
         "model": "Sony ILME-FX30",
-        "firmware": "unknown",
+        "firmware": "6.01",
         "component": "cpapp-b.bin",
         "sha256": "2877ba56332e9157bfea7610b2ac8561e6edfbea9c26ff8bafa0531f8fe3a247",
         "patched_sha256": "fc4cda0ea998e3f8a11563198415e8a20884edebf12ad052b408be8d2ea48226",

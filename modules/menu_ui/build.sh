@@ -7,6 +7,15 @@ BUILD_DIR="$ROOT/build"
 SYSROOT="${PILOT_SYSROOT:-${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}}"
 CC="${AARCH64_CC:-aarch64-linux-gnu-gcc-11}"
 MODEL="${PILOT_MODEL:-a6700}"
+TMP_DIRS=()
+
+cleanup_tmp_dirs() {
+    local d
+    for d in "${TMP_DIRS[@]:-}"; do
+        [ -n "$d" ] && rm -rf "$d"
+    done
+}
+trap cleanup_tmp_dirs EXIT
 
 build_one() {
     local model="$1"
@@ -38,7 +47,7 @@ build_one() {
     local out="${out_override:-$default_out}"
     local tmp
     tmp="$(mktemp -d /tmp/pilot-menu-ui.XXXXXX)"
-    trap 'rm -rf "$tmp"' RETURN
+    TMP_DIRS+=("$tmp")
 
     mkdir -p "$(dirname "$out")"
     "$CC" -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
@@ -47,7 +56,7 @@ build_one() {
         -I "$ROOT/patch" -I "$MODULE_DIR" -c "$MODULE_DIR/pilot_menu_ui.c" \
         -o "$tmp/pilot_menu_ui.o"
 
-    "$CC" -shared -nostdlib -Wl,-soname,pilot_menu_ui.so \
+    "$CC" -shared -nostdlib -Wl,-soname,"$(basename "$out")" \
         -Wl,--no-undefined -Wl,--no-as-needed -Wl,--build-id=none \
         -L"$SYSROOT/lib" -o "$out" "$tmp/pilot_menu_ui.o" \
         -l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc

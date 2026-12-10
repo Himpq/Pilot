@@ -20,6 +20,8 @@
 
 #ifdef PILOT_MODEL_FX30
 #include "targets/fx30.h"
+#elif defined(PILOT_MODEL_A7C2)
+#error "menu_ui does not support a7c2 yet"
 #else
 #include "targets/a6700.h"
 #endif
@@ -555,6 +557,19 @@ static int read_json_str_field(const char *json, const char *key,
     return 0;
 }
 
+static void strip_model_suffix(char *name)
+{
+    static const char *const k_suffixes[] = {"_fx30", "_a6700", "_a7c2"};
+    size_t len = strlen(name);
+    for (size_t i = 0; i < sizeof(k_suffixes) / sizeof(k_suffixes[0]); ++i) {
+        size_t slen = strlen(k_suffixes[i]);
+        if (len > slen && strcmp(name + len - slen, k_suffixes[i]) == 0) {
+            name[len - slen] = '\0';
+            return;
+        }
+    }
+}
+
 static int read_module_meta_fsys(const char *module_name,
                                  char *title_out, size_t title_cap,
                                  char *desc_out, size_t desc_cap)
@@ -576,6 +591,17 @@ static int read_module_meta_fsys(const char *module_name,
     if (strncmp(base, "pilot_", 6) == 0)
         snprintf(base_no_pilot, sizeof(base_no_pilot), "%.57s", base + 6);
 
+    char base_nomodel[64];
+    snprintf(base_nomodel, sizeof(base_nomodel), "%.63s", base);
+    strip_model_suffix(base_nomodel);
+
+    char base_no_pilot_nomodel[64] = "";
+    if (base_no_pilot[0]) {
+        snprintf(base_no_pilot_nomodel, sizeof(base_no_pilot_nomodel),
+                 "%.63s", base_no_pilot);
+        strip_model_suffix(base_no_pilot_nomodel);
+    }
+
     const char *lang_code =
         k_pilot_lang_codes[((size_t)g_menu_lang < (size_t)PILOT_LANG_COUNT)
                                ? (size_t)g_menu_lang
@@ -587,7 +613,8 @@ static int read_module_meta_fsys(const char *module_name,
     snprintf(desc_lang_key1, sizeof(desc_lang_key1), "description_%s", lang_code);
     snprintf(desc_lang_key2, sizeof(desc_lang_key2), "desc_%s", lang_code);
 
-    const char *names[] = {module_name, base, base_no_pilot};
+    const char *names[] = {
+        module_name, base, base_no_pilot, base_nomodel, base_no_pilot_nomodel};
     char path[192];
     char json[1024];
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
@@ -1028,6 +1055,12 @@ static PilotModDescReg *find_module_desc_reg(const char *module_name)
     for (size_t i = 0; i < g_desc_registry_count; ++i) {
         if (strcmp(g_desc_registry[i].module_name, module_name) == 0)
             return &g_desc_registry[i];
+    }
+    if (strncmp(module_name, "pilot_menu_ui", 13) == 0) {
+        for (size_t i = 0; i < g_desc_registry_count; ++i) {
+            if (strcmp(g_desc_registry[i].module_name, "pilot_menu_ui.so") == 0)
+                return &g_desc_registry[i];
+        }
     }
     return NULL;
 }
@@ -2834,6 +2867,8 @@ static PilotStatus install_pilot_menu_ui(void)
         return PILOT_STATUS_IO;
     }
     g_fx30_nonsetting_array[PILOT_GROUP_ID] = (uintptr_t)g_desc;
+    /* Also patch the stock non-setting array in place for native callers that
+     * bypass the GOT and address the table via PC-relative references. */
     {
         uintptr_t zero_ns = 0, desc_ns = (uintptr_t)g_desc;
         (void)g_api->memory_patch(
@@ -2880,6 +2915,8 @@ static PilotStatus install_pilot_menu_ui(void)
     }
 
 #ifdef PILOT_MODEL_FX30
+    /* Patch the stock menu table in place as well, for FX30 callers that
+     * reference the menu table directly without going through the GOT. */
     {
         struct menu_row_entry exp_slot = {0, 0, 0};
         struct menu_row_entry rep_slot = {PILOT_GROUP_ID, 0, (uintptr_t)g_desc};

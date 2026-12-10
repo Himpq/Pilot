@@ -58,11 +58,11 @@ def load_config(path):
     if model_fw == ("Sony ILCE-6700", "2.00"):
         if layout != [(0x39FE52, 4), (0xB0AD68, 568)]:
             raise ValueError("CP patch must use the ILCE-6700 2.00 UIPC v4 hook and handler windows")
-    elif spec["target"]["model"] == "Sony ILME-FX30":
+    elif model_fw == ("Sony ILME-FX30", "6.01"):
         if layout != [(0x359002, 4), (0xA717B0, 624)]:
-            raise ValueError("CP patch must use the ILME-FX30 UIPC v4 hook and handler windows")
+            raise ValueError("CP patch must use the ILME-FX30 6.01 UIPC v4 hook and handler windows")
     else:
-        raise ValueError("the hardened CP writer supports Sony ILCE-6700 2.00 and Sony ILME-FX30 only")
+        raise ValueError("the hardened CP writer supports Sony ILCE-6700 2.00 and Sony ILME-FX30 6.01 only")
     return spec
 
 

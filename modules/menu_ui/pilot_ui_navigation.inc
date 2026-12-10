@@ -51,9 +51,9 @@ static void pilot_293_ctrl_enter_hook(void *ctrl, const uint32_t *source)
     uint32_t source_id = source ? *source : SCREEN_NONE;
     if (g_pending_list_page) {
         pilot_apply_pending_list_page();
-    } else if ((source_id == 0x275u || source_id == 0x292u) &&
+    } else if (source_id == PILOT_MAIN_MENU_SCREEN_ID &&
                g_active_page != &g_pilot_root_page) {
-        /* Fresh entry from main menu (0x292): always reset to Pilot root. */
+        /* Fresh entry from main menu: always reset to Pilot root. */
         pilot_clear_list_return();
         g_pending_list_page = &g_pilot_root_page;
         pilot_apply_pending_list_page();
@@ -152,17 +152,16 @@ static void pilot_log_detail_focus(void *ctrl, int expect_toggle)
     const uint8_t *cursor = (const uint8_t *)ctrl + APPFW_293_CURSOR_OBJ_OFF;
     uint64_t count = *(const uint64_t *)(cursor + 0x30u);
     uint32_t mask = pilot_detail_focus_mask(ctrl);
-    const uint32_t ok_idx = DETAIL_UPDATE_BG_IDX + 1u;
     uint64_t want_count = expect_toggle ? 2u : 1u;
     uint32_t want_mask = expect_toggle
-                             ? ((1u << DETAIL_UPDATE_BG_IDX) | (1u << ok_idx))
-                             : (1u << ok_idx);
+                             ? ((1u << DETAIL_UPDATE_BG_IDX) | (1u << DETAIL_OK_IDX))
+                             : (1u << DETAIL_OK_IDX);
     char message[128];
     snprintf(message, sizeof(message),
              "PILOT_UI_FOCUS ctrl=%p count=%llu mask=0x%x update=%u ok=%u expect_toggle=%d",
              ctrl, (unsigned long long)count, mask,
              (mask >> DETAIL_UPDATE_BG_IDX) & 1u,
-             (mask >> ok_idx) & 1u, expect_toggle);
+             (mask >> DETAIL_OK_IDX) & 1u, expect_toggle);
     ui_log(message);
     if (count != want_count || mask != want_mask)
         ui_log(expect_toggle

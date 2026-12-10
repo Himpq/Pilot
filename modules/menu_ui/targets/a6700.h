@@ -60,6 +60,7 @@
     9u,  /* No5_versionlens */ \
 }
 #define DETAIL_UPDATE_BG_IDX 7u
+#define DETAIL_OK_IDX 8u
 #define DETAIL_UPDATE_LBL_IDX 12u
 
 /* View & controller factories */

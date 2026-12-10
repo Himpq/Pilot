@@ -59,6 +59,7 @@
     5u,  /* No5_updateversion */ \
 }
 #define DETAIL_UPDATE_BG_IDX 9u
+#define DETAIL_OK_IDX 10u
 #define DETAIL_UPDATE_LBL_IDX 13u
 
 /* View & controller factories */
