@@ -3,7 +3,11 @@
   "description": "Pilot entry in the camera custom-settings menu: framework version, module list, enable state, and file paths",
   "version": "0.3.1",
   "abi": 2,
-  "devices": ["a6700"],
+  "devices": ["a6700", "fx30"],
   "modules": ["pilot_menu_ui.so"],
+  "artifacts": {
+    "a6700": "pilot_menu_ui.so",
+    "fx30": "pilot_menu_ui_fx30.so"
+  },
   "requires": []
 }

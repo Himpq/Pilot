@@ -1,37 +1,6 @@
-/* ILCE-6700 2.00: the update slots belong to scr0132_0001/0002_presenter.
- * Each presenter has a seven-slot vtable. The next RTTI header starts a new
- * class; these offsets are slot 2 of the actual Live View presenters.
- *
- * Use the AP text slots that displayed Pilot's original video-mode banner.
- * DLGREC1025 is not backed by a matching AP widget in the reported video
- * startup. Render only the selected view_string, with a small text profile.
- */
-#define APPFW_LV_LCD_VTABLE_UPDATE_OFF  0x4C6DBF8ull
-#define APPFW_LV_LCD_UPDATE_ORIG_OFF    0x25D8960ull
-#define APPFW_LV_EVF_VTABLE_UPDATE_OFF  0x4C74600ull
-#define APPFW_LV_EVF_UPDATE_ORIG_OFF    0x2650B08ull
-
-#define APPFW_LV_LCD_LAYOUT_GOT_OFF    0x4EF70A8ull
-#define APPFW_LV_LCD_LAYOUT_OFF        0x50749F0ull
-#define APPFW_LV_EVF_LAYOUT_GOT_OFF    0x4E91820ull
-#define APPFW_LV_EVF_LAYOUT_OFF        0x4FD96B0ull
-#define APPFW_LV_LCD_TEXT_IDX          391u /* No1339_FooterTouchBackgroundDefocusSettingBeltValueName */
-#define APPFW_LV_EVF_TEXT_IDX          263u /* No583_IntervalshootingcancelguideMessage */
-
-#define APPFW_VIEW_MODEL_GET_OFF       0x19452F8ull
-#define APPFW_VIEW_STRING_PARAM_GET_OFF 0x19A61B0ull
-#define APPFW_VIEW_STRING_UPDATE_OFF   0x19A78E8ull
-#define APPFW_VIEW_STRING_TYPE_OFF     0x8343B90ull
-#define APPFW_VIEW_WIDGET_COUNT_OFF    0x5DD0ull
-#define APPFW_VIEW_WIDGETS_OFF         0xA05E00ull
-#define APPFW_VIEW_STRING_PARAM_OFF    0x1D0ull
-
-#define LV_TEXT_VISIBLE_OFF            0x2Cu
-#define LV_TEXT_RID_OFF                0x30u
-#define LV_TEXT_CSTR_OFF               0x38u
-#define LV_TEXT_ARG_COUNT_OFF          0x328u
-#define LV_TEXT_GEOMETRY_OFF           0x18u
-#define LV_TEXT_FONTS_OFF              0x44u
+/* Live View text widget overlay (scr0132_0001/0002_presenter).
+ * Each presenter has a seven-slot vtable; slot 2 is the update method.
+ * Per-model offsets live in targets/<model>.h. */
 #define PILOT_LV_TEXT_FONT_RID         0x0207A018u /* native movie recording-time font */
 #define PILOT_LV_TEXT_DEFAULT_FONT_RID 0x0207A000u
 
@@ -222,7 +191,7 @@ static void lv_apply_banner_common(void *presenter, int is_evf)
         goto done;
     }
 
-    uint8_t *record = layout + (uintptr_t)idx * 0x60u;
+    uint8_t *record = layout + (uintptr_t)idx * APPFW_LV_LAYOUT_RECORD_STRIDE;
     uint8_t *entry = model + (uintptr_t)idx * 0x18u;
     uintptr_t type_addr = g_appfw_base + APPFW_VIEW_STRING_TYPE_OFF;
     if (*(uintptr_t *)record != type_addr ||
@@ -242,7 +211,12 @@ static void lv_apply_banner_common(void *presenter, int is_evf)
                      "PILOT_LV_UI_BIND kind=%s idx=%u layout_cp=%u "
                      "widget=%p param=%p expected_param=%p count=%llu",
                      is_evf ? "EVF" : "LCD", idx,
-                     (unsigned)record[0x58u], widget, param,
+#ifdef PILOT_MODEL_FX30
+                     0u,
+#else
+                     (unsigned)record[0x58u],
+#endif
+                     widget, param,
                      widget ? (uint8_t *)widget + APPFW_VIEW_STRING_PARAM_OFF
                             : NULL,
                      (unsigned long long)count);

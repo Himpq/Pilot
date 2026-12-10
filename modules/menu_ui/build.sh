@@ -4,33 +4,73 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MODULE_DIR="$ROOT/modules/menu_ui"
 BUILD_DIR="$ROOT/build"
-SYSROOT="${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}"
+SYSROOT="${PILOT_SYSROOT:-${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}}"
 CC="${AARCH64_CC:-aarch64-linux-gnu-gcc-11}"
-OUT="${1:-$BUILD_DIR/pilot_menu_ui.so}"
+MODEL="${PILOT_MODEL:-a6700}"
 
-TMP="$(mktemp -d /tmp/pilot-menu-ui.XXXXXX)"
-trap 'rm -rf "$TMP"' EXIT
+build_one() {
+    local model="$1"
+    local out_override="${2:-}"
+    local model_macro default_out model_sym
 
-mkdir -p "$(dirname "$OUT")"
-"$CC" -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
-    -fno-stack-protector -fPIC -fvisibility=hidden -Wall -Wextra -Werror \
-    -I "$ROOT/patch" -I "$MODULE_DIR" -c "$MODULE_DIR/pilot_menu_ui.c" \
-    -o "$TMP/pilot_menu_ui.o"
+    case "$model" in
+        fx30)
+            model_macro="PILOT_MODEL_FX30"
+            model_sym="pilot_module_model_fx30"
+            default_out="$BUILD_DIR/pilot_menu_ui_fx30.so"
+            ;;
+        a7c2)
+            model_macro="PILOT_MODEL_A7C2"
+            model_sym="pilot_module_model_a7c2"
+            default_out="$BUILD_DIR/pilot_menu_ui_a7c2.so"
+            ;;
+        a6700)
+            model_macro="PILOT_MODEL_A6700"
+            model_sym="pilot_module_model_a6700"
+            default_out="$BUILD_DIR/pilot_menu_ui.so"
+            ;;
+        *)
+            echo "unsupported PILOT_MODEL: $model (expected a6700, fx30, a7c2, or all)" >&2
+            exit 1
+            ;;
+    esac
 
-"$CC" -shared -nostdlib -Wl,-soname,pilot_menu_ui.so \
-    -Wl,--no-undefined -Wl,--no-as-needed -Wl,--build-id=none \
-    -L"$SYSROOT/lib" -o "$OUT" "$TMP/pilot_menu_ui.o" \
-    -l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc
+    local out="${out_override:-$default_out}"
+    local tmp
+    tmp="$(mktemp -d /tmp/pilot-menu-ui.XXXXXX)"
+    trap 'rm -rf "$tmp"' RETURN
 
-ELF_HEADER="$(readelf -h "$OUT")"
-ELF_DYNAMIC="$(readelf -d "$OUT")"
-ELF_SYMBOLS="$(readelf -sW "$OUT")"
-grep -q AArch64 <<<"$ELF_HEADER"
-grep -q '(NEEDED)' <<<"$ELF_DYNAMIC"
-if grep -q '(TEXTREL)' <<<"$ELF_DYNAMIC"; then
-    echo "text relocation found in pilot_menu_ui.so" >&2
-    exit 1
+    mkdir -p "$(dirname "$out")"
+    "$CC" -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
+        -fno-stack-protector -fPIC -fvisibility=hidden -Wall -Wextra -Werror \
+        -D"$model_macro" \
+        -I "$ROOT/patch" -I "$MODULE_DIR" -c "$MODULE_DIR/pilot_menu_ui.c" \
+        -o "$tmp/pilot_menu_ui.o"
+
+    "$CC" -shared -nostdlib -Wl,-soname,pilot_menu_ui.so \
+        -Wl,--no-undefined -Wl,--no-as-needed -Wl,--build-id=none \
+        -L"$SYSROOT/lib" -o "$out" "$tmp/pilot_menu_ui.o" \
+        -l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc
+
+    local elf_header elf_dynamic elf_symbols
+    elf_header="$(readelf -h "$out")"
+    elf_dynamic="$(readelf -d "$out")"
+    elf_symbols="$(readelf -sW "$out")"
+    grep -q AArch64 <<<"$elf_header"
+    grep -q '(NEEDED)' <<<"$elf_dynamic"
+    if grep -q '(TEXTREL)' <<<"$elf_dynamic"; then
+        echo "text relocation found in $out" >&2
+        exit 1
+    fi
+    grep -q 'pilot_module_init' <<<"$elf_symbols"
+    grep -q "$model_sym" <<<"$elf_symbols"
+    sha256sum "$out"
+    stat -c '%n %s bytes' "$out"
+}
+
+if [ "$MODEL" = "all" ]; then
+    build_one a6700
+    build_one fx30
+else
+    build_one "$MODEL" "${1:-}"
 fi
-grep -q 'pilot_module_init' <<<"$ELF_SYMBOLS"
-sha256sum "$OUT"
-stat -c '%n %s bytes' "$OUT"

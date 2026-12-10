@@ -18,13 +18,15 @@
     "an auto reload RAM Patch framework without\n" \
     "Jiritsu USB connection."
 
-#define PILOT_GROUP_ID 0x535u
+#ifdef PILOT_MODEL_FX30
+#include "targets/fx30.h"
+#else
+#include "targets/a6700.h"
+#endif
+
 #define PILOT_ITEM_ID_BASE 0x1F00u
 #define PILOT_SUBITEM_ID_BASE 0x1F10u
-#define PILOT_LIST_SCREEN_ID 0x293u
-#define PILOT_DETAIL_SCREEN_ID 0x1C3u
 #define SCREEN_REP_MENU 0x2FFu
-#define SCREEN_NONE 0x42Bu
 
 #define PILOT_RID_MENU_LABEL 0x02FFFF00u
 #define PILOT_RID_PAGE_TITLE 0x02FFFF01u
@@ -38,97 +40,6 @@
 #define PILOT_TEXT_SLOTS_MAX 4u
 #define PILOT_LIST_ITEMS_MAX 16u
 #define PILOT_PAGE_STACK_MAX 8u
-
-/* ILCE-6700 2.00 appFw.so offsets */
-#define APPFW_GOT_MENU_TABLE 0x4EA8A68ull
-#define APPFW_MENU_TABLE_OFF 0x44B8AB0ull
-#define APPFW_MENU_TABLE_SIZE 0xF908ull
-#define APPFW_CUSTOM_GROUP_OFF 0xDE68ull /* 0x44C6918 - 0x44B8AB0 */
-#define APPFW_CUSTOM_SLOT12_OFF 0xDF98ull /* 0x44C6A48 - 0x44B8AB0 */
-#define APPFW_CUSTOM_STOCK_COUNT 12u
-
-/* Non-setting row template: 0x4BF0090（上一版 Pilot 行已确认在菜单中显示）。
- * 之前试 0x4C0F878 导致整个 Pilot 行消失，回退。*/
-#define APPFW_STOCK_DESC_293_OFF 0x4BF0090ull
-#define APPFW_STOCK_ITEM_DESC_OFF 0x4BF8828ull
-#define APPFW_DESC_SIZE 0x60ull
-#define APPFW_ITEM_ENTRY_SIZE 0x10ull
-#define APPFW_ITEM_DESC_SIZE 0xB0ull
-#define APPFW_VISIBILITY_OK_OFF 0x2351858ull
-#define APPFW_GOT_NONSETTING_TREE 0x4EA32E0ull
-#define APPFW_NONSETTING_TREE_OFF 0x8394BE0ull
-#define APPFW_TREE_INSERT_OFF 0x236C014ull
-
-#define APPFW_GOT_PAGE_TABLE 0x4E48818ull
-#define APPFW_PAGE_TABLE_OFF 0x44CA518ull
-#define APPFW_PAGE_ENTRY_SIZE 0x58ull
-#define APPFW_PAGE_STOCK_COUNT 0x42Cu
-
-#define APPFW_GOT_LAYOUT_1C3 0x4E4C8C8ull
-#define APPFW_LAYOUT_1C3_OFF 0x4FD7130ull
-#define APPFW_LAYOUT_1C3_ITEMS 13u
-
-#define APPFW_GOT_CTRL_ITEMS_1C3 0x4E9A470ull
-#define APPFW_CTRL_ITEMS_1C3_OFF 0x4AE9210ull
-#define APPFW_CTRL_ITEM_SIZE 0x28ull
-
-#define APPFW_GOT_LAYOUT_293 0x4E77818ull
-#define APPFW_LAYOUT_293_OFF 0x508C270ull
-#define APPFW_LAYOUT_293_ITEMS 12u
-
-#define APPFW_LAYOUT_ITEM_SIZE 0x60ull
-
-#define APPFW_VIEW_FACTORY_1C3_OFF 0x26620E0ull
-#define APPFW_CTRL_FACTORY_1C3_OFF 0x24B2624ull
-#define APPFW_VIEW_FACTORY_293_OFF 0x25CB2ECull
-#define APPFW_CTRL_FACTORY_293_OFF 0x252DD08ull
-/* scr7001_1004 (screen 0x293) button-handler GOTs.  All four point into the
- * same controller region (0x29ebxxx); each corresponds to a physical key. */
-#define APPFW_GOT_BTN_CONFIRM 0x4ED84A0ull /* -> 0x29eb830 (fires on select) */
-#define APPFW_GOT_BTN_RIGHT   0x4E49748ull /* -> 0x29eb148 */
-#define APPFW_GOT_BTN_LEFT    0x4E548D0ull /* -> 0x29eb0c8 */
-#define APPFW_GOT_BTN_BACK    0x4E666F8ull /* -> 0x29ebb1c */
-#define APPFW_GOT_BTN_BACK2   0x4EDE688ull /* -> 0x29ec030 (wrapper calling 0x29ebb1c directly) */
-#define APPFW_GOT_1C3_CONFIRM 0x4EB0FE0ull /* -> 0x28fc214 (0x1C3 button confirm) */
-#define APPFW_293_GET_FOCUSED_ITEM_OFF 0x29EAAC4ull
-#define APPFW_GET_CUR_GROUP_OFF 0x2F731D8ull
-#define APPFW_GET_SEL_ROW_OFF 0x2F73228ull
-#define APPFW_GET_CUR_ITEM_OFF 0x2F73278ull
-#define APPFW_MENU_ITEM_IS_NAVIGABLE_OFF 0x22DC8BCull
-#define APPFW_MENU_ITEM_OPEN_OFF 0x22DC94Cull
-#define APPFW_MENU_ITEM_RESOLVE_SCREEN_OFF 0x22DC288ull
-/* scr7001_1004 low-level "open a screen by sid" primitive (0x29eab8c).  Native
- * confirm's LEAF branch (is_nav==0) reaches it via:
- *   sid = resolve_screen(id);  if sid not {0x42b,0x11e}:
- *   generic_open(ctrl, &{u32 sid, ..0}, &{0x42b,..}, &{0x42b,..}).
- * It dispatches on the per-view model *(ctrl+0x11b28) vtable[0/1] keyed by the
- * cursor ctrl+0x11b20, presenting `sid` through the page table — which is how
- * our already-hooked 0x1c3/0x293 factories render.  Pilot rows only ever fail at
- * the global is_nav(id) gate (our 0x1F00 collides with a native BRANCH id), so
- * we bypass that gate by calling generic_open directly with our computed sid.
- * 0x42b in the two trailing arg structs means "no second/third screen". */
-#define APPFW_293_GENERIC_OPEN_OFF 0x29EAB8Cull
-#define PILOT_GENERIC_OPEN_SKIP 0x42Bu
-/* scr7001_1004 embedded list-cursor object + commit primitives.  The native
- * RIGHT handler (0x29eb148) does `x0 = ctrl + 0x11b38; bl 0x2185b98`, proving
- * the row cursor lives INSIDE the controller at +0x11b38 and that a cursor
- * move (cursor_next/cursor_prev) is what commits firmware's internal
- * "current item" global.  On fresh list entry nothing commits that global, so
- * the FIRST confirm rebuilds its open-context from a stale cur_item and
- * re-opens the list (0x293) instead of the detail (0x1c3).  Within the cursor
- * obj: u32 row index at +328, u32 row count at +336. */
-#define APPFW_293_CURSOR_OBJ_OFF 0x11B38ull
-#define APPFW_CURSOR_NEXT_OFF 0x2185B98ull
-#define APPFW_CURSOR_PREV_OFF 0x2185B00ull
-#define APPFW_CURSOR_IDX_OFF 328ull
-#define APPFW_CURSOR_COUNT_OFF 336ull
-/* GOT the is_nav(0x22DC8BC)/resolve wrappers load their runtime menu-table
- * object from: `adrp 0x4E5B000; ldr x1,[x1,#1072]` => GOT vaddr 0x4E5B430,
- * which relocates to the table object base at static 0x4B4DBD0. */
-#define APPFW_GOT_ISNAV_TABLE 0x4E5B430ull
-
-#define APPFW_GOT_SET_STRING_RID 0x4F1FE98ull
-#define APPFW_GOT_SET_STRING_CSTR 0x4F1F010ull
 
 #define VIEW_VTABLE_SLOTS 32u
 
@@ -213,13 +124,9 @@ static PilotUiPage g_pilot_root_page = {
     .build_dynamic = build_root_page,
 };
 
-/* Slot indices in 0x4FD7130 (0x1C3) available for text components */
-static const uint32_t g_text_layout_indices[PILOT_TEXT_SLOTS_MAX] = {
-    6u,  /* No2_bodyinformation */
-    10u, /* No3_versionbody */
-    5u,  /* No4_lensinformation */
-    9u,  /* No5_versionlens */
-};
+/* Slot indices in detail layout available for text components (per-model target header) */
+static const uint32_t g_text_layout_indices[PILOT_TEXT_SLOTS_MAX] =
+    DETAIL_TEXT_LAYOUT_INDICES;
 
 static const PilotApi *g_api;
 static uintptr_t g_appfw_base;
@@ -274,7 +181,9 @@ static void pilot_apply_pending_list_page(void);
 static uint8_t g_menu_table[APPFW_MENU_TABLE_SIZE] __attribute__((aligned(16)));
 static uint8_t g_desc[APPFW_DESC_SIZE + PILOT_LIST_ITEMS_MAX * APPFW_ITEM_ENTRY_SIZE]
     __attribute__((aligned(16)));
+#ifndef PILOT_MODEL_FX30
 static struct tree_reg_entry g_tree_entry __attribute__((aligned(16)));
+#endif
 static uint8_t g_stock_item_desc[APPFW_ITEM_DESC_SIZE] __attribute__((aligned(16)));
 static uint8_t g_stock_nonsetting_desc[APPFW_DESC_SIZE] __attribute__((aligned(16)));
 static uint8_t g_item_descs[PILOT_LIST_ITEMS_MAX][APPFW_ITEM_DESC_SIZE]
@@ -282,14 +191,18 @@ static uint8_t g_item_descs[PILOT_LIST_ITEMS_MAX][APPFW_ITEM_DESC_SIZE]
 static uint8_t g_item_nonsetting_descs[PILOT_LIST_ITEMS_MAX]
     [APPFW_DESC_SIZE + PILOT_LIST_ITEMS_MAX * APPFW_ITEM_ENTRY_SIZE]
     __attribute__((aligned(16)));
+#ifndef PILOT_MODEL_FX30
 static struct tree_reg_entry g_item_tree_entries[PILOT_LIST_ITEMS_MAX]
     __attribute__((aligned(16)));
+#endif
 static uint8_t g_subitem_descs[PILOT_LIST_ITEMS_MAX][APPFW_ITEM_DESC_SIZE]
     __attribute__((aligned(16)));
 static uint8_t g_subitem_nonsetting_descs[PILOT_LIST_ITEMS_MAX][APPFW_DESC_SIZE]
     __attribute__((aligned(16)));
+#ifndef PILOT_MODEL_FX30
 static struct tree_reg_entry g_subitem_tree_entries[PILOT_LIST_ITEMS_MAX]
     __attribute__((aligned(16)));
+#endif
 
 static uint8_t g_page_table[APPFW_PAGE_STOCK_COUNT * APPFW_PAGE_ENTRY_SIZE]
     __attribute__((aligned(16)));
@@ -329,6 +242,9 @@ static ctrl_event_fn g_orig_btn_right;
 static ctrl_event_fn g_orig_btn_left;
 static ctrl_event_fn g_orig_btn_back;
 static ctrl_event_fn g_orig_btn_back2;
+#ifdef PILOT_MODEL_FX30
+static ctrl_event_fn g_orig_btn_back3;
+#endif
 static ctrl_event_fn g_orig_1c3_confirm;
 static text_set_rid_fn g_orig_set_string_rid;
 static text_set_cstr_fn g_orig_set_string_cstr;
@@ -960,10 +876,13 @@ static const PilotUiPage *build_root_page(void *user)
     g_pilot_version_page.title = s->version_title;
     if (!g_mods_loaded) {
         char json[2048];
-        if (read_modules_json_fsys(json, sizeof(json)))
+        if (read_modules_json_fsys(json, sizeof(json))) {
             parse_modules_json(json);
-        else
+            if (g_mod_count > 0)
+                g_mods_loaded = 1;
+        } else {
             g_mod_count = 0;
+        }
 
         if (g_mod_count == 0) {
             snprintf(g_mod_names[0], sizeof(g_mod_names[0]), "pilot_menu_ui.so");
@@ -986,7 +905,39 @@ static const PilotUiPage *build_root_page(void *user)
                 snprintf(g_mod_desc_bufs[i], sizeof(g_mod_desc_bufs[i]),
                          "%s", dreg->desc);
         }
-        g_mods_loaded = 1;
+    }
+
+    /* Ensure any module that registered options dynamically (e.g. when
+     * modules.json wasn't mounted yet at early init) appears in the root list. */
+    for (size_t r = 0; r < g_opt_registry_count && g_mod_count < PILOT_LIST_ITEMS_MAX - 1u; ++r) {
+        const char *rname = g_opt_registry[r].module_name;
+        if (!rname[0])
+            continue;
+        int found = 0;
+        for (size_t i = 0; i < g_mod_count; ++i) {
+            if (strcmp(g_mod_names[i], rname) == 0 ||
+                (strncmp(g_mod_names[i], "pilot_menu_ui", 13) == 0 &&
+                 strncmp(rname, "pilot_menu_ui", 13) == 0)) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            size_t idx = g_mod_count++;
+            snprintf(g_mod_names[idx], sizeof(g_mod_names[idx]), "%.63s", rname);
+            g_mod_enabled[idx] = 1;
+            g_mod_titles[idx][0] = '\0';
+            g_mod_desc_bufs[idx][0] = '\0';
+            format_default_module_title(g_mod_names[idx],
+                                        g_mod_titles[idx],
+                                        sizeof(g_mod_titles[idx]));
+            snprintf(g_mod_desc_bufs[idx], sizeof(g_mod_desc_bufs[idx]),
+                     "%s", s->no_description);
+            PilotModDescReg *dreg = find_module_desc_reg(g_mod_names[idx]);
+            if (dreg && dreg->active)
+                snprintf(g_mod_desc_bufs[idx], sizeof(g_mod_desc_bufs[idx]),
+                         "%s", dreg->desc);
+        }
     }
 
     size_t count = 0;
@@ -1060,6 +1011,12 @@ static PilotModOptReg *find_module_opt_reg(const char *module_name)
     for (size_t i = 0; i < g_opt_registry_count; ++i) {
         if (strcmp(g_opt_registry[i].module_name, module_name) == 0)
             return &g_opt_registry[i];
+    }
+    if (strncmp(module_name, "pilot_menu_ui", 13) == 0) {
+        for (size_t i = 0; i < g_opt_registry_count; ++i) {
+            if (strcmp(g_opt_registry[i].module_name, "pilot_menu_ui.so") == 0)
+                return &g_opt_registry[i];
+        }
     }
     return NULL;
 }
@@ -1358,33 +1315,29 @@ static void bind_detail_page_to_layout(const PilotUiPage *page)
         g_detail_module_index = (int)(uintptr_t)page->user_data;
         g_toggle_string = toggle->label ? toggle->label : "";
         if (toggle->w > 0 && toggle->h > 0) {
-            set_layout_item_rect(g_layout_1c3, 7u,
+            set_layout_item_rect(g_layout_1c3, DETAIL_UPDATE_BG_IDX,
                                  toggle->x, toggle->y, toggle->w, toggle->h);
-            set_ctrl_item_rect(g_ctrl_items_1c3, 7u,
+            set_ctrl_item_rect(g_ctrl_items_1c3, DETAIL_UPDATE_BG_IDX,
                                toggle->x, toggle->y, toggle->w, toggle->h);
-            set_layout_item_rect(g_layout_1c3, 12u,
+            set_layout_item_rect(g_layout_1c3, DETAIL_UPDATE_LBL_IDX,
                                  toggle->x + 7, toggle->y + 6,
                                  toggle->w - 14, toggle->h - 12);
-            set_ctrl_item_rect(g_ctrl_items_1c3, 12u,
+            set_ctrl_item_rect(g_ctrl_items_1c3, DETAIL_UPDATE_LBL_IDX,
                                toggle->x + 7, toggle->y + 6,
                                toggle->w - 14, toggle->h - 12);
         }
-        set_layout_item_rid(g_layout_1c3, 12u, PILOT_RID_DETAIL_TOGGLE);
+        set_layout_item_rid(g_layout_1c3, DETAIL_UPDATE_LBL_IDX, PILOT_RID_DETAIL_TOGGLE);
     } else {
         g_detail_has_toggle = 0;
         g_detail_module_index = -1;
         g_toggle_string = "";
-        hide_layout_item(g_layout_1c3, 7u);  /* No9_Backgroundforbodyfirmupdatebutton */
-        hide_layout_item(g_layout_1c3, 12u); /* No6_Bodyfirmupdatebutton */
+        hide_layout_item(g_layout_1c3, DETAIL_UPDATE_BG_IDX);  /* No9_Backgroundforbodyfirmupdatebutton */
+        hide_layout_item(g_layout_1c3, DETAIL_UPDATE_LBL_IDX); /* No6_Bodyfirmupdatebutton */
 
-        /* Also remove item 7 (firmware-update button) from the 0x1C3 controller's
-         * own 13-entry focus table (0x4AE9210 via GOT 0x4E9A470).  The controller
-         * cursor initializer 0x21874E4 scans this table—not the view layout—for
-         * entries whose +0x00 type descriptor is 0x8343DB0 (items 7 and 8).
-         * Demoting item 7's type descriptor to item 0's static background (0x8344360)
-         * leaves only item 8 (OK button) in the 2D cursor tree, so wheel/LEFT/RIGHT
-         * cannot move focus off the OK button onto the hidden update button. */
-        *(uintptr_t *)(g_ctrl_items_1c3 + 7u * APPFW_CTRL_ITEM_SIZE) =
+        /* Also remove firmware-update button from the detail controller's
+         * focus table so wheel/LEFT/RIGHT cannot move focus off the OK button
+         * onto the hidden update button. */
+        *(uintptr_t *)(g_ctrl_items_1c3 + DETAIL_UPDATE_BG_IDX * APPFW_CTRL_ITEM_SIZE) =
             *(const uintptr_t *)g_ctrl_items_1c3_stock;
     }
 
@@ -1440,13 +1393,27 @@ static void pilot_normalize_nonsetting_desc(uint8_t *desc)
     if (!desc)
         return;
     *(uintptr_t *)(desc + 0x28ull) = 0ull;
+#ifdef PILOT_MODEL_FX30
+    memset(desc + 0x39ull, 1, 9);
+#else
     for (size_t k = 0; k < 9; ++k)
         *(uint16_t *)(desc + 0x3Aull + k * 2ull) = 1u;
+#endif
 }
 
 static void bind_list_page_to_layout(const PilotUiPage *page)
 {
     memcpy(g_layout_293, g_layout_293_stock, sizeof(g_layout_293));
+#ifdef PILOT_MODEL_FX30
+    hide_layout_item(g_layout_293, 2u);
+    hide_layout_item(g_layout_293, 3u);
+    hide_layout_item(g_layout_293, 4u);
+    hide_layout_item(g_layout_293, 5u);
+    hide_layout_item(g_layout_293, 8u);
+    hide_layout_item(g_layout_293, 13u);
+    hide_layout_item(g_layout_293, 14u);
+    hide_layout_item(g_layout_293, 16u);
+#endif
     for (uint32_t i = 0; i < PILOT_LIST_ITEMS_MAX; ++i) {
         g_list_strings[i] = "";
         g_subitem_strings[i] = "";
@@ -1454,13 +1421,13 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
         g_list_val_sprites[i] = NULL;
     }
     if (!page) {
-        *(uint32_t *)(g_desc + 0x50ull) = 0u;
+        *(uint32_t *)(g_desc + APPFW_DESC_COUNT_OFF) = 0u;
         return;
     }
     size_t count = page->component_count;
     if (count > PILOT_LIST_ITEMS_MAX)
         count = PILOT_LIST_ITEMS_MAX;
-    *(uint32_t *)(g_desc + 0x50ull) = (uint32_t)count;
+    *(uint32_t *)(g_desc + APPFW_DESC_COUNT_OFF) = (uint32_t)count;
     for (size_t i = 0; i < count; ++i) {
         const PilotUiComponent *c = &page->components[i];
         const PilotUiPage *sub =
@@ -1487,7 +1454,10 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
             *(uintptr_t *)(g_item_descs[i] + 0x68ull) =
                 g_appfw_base + APPFW_VISIBILITY_OK_OFF;
         }
-        *(uintptr_t *)(g_item_descs[i] + 0x58ull) =
+#ifdef PILOT_MODEL_FX30
+        memset(g_item_descs[i] + 0x2bull, 1, 9);
+#endif
+        *(uintptr_t *)(g_item_descs[i] + APPFW_ITEM_DESC_VIS_OFF) =
             g_appfw_base + APPFW_VISIBILITY_OK_OFF;
 
         memcpy(g_item_nonsetting_descs[i], g_stock_nonsetting_desc,
@@ -1497,9 +1467,7 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
         *(uint32_t *)(g_item_nonsetting_descs[i] + 0x0Cull) = target_sid;
         *(uintptr_t *)(g_item_nonsetting_descs[i] + 0x20ull) =
             g_appfw_base + APPFW_VISIBILITY_OK_OFF;
-        /* Flip per-mode availability halfwords so is_nav(0x22DC8BC)=1 →
-         * open_item(0x22DC94C) performs the real 0x1C3 transition. Only on
-         * child rows; parent g_desc is never normalized. */
+        /* Flip per-mode availability so is_nav=1 → open_item performs real transition. */
         pilot_normalize_nonsetting_desc(g_item_nonsetting_descs[i]);
 
         size_t sub_count = 0u;
@@ -1517,7 +1485,10 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
                 *(uint32_t *)(g_subitem_descs[j] + 0x0Cull) = PILOT_RID_EMPTY;
                 *(uint32_t *)(g_subitem_descs[j] + 0x20ull) =
                     PILOT_DETAIL_SCREEN_ID;
-                *(uintptr_t *)(g_subitem_descs[j] + 0x58ull) =
+#ifdef PILOT_MODEL_FX30
+                memset(g_subitem_descs[j] + 0x2bull, 1, 9);
+#endif
+                *(uintptr_t *)(g_subitem_descs[j] + APPFW_ITEM_DESC_VIS_OFF) =
                     g_appfw_base + APPFW_VISIBILITY_OK_OFF;
 
                 memcpy(g_subitem_nonsetting_descs[j], g_stock_nonsetting_desc,
@@ -1528,7 +1499,7 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
                     PILOT_DETAIL_SCREEN_ID;
                 *(uintptr_t *)(g_subitem_nonsetting_descs[j] + 0x20ull) =
                     g_appfw_base + APPFW_VISIBILITY_OK_OFF;
-                *(uint32_t *)(g_subitem_nonsetting_descs[j] + 0x50ull) = 0u;
+                *(uint32_t *)(g_subitem_nonsetting_descs[j] + APPFW_DESC_COUNT_OFF) = 0u;
                 pilot_normalize_nonsetting_desc(g_subitem_nonsetting_descs[j]);
 
                 uint8_t *sslot = g_item_nonsetting_descs[i] + APPFW_DESC_SIZE +
@@ -1540,7 +1511,7 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
                     (uintptr_t)g_subitem_descs[j];
             }
         }
-        *(uint32_t *)(g_item_nonsetting_descs[i] + 0x50ull) =
+        *(uint32_t *)(g_item_nonsetting_descs[i] + APPFW_DESC_COUNT_OFF) =
             (uint32_t)sub_count;
 
         uint8_t *slot =
@@ -1715,11 +1686,10 @@ static void pilot_set_string_rid_hook(void *sprite, uint32_t rid)
 static void pilot_1c3_view_update_hook(void *view, uint32_t flag)
 {
     if (view && g_pilot_detail_active) {
-        /* 0x28FCC74 copies *(uint8_t *)(view + 0x8FC) to widget[7]+0x3F and
-         * widget[12]+0x341, which is the grayed-out/disabled visual state
-         * (1 = disabled/gray, 0 = normal active style). Keep it 0 so the
-         * toggle button renders with normal active appearance. */
-        *((uint8_t *)view + 0x8FCu) = 0u;
+        /* Copies *(uint8_t *)(view + DETAIL_DIM_FLAG_OFF) to the update button
+         * widgets' disabled/grayed-out visual state (1 = gray, 0 = normal).
+         * Keep it 0 so the toggle button renders with normal active style. */
+        *((uint8_t *)view + DETAIL_DIM_FLAG_OFF) = 0u;
     }
     if (g_orig_view_update_1c3)
         g_orig_view_update_1c3(view, flag);
@@ -1835,7 +1805,7 @@ static void *pilot_1c3_view_factory_hook(void *buf, void *arg1, void *arg2,
 
     g_active_1c3_view = ret;
     if (ret) {
-        *((uint8_t *)ret + 0x8FCu) = 0u;
+        *((uint8_t *)ret + DETAIL_DIM_FLAG_OFF) = 0u;
         uintptr_t *orig_vt = *(uintptr_t **)ret;
         if (!g_view_vtable_1c3_ready && orig_vt) {
             memcpy(g_view_vtable_1c3, orig_vt, sizeof(g_view_vtable_1c3));
@@ -1921,14 +1891,9 @@ static void *pilot_293_ctrl_factory_hook(void *buf, void *arg1, void *arg2,
                                          void *arg3, uint32_t arg4)
 {
     char msg[192];
-    uintptr_t a2_vt = arg2 ? *(const uintptr_t *)arg2 : 0;
-    uintptr_t a2_vt7 = a2_vt ? *(const uintptr_t *)(a2_vt + 56ull) : 0;
     snprintf(msg, sizeof(msg),
-             "PILOT_UI_TRACE 293_ctrl_factory enter buf=%p a1=%p a2=%p(vt=0x%llx,vt7=0x%llx) a3=%p a4=%u",
-             buf, arg1, arg2,
-             (unsigned long long)(a2_vt ? a2_vt - g_appfw_base : 0),
-             (unsigned long long)(a2_vt7 ? a2_vt7 - g_appfw_base : 0),
-             arg3, arg4);
+             "PILOT_UI_TRACE 293_ctrl_factory enter buf=%p a1=%p a2=%p a3=%p a4=%u",
+             buf, arg1, arg2, arg3, arg4);
     ui_log(msg);
 
     /* Screen manager invokes ctrl_factory (and ctrl->on_enter 0x29EB2EC)
@@ -2512,7 +2477,7 @@ static uint32_t pilot_1c3_confirm_hook(void *ctrl, void *ev)
         void *cursor = (uint8_t *)ctrl + APPFW_293_CURSOR_OBJ_OFF;
         uint32_t index = ((pilot_cursor_index_fn)(g_appfw_base +
                            APPFW_CURSOR_GET_INDEX_OFF))(cursor);
-        if (index == 7u) {
+        if (index == DETAIL_UPDATE_BG_IDX) {
             if (g_detail_module_index >= 0 &&
                 (size_t)g_detail_module_index < g_mod_count) {
                 size_t idx = (size_t)g_detail_module_index;
@@ -2622,6 +2587,17 @@ static uint32_t pilot_btn_back2(void *ctrl, void *ev)
     return pilot_btn_back_common(ctrl, ev, g_orig_btn_back2, "btn_back2");
 }
 
+#ifdef PILOT_MODEL_FX30
+static uint32_t pilot_btn_back3(void *ctrl, void *ev)
+{
+    return pilot_btn_back_common(ctrl, ev, g_orig_btn_back3, "btn_back3");
+}
+#endif
+
+#ifdef PILOT_MODEL_FX30
+static uintptr_t g_fx30_nonsetting_array[0x2000] __attribute__((aligned(16)));
+#endif
+
 static PilotStatus install_pilot_menu_ui(void)
 {
     if (!g_api || !g_api->memory_read || !g_api->memory_patch)
@@ -2641,8 +2617,13 @@ static PilotStatus install_pilot_menu_ui(void)
                            sizeof(got_menu_val)) != PILOT_STATUS_OK ||
         g_api->memory_read(g_appfw_base + APPFW_GOT_PAGE_TABLE, &got_page_val,
                            sizeof(got_page_val)) != PILOT_STATUS_OK ||
+#ifdef PILOT_MODEL_FX30
+        g_api->memory_read(g_appfw_base + APPFW_GOT_NONSETTING_ARRAY,
+                           &got_tree_val, sizeof(got_tree_val)) != PILOT_STATUS_OK ||
+#else
         g_api->memory_read(g_appfw_base + APPFW_GOT_NONSETTING_TREE,
                            &got_tree_val, sizeof(got_tree_val)) != PILOT_STATUS_OK ||
+#endif
         g_api->memory_read(g_appfw_base + APPFW_GOT_LAYOUT_1C3,
                            &got_layout_1c3, sizeof(got_layout_1c3)) != PILOT_STATUS_OK ||
         g_api->memory_read(g_appfw_base + APPFW_GOT_CTRL_ITEMS_1C3,
@@ -2668,9 +2649,18 @@ static PilotStatus install_pilot_menu_ui(void)
         return PILOT_STATUS_IO;
     }
 
+    if (got_menu_val != g_appfw_base + APPFW_MENU_TABLE_OFF &&
+        got_page_val != g_appfw_base + APPFW_PAGE_TABLE_OFF) {
+        ui_log("PILOT_UI_INFO already installed (GOT patched)");
+        return PILOT_STATUS_OK;
+    }
     if (got_menu_val != g_appfw_base + APPFW_MENU_TABLE_OFF ||
         got_page_val != g_appfw_base + APPFW_PAGE_TABLE_OFF ||
+#ifdef PILOT_MODEL_FX30
+        got_tree_val != g_appfw_base + APPFW_NONSETTING_ARRAY_OFF ||
+#else
         got_tree_val != g_appfw_base + APPFW_NONSETTING_TREE_OFF ||
+#endif
         got_layout_1c3 != g_appfw_base + APPFW_LAYOUT_1C3_OFF ||
         got_ctrl_items_1c3 != g_appfw_base + APPFW_CTRL_ITEMS_1C3_OFF ||
         got_layout_293 != g_appfw_base + APPFW_LAYOUT_293_OFF) {
@@ -2696,9 +2686,14 @@ static PilotStatus install_pilot_menu_ui(void)
     memcpy(g_desc, g_stock_nonsetting_desc, APPFW_DESC_SIZE);
     /* 父行模板 0x4BF0090 已确认可见，不做归一化，避免回归。 */
     *(uint32_t *)(g_desc + 0x00ull) = PILOT_RID_MENU_LABEL;
+    *(uint32_t *)(g_desc + 0x04ull) = PILOT_RID_EMPTY;
     *(uint32_t *)(g_desc + 0x0Cull) = PILOT_LIST_SCREEN_ID;
     *(uintptr_t *)(g_desc + 0x20ull) = g_appfw_base + APPFW_VISIBILITY_OK_OFF;
-    *(uint32_t *)(g_desc + 0x50ull) = 0u;
+#ifdef PILOT_MODEL_FX30
+    *(uintptr_t *)(g_desc + 0x30ull) = 0;
+    memset(g_desc + 0x39ull, 1, 9);
+#endif
+    *(uint32_t *)(g_desc + APPFW_DESC_COUNT_OFF) = 0u;
 
     /* 2. Prepare cloned menu table with 13th row in 操作自定义 */
     if (read_appfw_bytes(got_menu_val, g_menu_table, sizeof(g_menu_table)) !=
@@ -2749,7 +2744,7 @@ static PilotStatus install_pilot_menu_ui(void)
     *(uintptr_t *)(entry_1c3 + 0x08ull) = (uintptr_t)pilot_1c3_ctrl_factory_hook;
 
     uint8_t *entry_292 =
-        g_page_table + 0x292ull * APPFW_PAGE_ENTRY_SIZE;
+        g_page_table + PILOT_MAIN_MENU_SCREEN_ID * APPFW_PAGE_ENTRY_SIZE;
     uintptr_t orig_292_ctrl = *(uintptr_t *)(entry_292 + 0x08ull);
     if (orig_292_ctrl) {
         g_orig_ctrl_factory_292 = (ctrl_factory_fn)orig_292_ctrl;
@@ -2809,17 +2804,57 @@ static PilotStatus install_pilot_menu_ui(void)
                         (uintptr_t)pilot_btn_back);
     (void)patch_got_ptr(g_appfw_base + APPFW_GOT_BTN_BACK2, got_btn_back2,
                         (uintptr_t)pilot_btn_back2);
+#ifdef PILOT_MODEL_FX30
+    {
+        uintptr_t got_b3 = 0;
+        if (g_api->memory_read(g_appfw_base + APPFW_GOT_BTN_BACK3,
+                               &got_b3, sizeof(got_b3)) == PILOT_STATUS_OK &&
+            got_b3) {
+            g_orig_btn_back3 = (ctrl_event_fn)got_b3;
+            (void)patch_got_ptr(g_appfw_base + APPFW_GOT_BTN_BACK3, got_b3,
+                                (uintptr_t)pilot_btn_back3);
+        }
+    }
+#endif
     (void)patch_got_ptr(g_appfw_base + APPFW_GOT_1C3_CONFIRM, got_1c3_confirm,
                         (uintptr_t)pilot_1c3_confirm_hook);
 
-    /* 6. Register group 0x535 and item IDs in non-setting runtime tree */
+    /* 6. Register group 0x535 and item IDs in non-setting runtime table */
     load_lang_config_fsys();
     refresh_all_ui_language();
     (void)register_options_locked("pilot_menu_ui.so", g_menu_ui_options, 1u);
-    g_tree_entry.group_id = PILOT_GROUP_ID;
-    g_tree_entry.desc_ptr = (uintptr_t)g_desc;
     g_active_page = resolve_page(&g_pilot_root_page);
     bind_list_page_to_layout(g_active_page);
+#ifdef PILOT_MODEL_FX30
+    memset(g_fx30_nonsetting_array, 0, sizeof(g_fx30_nonsetting_array));
+    if (read_appfw_bytes(got_tree_val, g_fx30_nonsetting_array,
+                         APPFW_NONSETTING_ARRAY_COUNT * sizeof(uintptr_t)) !=
+        PILOT_STATUS_OK) {
+        ui_log("PILOT_UI_ERR fx30 nonsetting array read failed");
+        return PILOT_STATUS_IO;
+    }
+    g_fx30_nonsetting_array[PILOT_GROUP_ID] = (uintptr_t)g_desc;
+    {
+        uintptr_t zero_ns = 0, desc_ns = (uintptr_t)g_desc;
+        (void)g_api->memory_patch(
+            got_tree_val + (uintptr_t)PILOT_GROUP_ID * sizeof(uintptr_t),
+            &zero_ns, &desc_ns, sizeof(uintptr_t));
+    }
+    for (uint32_t i = 0; i < PILOT_LIST_ITEMS_MAX; ++i) {
+        g_fx30_nonsetting_array[PILOT_ITEM_ID_BASE + i] =
+            (uintptr_t)g_item_nonsetting_descs[i];
+        g_fx30_nonsetting_array[PILOT_SUBITEM_ID_BASE + i] =
+            (uintptr_t)g_subitem_nonsetting_descs[i];
+    }
+    st = patch_got_ptr(g_appfw_base + APPFW_GOT_NONSETTING_ARRAY, got_tree_val,
+                       (uintptr_t)g_fx30_nonsetting_array);
+    if (st != PILOT_STATUS_OK) {
+        ui_log("PILOT_UI_ERR fx30 nonsetting GOT patch failed");
+        return st;
+    }
+#else
+    g_tree_entry.group_id = PILOT_GROUP_ID;
+    g_tree_entry.desc_ptr = (uintptr_t)g_desc;
     tree_insert_fn tree_insert =
         (tree_insert_fn)(g_appfw_base + APPFW_TREE_INSERT_OFF);
     tree_insert((void *)got_tree_val, &g_tree_entry, &g_tree_entry + 1);
@@ -2834,6 +2869,7 @@ static PilotStatus install_pilot_menu_ui(void)
         tree_insert((void *)got_tree_val, &g_subitem_tree_entries[i],
                     &g_subitem_tree_entries[i] + 1);
     }
+#endif
 
     /* 7. Publish page factory table GOT, then menu table GOT */
     st = patch_got_ptr(g_appfw_base + APPFW_GOT_PAGE_TABLE, got_page_val,
@@ -2843,6 +2879,18 @@ static PilotStatus install_pilot_menu_ui(void)
         return st;
     }
 
+#ifdef PILOT_MODEL_FX30
+    {
+        struct menu_row_entry exp_slot = {0, 0, 0};
+        struct menu_row_entry rep_slot = {PILOT_GROUP_ID, 0, (uintptr_t)g_desc};
+        uint32_t exp_cnt = APPFW_CUSTOM_STOCK_COUNT;
+        uint32_t rep_cnt = APPFW_CUSTOM_STOCK_COUNT + 1u;
+        (void)g_api->memory_patch(got_menu_val + APPFW_CUSTOM_SLOT12_OFF,
+                                  &exp_slot, &rep_slot, sizeof(rep_slot));
+        (void)g_api->memory_patch(got_menu_val + APPFW_CUSTOM_GROUP_OFF + 8u,
+                                  &exp_cnt, &rep_cnt, sizeof(rep_cnt));
+    }
+#endif
     st = patch_got_ptr(g_appfw_base + APPFW_GOT_MENU_TABLE, got_menu_val,
                        (uintptr_t)g_menu_table);
     if (st != PILOT_STATUS_OK) {
@@ -2855,6 +2903,12 @@ static PilotStatus install_pilot_menu_ui(void)
 
     ui_log("PILOT_UI_READY group=0x535 list=0x293 detail=0x1c3 nav=lifecycle-v1 focus=typed-layout-v2 lv=text-widget-v5");
     return PILOT_STATUS_OK;
+}
+
+__attribute__((visibility("default")))
+const char *PILOT_MODULE_MODEL_FN(void)
+{
+    return PILOT_MODEL_ID;
 }
 
 __attribute__((visibility("default")))
