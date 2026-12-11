@@ -218,7 +218,7 @@
       "releases": "https://github.com/Himpq/Pilot/releases/tag/live-nd-v0.1.0-test.1",
       "download_url": "https://github.com/Himpq/Pilot/releases/download/live-nd-v0.1.0-test.1/pilot_live_nd.so",
       "size_bytes": 113400,
-      "sha256": "a1aa4b3097f9dc95f5215977284370d16390aca72e5493ece58a28793166dd29",
+      "sha256": "be386aa89c3215a86b923170708599ce3b4a71dbac3361b5cc11a6fe033d8446",
       "description": "In-camera multi-frame Live ND / Handheld ND / Light Trails (Max) blending for 4, 8, 16, or 32 shots with real-time shutter badge and instant language switching",
       "i18n": {
         "zh-CN": {
