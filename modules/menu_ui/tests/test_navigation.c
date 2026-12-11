@@ -168,6 +168,19 @@ static void test_opt_on_change(PilotUiOption *opt, void *user)
     ++test_opt_callbacks;
 }
 
+static unsigned test_lang_cb_calls;
+static char test_last_lang_code[16];
+static int test_last_lang_id = -1;
+static void *test_last_lang_user;
+static void test_on_lang_change(const char *lang_code, int lang_id, void *user)
+{
+    ++test_lang_cb_calls;
+    snprintf(test_last_lang_code, sizeof(test_last_lang_code), "%s",
+             lang_code ? lang_code : "");
+    test_last_lang_id = lang_id;
+    test_last_lang_user = user;
+}
+
 static void *detail_factory(void *buf, void *a1, void *a2, void *a3, uint32_t a4)
 {
     (void)buf; (void)a1; (void)a2; (void)a3; (void)a4;
@@ -370,6 +383,8 @@ int main(void)
     assert(pilot_handle_opt_list_click(test_ctrl, 3u) == 0);
 
     /* Validate 0x2A7 native option picker descriptor & selection callback. */
+    g_in_pilot_293 = 1;
+    g_pilot_2a7_active = 1;
     pilot_2a7_prepare_choices("Aspect Mode", test_modes, 3u, 1u);
     assert(pilot_acc_get_group_desc_hook(NULL, PILOT_OPT_GROUP_ID) == g_opt_setting_desc);
     assert(*(uint32_t *)(g_opt_setting_desc + 0x40ull) == 3u);
@@ -382,12 +397,14 @@ int main(void)
     pilot_2a7_apply_selection(2u); /* choose "4:3" */
     assert(test_opts[1].value == 2 && test_opt_callbacks == 4u);
     assert(strcmp(g_list_val_strings[1], "4:3") == 0);
+    g_pilot_2a7_active = 0;
 
     /* Confirm both language choices with the actual picker hook and a reused
      * list controller. The original list remains open and keeps its focus. */
-    assert(pilot_ui_register_options_v1("pilot_menu_ui.so", g_menu_ui_options, 1u) == PILOT_STATUS_OK);
+    assert(pilot_ui_register_menu_v1("pilot_menu_ui.so", &k_menu_ui_spec) == PILOT_STATUS_OK);
     parse_modules_json("{\"modules\":{\"pilot_menu_ui.so\":true,\"pilot_canvas.so\":true,"
-                       "\"pilot_desqueeze.so\":true}}");
+                       "\"pilot_desqueeze.so\":true,\"pilot_live_nd.so\":true,"
+                       "\"pilot_en_only.so\":true}}");
     static const char *const options_en[] = {"Off", "On"};
     static PilotUiOption canvas_option = {
         .label = "Focus Distance", .kind = PILOT_UI_OPT_ENUM,
@@ -401,6 +418,68 @@ int main(void)
     };
     assert(pilot_ui_register_options_v1("pilot_desqueeze.so", &desqueeze_option, 1u) ==
            PILOT_STATUS_OK);
+
+    /* Generic multi-language registration (including nested submenu & callback) */
+    static const char *const lnd_en_modes[] = {"Tripod ND", "Handheld ND"};
+    static const char *const lnd_zh_modes[] = {"三脚架 ND", "手持防抖 ND"};
+    static PilotUiOption lnd_sub_opts[1] = {
+        {.kind = PILOT_UI_OPT_ACTION, .value = 3},
+    };
+    static PilotUiOption lnd_opts[2] = {
+        {.kind = PILOT_UI_OPT_ENUM, .value = 1, .choice_count = 2},
+        {.kind = PILOT_UI_OPT_SUBMENU, .sub_options = lnd_sub_opts, .sub_count = 1},
+    };
+    static const PilotUiOptionText lnd_sub_en[1] = {
+        {.label = "Reset", .action_text = "Run"},
+    };
+    static const PilotUiOptionText lnd_sub_zh[1] = {
+        {.label = "重置", .action_text = "执行"},
+    };
+    static const PilotUiOptionText lnd_en_items[2] = {
+        {.label = "Blend Mode", .choices = lnd_en_modes},
+        {.label = "Advanced", .sub_texts = lnd_sub_en, .sub_text_count = 1},
+    };
+    static const PilotUiOptionText lnd_zh_items[2] = {
+        {.label = "合成模式", .choices = lnd_zh_modes},
+        {.label = "高级设置", .sub_texts = lnd_sub_zh, .sub_text_count = 1},
+    };
+    static const PilotUiLangTexts lnd_langs[2] = {
+        {.language = "en", .items = lnd_en_items, .item_count = 2},
+        {.language = "zh", .items = lnd_zh_items, .item_count = 2},
+    };
+    static int lang_user_tag = 42;
+    const PilotUiMenuSpec lnd_spec = {
+        .struct_size = sizeof(PilotUiMenuSpec),
+        .options = lnd_opts,
+        .option_count = 2,
+        .langs = lnd_langs,
+        .lang_count = 2,
+        .on_lang_change = test_on_lang_change,
+        .lang_user = &lang_user_tag,
+    };
+    test_lang_cb_calls = 0u;
+    assert(pilot_ui_register_menu_v1("pilot_live_nd.so", &lnd_spec) == PILOT_STATUS_OK);
+    assert(test_lang_cb_calls == 1u && test_last_lang_user == &lang_user_tag);
+
+    /* Module providing only "en" falls back cleanly when active language is "zh". */
+    static PilotUiOption en_only_opts[1] = {
+        {.kind = PILOT_UI_OPT_BOOL, .value = 1},
+    };
+    static const PilotUiOptionText en_only_items[1] = {
+        {.label = "English Only"},
+    };
+    static const PilotUiLangTexts en_only_langs[1] = {
+        {.language = "en", .items = en_only_items, .item_count = 1},
+    };
+    const PilotUiMenuSpec en_only_spec = {
+        .struct_size = sizeof(PilotUiMenuSpec),
+        .options = en_only_opts,
+        .option_count = 1,
+        .langs = en_only_langs,
+        .lang_count = 1,
+    };
+    assert(pilot_ui_register_menu_v1("pilot_en_only.so", &en_only_spec) == PILOT_STATUS_OK);
+
     build_root_page(NULL);
     g_pending_list_page = &g_mod_opt_pages[0];
     pilot_apply_pending_list_page();
@@ -421,6 +500,10 @@ int main(void)
         picker_choice = PILOT_OPT_CHOICE_KEY_BASE + target;
         assert(pilot_2a7_confirm_hook(&picker_controller, NULL) == 1u);
         assert(g_menu_lang == target && !g_lang_list_dirty && !g_lang_sprites_dirty);
+        assert(strcmp(pilot_ui_get_language_code_v1(), i ? "zh" : "en") == 0);
+        assert(test_lang_cb_calls == 2u + i);
+        assert(strcmp(test_last_lang_code, i ? "zh" : "en") == 0);
+        assert(test_last_lang_id == (int)target);
         assert(g_active_page == &g_mod_opt_pages[0] && test_item == PILOT_ITEM_ID_BASE);
         assert(strcmp(test_last_action_str, pilot_menu_get_strings(target)->lang_option_label) == 0);
         assert(strcmp(test_last_slot1_str, k_pilot_lang_names[target]) == 0);
@@ -433,7 +516,30 @@ int main(void)
         assert(strcmp(desqueeze->components[0].label, i ? "画幅基准" : "Aspect Base") == 0);
         assert(strcmp(desqueeze->components[0].value, i ? "16:9 (常规)" : "16:9 (Normal)") == 0);
         assert(strcmp(desqueeze_option.label, "画幅基准") == 0 && desqueeze_option.choices == options_zh);
+        const PilotUiPage *live_nd = build_module_opt_list_page((void *)(uintptr_t)3);
+        assert(strcmp(live_nd->components[0].label, i ? "合成模式" : "Blend Mode") == 0);
+        assert(strcmp(live_nd->components[0].value, i ? "手持防抖 ND" : "Handheld ND") == 0);
+        assert(strcmp(live_nd->components[1].label, i ? "高级设置" : "Advanced") == 0);
+        assert(lnd_opts[0].label == NULL && lnd_opts[0].choices == NULL);
+        g_opt_sub_mod_idx = 3u;
+        g_opt_sub_row_path[0] = 1u;
+        g_opt_sub_opts[0] = lnd_sub_opts;
+        g_opt_sub_counts[0] = 1u;
+        g_opt_sub_titles[0] = live_nd->components[1].label;
+        g_opt_sub_depth = 1;
+        const PilotUiPage *live_nd_sub = build_module_opt_list_page((void *)(uintptr_t)3);
+        assert(strcmp(live_nd_sub->components[0].label, i ? "重置" : "Reset") == 0);
+        assert(strcmp(live_nd_sub->components[0].value, i ? "执行 (3)" : "Run (3)") == 0);
+        g_opt_sub_depth = 0;
+        const PilotUiPage *en_only = build_module_opt_list_page((void *)(uintptr_t)4);
+        assert(strcmp(en_only->components[0].label, "English Only") == 0);
     }
+
+    /* Validate inline v1-fallback helper for new modules running on older MenuUI. */
+    pilot_ui_apply_lang_texts_fallback(lnd_opts, 2u, lnd_zh_items, 2u, 0);
+    assert(strcmp(lnd_opts[0].label, "合成模式") == 0 && lnd_opts[0].choices == lnd_zh_modes);
+    assert(strcmp(lnd_opts[1].label, "高级设置") == 0);
+    assert(strcmp(lnd_sub_opts[0].label, "重置") == 0 && strcmp(lnd_sub_opts[0].action_text, "执行") == 0);
 
     munmap(mapping, 0x5000000);
     puts("PASS navigation lifecycle, repeated returns, native pass-through, focus diagnostics, patch errors, toggle shell");

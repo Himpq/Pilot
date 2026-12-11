@@ -4,6 +4,7 @@
 typedef struct {
     const char *label;
     const char *const *choices;
+    const char *action_text;
 } PilotOptionText;
 
 typedef struct {
@@ -32,21 +33,21 @@ static const char *const *option_localized_choices(const PilotUiOption *opt,
     return lang == PILOT_LANG_ZH ? zh : en;
 }
 
-static PilotOptionText pilot_option_text(const char *module, const PilotUiOption *opt)
+static PilotOptionText pilot_legacy_option_text(const char *module, const PilotUiOption *opt)
 {
     const PilotMenuLang lang = g_menu_lang;
-    PilotOptionText text = {opt->label, NULL};
+    PilotOptionText text = {opt->label, NULL, opt->action_text};
     if (opt->kind == PILOT_UI_OPT_ENUM)
         text.choices = opt->choices;
 
 #define LABEL(field) \
     if (option_text_matches(opt->label, en->field, zh->field)) \
-        return (PilotOptionText){current->field, text.choices}
+        return (PilotOptionText){current->field, text.choices, text.action_text}
 #define ENUM(field, names) \
     if (option_text_matches(opt->label, en->field, zh->field)) { \
         const char *const *localized = option_localized_choices( \
             opt, en->names, zh->names, sizeof(en->names) / sizeof(en->names[0]), lang); \
-        return (PilotOptionText){current->field, localized ? localized : text.choices}; \
+        return (PilotOptionText){current->field, localized ? localized : text.choices, text.action_text}; \
     }
 
     if (strcmp(module, "pilot_canvas.so") == 0) {

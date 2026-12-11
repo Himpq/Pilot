@@ -6,8 +6,8 @@
     {
       "id": "menu_ui",
       "name": "Menu UI",
-      "version": "0.3.1",
-      "release_tag": "menu-ui-v0.3.1",
+      "version": "0.4.0",
+      "release_tag": "menu-ui-v0.4.0",
       "abi": 2,
       "devices": [
         "a6700"
@@ -17,15 +17,15 @@
       ],
       "requires": [],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/menu_ui",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.3.1",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/menu-ui-v0.3.1/pilot_menu_ui.so",
-      "size_bytes": 80784,
-      "sha256": "c9695aa158f80cfc61bd2a8dfffa76db2b3ca298dfa6e3014ce29dd409da3ac6",
-      "description": "Pilot entry in the camera custom-settings menu: framework version, module list, enable state, and file paths",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.4.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/menu-ui-v0.4.0/pilot_menu_ui.so",
+      "size_bytes": 85232,
+      "sha256": "12537d3a172cc73e474db7b6054452f04be4c7d2cde9b7ecc62b6b91ce1efec4",
+      "description": "Pilot entry in the camera custom-settings menu: framework version, module list, enable state, file paths, and instant runtime i18n switching",
       "i18n": {
         "zh-CN": {
           "name": "机身菜单入口 (Menu UI)",
-          "description": "在相机自定义设置菜单中提供 Pilot 入口：查看框架版本、模块列表、启用状态与文件路径"
+          "description": "在相机自定义设置菜单中提供 Pilot 入口：查看框架版本、模块列表、启用状态、文件路径与即时多语言切换"
         }
       }
     },
@@ -195,6 +195,35 @@
         "zh-CN": {
           "name": "拍照 PP LUT (PP LUT Still)",
           "description": "在静态拍照模式下启用图片配置文件 LUT，支持成片与实时取景独立控制"
+        }
+      }
+    },
+    {
+      "id": "live_nd",
+      "name": "Live ND",
+      "version": "0.1.0-test.1",
+      "release_tag": "live-nd-v0.1.0-test.1",
+      "abi": 2,
+      "devices": [
+        "a6700"
+      ],
+      "modules": [
+        "pilot_live_nd.so"
+      ],
+      "requires": [
+        "pilot_menu_ui.so",
+        "pilot_canvas.so"
+      ],
+      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/live_nd",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/live-nd-v0.1.0-test.1",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/live-nd-v0.1.0-test.1/pilot_live_nd.so",
+      "size_bytes": 113400,
+      "sha256": "b50eff34f972ce11ca4fc70c0e564a8340d8191cb6b368c582433a0e3e4c0a55",
+      "description": "In-camera multi-frame Live ND / Handheld ND / Light Trails (Max) blending for 4, 8, 16, or 32 shots with real-time shutter badge and instant language switching",
+      "i18n": {
+        "zh-CN": {
+          "name": "实时 ND (Live ND)",
+          "description": "机内多帧合成实时 ND / 手持防抖 ND / 光轨星轨 (Max)：支持 4 / 8 / 16 / 32 张连拍合成、等效快门角标与即时语言切换"
         }
       }
     },

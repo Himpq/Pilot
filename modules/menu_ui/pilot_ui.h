@@ -227,7 +227,8 @@ static inline PilotStatus pilot_ui_set_rid_override(uint32_t rid,
  * Query the active Menu UI language (0 = English, 1 = Simplified Chinese).
  * Falls back to 0 (English) when pilot_menu_ui.so is not loaded.
  */
-#define PILOT_UI_GET_LANG_SYMBOL "pilot_ui_get_language_v1"
+#define PILOT_UI_GET_LANG_SYMBOL      "pilot_ui_get_language_v1"
+#define PILOT_UI_GET_LANG_CODE_SYMBOL "pilot_ui_get_language_code_v1"
 
 enum {
     PILOT_UI_LANG_EN = 0,
@@ -235,6 +236,7 @@ enum {
 };
 
 typedef int (*PilotUiGetLangFn)(void);
+typedef const char *(*PilotUiGetLangCodeFn)(void);
 
 static inline int pilot_ui_get_language(void)
 {
@@ -246,6 +248,146 @@ static inline int pilot_ui_get_language(void)
     if (!resolved.object)
         return PILOT_UI_LANG_EN;
     return resolved.function();
+}
+
+static inline const char *pilot_ui_get_language_code(void)
+{
+    union {
+        void *object;
+        PilotUiGetLangCodeFn function;
+    } resolved;
+    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_GET_LANG_CODE_SYMBOL);
+    if (!resolved.object)
+        return (pilot_ui_get_language() == PILOT_UI_LANG_ZH) ? "zh" : "en";
+    const char *code = resolved.function();
+    return (code && code[0]) ? code : "en";
+}
+
+/*
+ * Generic localized menu registration API exported by pilot_menu_ui.so.
+ * Modules pass their static PilotUiOption array together with per-language
+ * text tables keyed by language code (e.g. "en", "zh", ...), plus an optional
+ * on_lang_change callback for dynamic descriptions or Live View overlays.
+ * MenuUI resolves the active language at render time, enabling instant
+ * language switching across modules without MenuUI hardcoding module strings.
+ *
+ * When running against an older pilot_menu_ui.so that lacks
+ * pilot_ui_register_menu_v1, this wrapper automatically falls back to applying
+ * the startup language once and calling pilot_ui_register_options_v1.
+ */
+typedef struct PilotUiOptionText {
+    const char *label;
+    const char *const *choices;
+    const char *action_text;
+    const struct PilotUiOptionText *sub_texts;
+    size_t sub_text_count;
+} PilotUiOptionText;
+
+typedef struct PilotUiLangTexts {
+    const char *language;
+    const PilotUiOptionText *items;
+    size_t item_count;
+} PilotUiLangTexts;
+
+typedef void (*PilotUiLangChangeFn)(const char *lang_code,
+                                    int lang_id,
+                                    void *user);
+
+typedef struct PilotUiMenuSpec {
+    uint32_t struct_size;
+    PilotUiOption *options;
+    size_t option_count;
+    const PilotUiLangTexts *langs;
+    size_t lang_count;
+    PilotUiLangChangeFn on_lang_change;
+    void *lang_user;
+} PilotUiMenuSpec;
+
+#define PILOT_UI_REGISTER_MENU_SYMBOL "pilot_ui_register_menu_v1"
+
+typedef PilotStatus (*PilotUiRegisterMenuFn)(const char *module_name,
+                                          const PilotUiMenuSpec *spec);
+
+static inline int pilot_ui_str_eq(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    while (*a && *b) {
+        if (*a != *b)
+            return 0;
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+static inline void pilot_ui_apply_lang_texts_fallback(
+    PilotUiOption *options, size_t option_count,
+    const PilotUiOptionText *items, size_t item_count, int depth)
+{
+    if (!options || !items || depth > 4)
+        return;
+    size_t n = (option_count < item_count) ? option_count : item_count;
+    for (size_t i = 0; i < n; ++i) {
+        if (items[i].label)
+            options[i].label = items[i].label;
+        if (options[i].kind == PILOT_UI_OPT_ENUM && items[i].choices) {
+            options[i].choices = items[i].choices;
+        } else if (options[i].kind == PILOT_UI_OPT_SUBMENU &&
+                   options[i].sub_options && items[i].sub_texts) {
+            pilot_ui_apply_lang_texts_fallback(
+                options[i].sub_options, options[i].sub_count,
+                items[i].sub_texts, items[i].sub_text_count, depth + 1);
+        }
+        if (items[i].action_text)
+            options[i].action_text = items[i].action_text;
+    }
+}
+
+static inline PilotStatus pilot_ui_register_menu(const char *module_name,
+                                                 const PilotUiMenuSpec *spec)
+{
+    if (!module_name || !module_name[0] || !spec ||
+        spec->struct_size < sizeof(PilotUiMenuSpec) ||
+        (!spec->options && spec->option_count) ||
+        (!spec->langs && spec->lang_count))
+        return PILOT_STATUS_INVALID_ARGUMENT;
+
+    union {
+        void *object;
+        PilotUiRegisterMenuFn function;
+    } resolved;
+    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_MENU_SYMBOL);
+    if (resolved.object)
+        return resolved.function(module_name, spec);
+
+    if (spec->langs && spec->lang_count > 0u &&
+        spec->options && spec->option_count > 0u) {
+        const char *lang_code = pilot_ui_get_language_code();
+        const PilotUiLangTexts *picked = NULL;
+        const PilotUiLangTexts *en_fallback = NULL;
+        for (size_t i = 0; i < spec->lang_count; ++i) {
+            if (!spec->langs[i].language)
+                continue;
+            if (pilot_ui_str_eq(spec->langs[i].language, lang_code)) {
+                picked = &spec->langs[i];
+                break;
+            }
+            if (!en_fallback &&
+                pilot_ui_str_eq(spec->langs[i].language, "en"))
+                en_fallback = &spec->langs[i];
+        }
+        if (!picked)
+            picked = en_fallback ? en_fallback : &spec->langs[0];
+        if (picked && picked->items)
+            pilot_ui_apply_lang_texts_fallback(
+                spec->options, spec->option_count,
+                picked->items, picked->item_count, 0);
+    }
+    if (spec->option_count > 0u)
+        return pilot_ui_register_options(module_name, spec->options,
+                                         spec->option_count);
+    return PILOT_STATUS_NOT_FOUND;
 }
 
 /*
