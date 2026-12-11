@@ -6,6 +6,7 @@ Thank you to everyone who has supported the development and hardware testing of 
 ## Supporters
 
 - Krishi Das ([@krishidas](https://github.com/krishidas))
+- Mario ([@chillicake-gh](https://github.com/chillicake-gh))
 
 ---
 
