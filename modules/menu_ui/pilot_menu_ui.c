@@ -1897,6 +1897,11 @@ static void pilot_set_string_rid_hook(void *sprite, uint32_t rid)
             g_orig_set_string_cstr(sprite, "");
             return;
         }
+        const char *ext_str = pilot_native_ext_lookup_rid(rid);
+        if (ext_str) {
+            g_orig_set_string_cstr(sprite, ext_str);
+            return;
+        }
         char ov[64];
         if (pilot_rid_override_lookup(rid, ov, sizeof(ov))) {
             g_orig_set_string_cstr(sprite, ov);

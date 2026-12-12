@@ -416,6 +416,46 @@ static inline PilotStatus pilot_ui_set_module_desc(const char *module_name,
     return resolved.function(module_name, desc);
 }
 
+/*
+ * Native Sony option-list group extension API exported by pilot_menu_ui.so.
+ * Appends virtual rows to a stock Sony option picker group (e.g. group 0x22
+ * Movie File Format) via the hooked accessor vtable without modifying static
+ * firmware tables or writing non-stock enums into Sony NVRAM.
+ */
+#define PILOT_UI_REGISTER_NATIVE_OPT_EXT_SYMBOL "pilot_ui_register_native_option_ext_v1"
+
+typedef struct PilotUiNativeOptionExt {
+    uint32_t struct_size;
+    uint32_t group_id;
+    size_t extra_count;
+    const char *const *extra_labels;
+    const uint32_t *extra_values;
+    int (*is_visible)(size_t extra_idx, void *user);
+    int (*get_override_value)(uint32_t *out_value, void *user);
+    int (*on_apply)(uint32_t item_key, int is_extra, size_t extra_idx, void *user);
+    void *user;
+} PilotUiNativeOptionExt;
+
+typedef PilotStatus (*PilotUiRegisterNativeOptExtFn)(
+    const PilotUiNativeOptionExt *spec);
+
+static inline PilotStatus pilot_ui_register_native_option_ext(
+    const PilotUiNativeOptionExt *spec)
+{
+    if (!spec || spec->struct_size < sizeof(PilotUiNativeOptionExt) ||
+        spec->extra_count == 0u || !spec->extra_labels || !spec->extra_values)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+
+    union {
+        void *object;
+        PilotUiRegisterNativeOptExtFn function;
+    } resolved;
+    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_NATIVE_OPT_EXT_SYMBOL);
+    if (!resolved.object)
+        return PILOT_STATUS_NOT_FOUND;
+    return resolved.function(spec);
+}
+
 #ifdef __cplusplus
 }
 #endif
