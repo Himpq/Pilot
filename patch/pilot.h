@@ -97,6 +97,18 @@ typedef void (*PilotCpMemCallback)(PilotStatus status, void *user_data);
  *   thread without blocking the caller, and invoke callback(status, user_data).
  *   Callers must ensure user_data outlives the callback (static/global/heap).
  */
+typedef enum {
+    PILOT_CP_UIPC_READY_V3 = 0,
+    PILOT_CP_UIPC_READY_V4 = 1,
+    PILOT_CP_UIPC_DISABLED = -1,
+    PILOT_CP_UIPC_NO_OSAL = -2,
+    PILOT_CP_UIPC_ALLOC_FAILED = -3,
+    PILOT_CP_UIPC_SEND_FAILED = -4,
+    PILOT_CP_UIPC_ACK_TIMEOUT = -5,
+    PILOT_CP_UIPC_BAD_REPLY = -6,
+    PILOT_CP_UIPC_API_MISSING = -7
+} PilotCpUipcProbeResult;
+
 struct PilotCpMemApi {
     uint32_t struct_size;
     uint32_t reserved;
@@ -117,6 +129,8 @@ struct PilotCpMemApi {
                                size_t length,
                                PilotCpMemCallback callback,
                                void *user_data);
+    /* Optional, presence is indicated by struct_size. Does not modify the CP patch target. */
+    PilotCpUipcProbeResult (*probe_uipc)(void);
 };
 
 typedef struct PilotApi {

@@ -8,7 +8,7 @@
  *   - 4K OpenGate (3840x2560 3:2 on 24p/25p/50p PAL, HS/S/S-I) — Credits: GitHub @resaviewsgit, Instagram @resaviews
  *   - 5.76K OpenGate (5760x3840 3:2 on 24p/25p) — Credits: GitHub @resaviewsgit, Instagram @resaviews
  * into a single mutually-exclusive module:
- *   - Single Pilot Menu enum ("Video Mode")
+ *   - Video Mode and session-only Temporal and Spatial NR menu options
  *   - Natural 100% mutual exclusion (never collides on CP idx3/idx10 or 3:2 VDF)
  *   - Single config.txt ("mode=0|1|2|3|4|5"), single worker thread (zero CP DMA race)
  *   - Native 0x260 Processing Dialog during hot-switch
@@ -19,8 +19,10 @@
 
 #define _GNU_SOURCE
 #include "pilot_mod_util.h"
+#include "pilot_sdk.h"
 #include "pilot_ui.h"
 #include "video_mode_patches.h"
+#include "lcd_refresh_state.h"
 #include "cp_2k_og_tables.h"
 #include "cp_1080p_os_tables.h"
 #include "al6k_tables.h"
@@ -37,16 +39,10 @@
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
 
-enum {
-    VMODE_STOCK  = 0,
-    VMODE_OG2K   = 1,
-    VMODE_6K     = 2,
-    VMODE_1080OS = 3,
-    VMODE_OG4K   = 4,
-    VMODE_OG57K  = 5,
-    VMODE_COUNT  = 6
-};
-
+#include "stock_boot_diagnostic.h"
+#include "og_lifecycle.h"
+#include "lcd_dial_setup.h"
+#include "sq_guard.h"
 #include "video_mode_menu.h"
 
 static const char *const kModeNames[VMODE_COUNT] = {
@@ -120,34 +116,31 @@ static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_state_cond = PTHREAD_COND_INITIALIZER;
 
 static const PilotApi *g_api = 0;
+static PilotSdk g_sdk_storage;
+static const PilotSdk *g_sdk;
 static int g_started       = 0;
 static int g_cp_ready      = 0;
 static int g_desired_mode  = VMODE_STOCK;
 static int g_applied_mode  = VMODE_STOCK;
-static volatile int g_in_vmod_switch = 0;
-static volatile int g_hook_unpatching = 0;
-static int g_need_lcd_reinit = 0;
+static int g_lcd_refresh_running = 0;
 static int g_active_og_lcd = 0;
 static u32 g_yuv_layout_events = 0;
-static u32 g_yuv_layout_handled = 0;
 static int g_switch_blocked = 0;
 static int g_stock_saved_for_restart = 0;
+static volatile int g_in_vmod_switch = 0;
+static volatile int g_hook_unpatching = 0;
+static int g_native_fmt_ext_ready = 0;
+static int g_native_menu_enabled = 1;
+static int g_refresh_menu_filter = 0;
+static u32 g_pending_stock_format = 0;
 static u64 g_appfw_base = 0;
 
-/* Safe sysmodes: 2=REC_STILL, 3=REC_MOVIE, 4=PLAY_STILL, 5=PLAY_MOVIE.
- * On A6700 FW 2.00, S&Q and Time-lapse run with sysmode=3 (REC_MOVIE) while
- * model::exposure_mode (BSS 0x8D3DE48, getter 0x2F82748) distinguishes them:
- *   0..11 = STILL, 12..16 & 27 = MOVIE,
- *   17..21 & 28 = S&Q, 22..26 & 29 = TIMELAPSE. */
+static inline int native_fmt_ext_active(void) {
+    return g_native_fmt_ext_ready &&
+           __atomic_load_n(&g_native_menu_enabled, __ATOMIC_ACQUIRE);
+}
+
 #define APPFW_EXPOSURE_MODE_OFF 0x8D3DE48ULL
-
-static inline int is_foreign_sysmode(u32 sm) {
-    return sm != 2u && sm != 3u && sm != 4u && sm != 5u;
-}
-
-static inline int is_sq_or_tl_exposure_mode(u32 em) {
-    return (em >= 17u && em <= 26u) || em == 28u || em == 29u;
-}
 
 static u32 read_appfw_exposure_mode(void) {
     u64 base = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
@@ -160,12 +153,16 @@ static u32 read_appfw_exposure_mode(void) {
 
 static u32 read_appfw_sysmode(const PilotApi *api);
 
-static int is_sq_context(const PilotApi *api, u32 *out_sm, u32 *out_em) {
+static enum vmod_mode_guard read_sq_guard(const PilotApi *api, u32 *out_sm, u32 *out_em) {
     u32 sm = api ? read_appfw_sysmode(api) : 3u;
     u32 em = read_appfw_exposure_mode();
     if (out_sm) *out_sm = sm;
     if (out_em) *out_em = em;
-    return is_foreign_sysmode(sm) || is_sq_or_tl_exposure_mode(em);
+    return vmod_classify_context(sm, em);
+}
+
+static int is_sq_context(const PilotApi *api, u32 *out_sm, u32 *out_em) {
+    return read_sq_guard(api, out_sm, out_em) == VMOD_GUARD_SQ_TL;
 }
 
 typedef void *(*find_pending_seq_fn)(void *mgr, u32 seq_id);
@@ -223,26 +220,30 @@ static const struct avcam_pair AVCAM_6K_PAIRS[AVCAM_6K_COUNT] = {
 };
 
 /* --- Config persistence --- */
-static int load_config_mode(const PilotApi *api) {
-    if (!api || !api->file || !api->file->read)
-        return VMODE_STOCK;
-    char buf[128];
-    memset(buf, 0, sizeof(buf));
-    if (api->file->read(api->file, CONFIG_FILE_NAME, buf, sizeof(buf)) != PILOT_STATUS_OK)
-        return VMODE_STOCK;
-    const char *p = strstr(buf, "mode=");
-    if (!p) return VMODE_STOCK;
-    int m = p[5] - '0';
-    return (m >= 0 && m < VMODE_COUNT) ? m : VMODE_STOCK;
+struct vmod_config {
+    int mode;
+    int native_menu;
+};
+static const PilotConfigInt vmod_config_fields[] = {
+    PILOT_CONFIG_INT(struct vmod_config, mode, VMODE_STOCK, 0, VMODE_COUNT - 1),
+    PILOT_CONFIG_INT(struct vmod_config, native_menu, 1, 0, 1),
+};
+static const PilotConfigSchema vmod_config_schema =
+    PILOT_CONFIG_SCHEMA(struct vmod_config, vmod_config_fields, 128);
+
+static struct vmod_config load_config(const PilotSdk *sdk) {
+    struct vmod_config config = {VMODE_STOCK, 1};
+    sdk->config->load(sdk->config, CONFIG_FILE_NAME, &config, &vmod_config_schema);
+    return config;
 }
 
 static int save_config_mode(const PilotApi *api, int mode) {
-    PilotStatus status = PILOT_STATUS_UNSUPPORTED;
-    if (api && api->file && api->file->write) {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "mode=%d\n", mode);
-        status = api->file->write(api->file, CONFIG_FILE_NAME, buf);
-    }
+    const PilotSdk *sdk = g_sdk;
+    const struct vmod_config config = {
+        mode,
+        __atomic_load_n(&g_native_menu_enabled, __ATOMIC_ACQUIRE) ? 1 : 0,
+    };
+    PilotStatus status = sdk->config->save(sdk->config, CONFIG_FILE_NAME, &config, &vmod_config_schema);
     if (status != PILOT_STATUS_OK) {
         char line[80];
         snprintf(line, sizeof(line), "VMOD_CONFIG_WRITE_FAIL mode=%d rc=%d", mode, (int)status);
@@ -315,11 +316,10 @@ static uintptr_t vdf_call_hook(u32 route, const u8 *data, u32 size,
     uintptr_t res = g_orig_vdf_call(route, data, size, reply, reply_size);
     if (is_yuv_dev7 &&
         __atomic_load_n(&g_active_og_lcd, __ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&g_in_vmod_switch, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_lcd_refresh_running, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE)) {
         __atomic_add_fetch(&g_yuv_layout_events, 1u, __ATOMIC_ACQ_REL);
         if (pthread_mutex_trylock(&g_state_lock) == 0) {
-            g_need_lcd_reinit = 1;
             pthread_cond_signal(&g_state_cond);
             pthread_mutex_unlock(&g_state_lock);
         }
@@ -390,7 +390,12 @@ static void install_vdf_call_hook(const PilotApi *api) {
 
 /* =========================================================================
  *  S&Q pre-entry protection: synchronous unpatch on foreign sysmode writes
- * ========================================================================= */
+ * =========================================================================
+ * S&Q (sysmode 0) configures its hardware pipeline at mode entry from MPR/CP
+ * tables and freezes if unlocked video mode patches are active. Hooking both
+ * set_req_sysmode (0x2D89DD4) and the commit/req store thunks (0x2E5C7FC /
+ * 0x2E5C814 via verified zero cave 0x370BBE0) lets us revert to Stock BEFORE
+ * the sysmode write commits and S&Q reads the tables. */
 static int  apply_video_mode(const PilotApi *api, int mode, int enable);
 static u32  read_movie_setting(u64 appfw, u32 off);
 static int  apply_movie_menu_filter(const PilotApi *api, u64 appfw, int mode, int pal);
@@ -417,25 +422,33 @@ static void vmod_acquire_switch_lock(void) {
     }
 }
 
-static int vmod_unpatch_for_foreign(u32 new_sm) {
+static int vmod_unpatch_for_foreign(u32 new_sm, enum vmod_mode_guard guard) {
+    int permanent = vmod_guard_permits_revert_config(guard);
     int mode = __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE);
     if (mode == VMODE_STOCK || !g_api) {
-        update_format_labels(VMODE_STOCK);
-        vmod_sync_menu_stock();
+        if (permanent) {
+            update_format_labels(VMODE_STOCK);
+            vmod_sync_menu_stock();
+        }
         return 1;
     }
     int expected = 0;
     if (!__atomic_compare_exchange_n(&g_in_vmod_switch, &expected, 1,
                                      0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return 0;
+        return 0; /* worker busy - its fallback foreign revert handles it */
 
     char line[96];
-    snprintf(line, sizeof(line), "VMOD_SQ_UNPATCH start mode=%s sm=%u", kModeNames[mode], new_sm);
+    snprintf(line, sizeof(line), "%s start mode=%s sm=%u",
+             permanent ? "VMOD_SQ_UNPATCH" : "VMOD_SUSPEND_UNPATCH",
+             kModeNames[mode], new_sm);
     pm_emit_log(g_api, line);
 
+    /* Mark intentional unpatch BEFORE touching tables so CP-reset watchdog
+     * cannot misread the restored stock tables as a CP wipe and re-apply. */
     __atomic_store_n(&g_hook_unpatching, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_applied_mode, VMODE_STOCK, __ATOMIC_RELEASE);
-    vmod_sync_menu_stock();
+    if (permanent)
+        vmod_sync_menu_stock();
 
     vmod_patch_begin(g_api);
     int done = 0;
@@ -460,21 +473,26 @@ static int vmod_unpatch_for_foreign(u32 new_sm) {
         update_format_labels(VMODE_STOCK);
         set_lv_spec_mode(g_api, VMODE_STOCK);
         __atomic_store_n(&g_active_og_lcd, 0, __ATOMIC_RELEASE);
-        (void)save_config_mode(g_api, VMODE_STOCK);
+        if (permanent)
+            (void)save_config_mode(g_api, VMODE_STOCK);
     } else {
+        /* Unpatch failed: restore applied mode so worker / wake watchdog retries. */
         __atomic_store_n(&g_applied_mode, mode, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&g_hook_unpatching, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
 
-    snprintf(line, sizeof(line), "VMOD_SQ_UNPATCH %s sm=%u", done ? "ok" : "FAIL", new_sm);
+    snprintf(line, sizeof(line), "%s %s sm=%u",
+             permanent ? "VMOD_SQ_UNPATCH" : "VMOD_SUSPEND_UNPATCH",
+             done ? "ok" : "FAIL", new_sm);
     pm_emit_log(g_api, line);
     return done;
 }
 
 static void sysmode_set_hook(u32 sysmode, u32 option) {
-    if (is_foreign_sysmode(sysmode) || is_sq_or_tl_exposure_mode(read_appfw_exposure_mode()))
-        (void)vmod_unpatch_for_foreign(sysmode);
+    enum vmod_mode_guard guard = vmod_classify_context(sysmode, read_appfw_exposure_mode());
+    if (vmod_guard_needs_unpatch(guard))
+        (void)vmod_unpatch_for_foreign(sysmode, guard);
     g_orig_sysmode_set(sysmode, option);
 }
 
@@ -539,14 +557,16 @@ static void vmod_store_sysmode(u64 off, u32 val) {
 }
 
 static void sysmode_commit_hook(u32 val) {
-    if (is_foreign_sysmode(val) || is_sq_or_tl_exposure_mode(read_appfw_exposure_mode()))
-        (void)vmod_unpatch_for_foreign(val);
+    enum vmod_mode_guard guard = vmod_classify_context(val, read_appfw_exposure_mode());
+    if (vmod_guard_needs_unpatch(guard))
+        (void)vmod_unpatch_for_foreign(val, guard);
     vmod_store_sysmode(APPFW_SYSMODE_OFF, val);
 }
 
 static void sysmode_req_hook(u32 val) {
-    if (is_foreign_sysmode(val) || is_sq_or_tl_exposure_mode(read_appfw_exposure_mode()))
-        (void)vmod_unpatch_for_foreign(val);
+    enum vmod_mode_guard guard = vmod_classify_context(val, read_appfw_exposure_mode());
+    if (vmod_guard_needs_unpatch(guard))
+        (void)vmod_unpatch_for_foreign(val, guard);
     vmod_store_sysmode(APPFW_SYSMODE_REQ_OFF, val);
 }
 
@@ -605,11 +625,124 @@ static void install_sysmode_commit_hooks(const PilotApi *api) {
     pm_emit_log(api, "VMOD_SYSMODE_CAVE ok=1 cave=0x370bbe0");
 }
 
-/* Run a single appFw sequence (e.g. 0x38 / 0x39 power-save pause/resume around
- * live Movie LV) and wait for completion. */
-static void run_appfw_seq(const PilotApi *api, u32 seq_id) {
+/* =========================================================================
+ *  Setting-commit guard: clamp forbidden format/rate/quality writes
+ * =========================================================================
+ * Menu UI, MR1/MR2/MR3 preset recall, and PC Remote all commit movie settings
+ * through appFw + 0x361810c(ctx, sid, avail, u32 *val_ptr, size) and then
+ * mirror *val_ptr into live BSS. Clamping *val_ptr here prevents MR presets
+ * (e.g. PAL 4K 100p) from writing unsupported rates while an unlocked mode
+ * is active. */
+#define APPFW_SETTING_WRITE_OFF 0x361810CULL
+#define VMOD_SID_FILE_FORMAT    0x40Fu
+#define VMOD_SID_RATE_FIRST     0x412u
+#define VMOD_SID_RATE_LAST      0x416u
+#define VMOD_SID_HS_QUAL_50P    0x419u
+#define VMOD_SID_HS_QUAL_24P    0x41Au
+
+typedef uintptr_t (*vmod_setting_write_fn)(void *ctx, u32 sid, void *avail, void *val_ptr, u64 size);
+static vmod_setting_write_fn g_orig_setting_write = 0;
+static int g_setting_write_hook_armed = 0;
+
+static uintptr_t setting_write_hook(void *ctx, u32 sid, void *avail, void *val_ptr, u64 size) {
+    if (val_ptr && size == 4u &&
+        (sid == VMOD_SID_FILE_FORMAT ||
+         (sid >= VMOD_SID_RATE_FIRST && sid <= VMOD_SID_RATE_LAST) ||
+         sid == VMOD_SID_HS_QUAL_50P || sid == VMOD_SID_HS_QUAL_24P)) {
+        int mode = __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE);
+        if (mode != VMODE_STOCK && !__atomic_load_n(&g_in_vmod_switch, __ATOMIC_ACQUIRE)) {
+            u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+            if (appfw) {
+                u32 region = read_movie_setting(appfw, VMOD_REGION_GETTER_OFF);
+                if (region <= 1u) {
+                    int pal = region == 1u;
+                    u32 orig = *(const u32 *)val_ptr;
+                    u32 safe = orig;
+                    if (sid == VMOD_SID_FILE_FORMAT) {
+                        safe = movie_clamp_format(mode, pal, orig);
+                    } else if (sid >= VMOD_SID_RATE_FIRST && sid <= VMOD_SID_RATE_LAST) {
+                        u32 fmt = VMOD_FMT_HS_4K + (sid - VMOD_SID_RATE_FIRST);
+                        safe = movie_clamp_rate(mode, pal, fmt, orig);
+                    } else if (sid == VMOD_SID_HS_QUAL_50P && mode == VMODE_6K) {
+                        safe = movie_target_6k_quality(VMOD_RATE_50P, orig);
+                    } else if (sid == VMOD_SID_HS_QUAL_24P &&
+                               (mode == VMODE_6K || mode == VMODE_OG57K)) {
+                        safe = movie_target_6k_quality(VMOD_RATE_24P, orig);
+                    }
+                    if (safe != orig) {
+                        *(u32 *)val_ptr = safe;
+                        if (g_api) {
+                            char line[96];
+                            snprintf(line, sizeof(line),
+                                     "VMOD_SETTING_CLAMP mode=%d pal=%d sid=0x%x %u->%u",
+                                     mode, pal, sid, orig, safe);
+                            pm_emit_log(g_api, line);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return g_orig_setting_write(ctx, sid, avail, val_ptr, size);
+}
+
+static void install_setting_write_hook(const PilotApi *api) {
+    if (g_setting_write_hook_armed || !api || !api->memory_read || !api->memory_patch)
+        return;
     u64 appfw = pm_find_so_base("appFw.so");
     if (!appfw) return;
+    __atomic_store_n(&g_appfw_base, appfw, __ATOMIC_RELEASE);
+
+    static const u32 expected[4] = {
+        0xA9BC7BFDu, 0x910003FDu, 0xA90153F3u, 0xAA0003F3u
+    };
+    u64 site = appfw + APPFW_SETTING_WRITE_OFF;
+    u32 orig[4] = {0, 0, 0, 0};
+    if (api->memory_read((uintptr_t)site, orig, sizeof(orig)) != PILOT_STATUS_OK ||
+        memcmp(orig, expected, sizeof(orig)) != 0) {
+        pm_emit_log(api, "VMOD_SET_HOOK skip=BYTES_MISMATCH");
+        return;
+    }
+    void *island = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (island == MAP_FAILED) {
+        pm_emit_log(api, "VMOD_SET_HOOK skip=MMAP_FAILED");
+        return;
+    }
+    u32 *stub = (u32 *)island;
+    stub[0] = expected[0];
+    stub[1] = expected[1];
+    stub[2] = expected[2];
+    stub[3] = expected[3];
+    stub[4] = 0x58000050u; /* ldr x16, [pc, #8] */
+    stub[5] = 0xD61F0200u; /* br x16 */
+    u64 cont = site + 16ULL;
+    memcpy(&stub[6], &cont, sizeof(cont));
+    __builtin___clear_cache((char *)island, (char *)island + 64);
+    if (mprotect(island, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(island, 4096);
+        pm_emit_log(api, "VMOD_SET_HOOK skip=MPROTECT_FAILED");
+        return;
+    }
+    g_orig_setting_write = (vmod_setting_write_fn)(uintptr_t)island;
+    struct {
+        u32 ldr_x16;
+        u32 br_x16;
+        u64 target;
+    } tramp = { 0x58000050u, 0xD61F0200u, (u64)(uintptr_t)setting_write_hook };
+    if (api->memory_patch((uintptr_t)site, orig, &tramp, sizeof(tramp)) != PILOT_STATUS_OK) {
+        pm_emit_log(api, "VMOD_SET_HOOK skip=PATCH_FAILED");
+        return;
+    }
+    g_setting_write_hook_armed = 1;
+    pm_emit_log(api, "VMOD_SET_HOOK ok=1 site=0x361810c");
+}
+
+/* Run a single appFw sequence (e.g. 0x38 / 0x39 power-save pause/resume around
+ * live Movie LV) and wait for completion. */
+static int run_appfw_seq(const PilotApi *api, u32 seq_id) {
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return 0;
     typedef void *(*get_seq_mgr_fn)(void);
     typedef void  (*start_seq_fn)(void *mgr, u32 seq_id, void *arg);
 
@@ -618,7 +751,7 @@ static void run_appfw_seq(const PilotApi *api, u32 seq_id) {
     find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
 
     void *mgr = get_mgr();
-    if (!mgr) return;
+    if (!mgr) return 0;
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -629,9 +762,11 @@ static void run_appfw_seq(const PilotApi *api, u32 seq_id) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     long ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
 
+    int idle = find_pending(mgr, seq_id) == NULL;
     char line[96];
-    snprintf(line, sizeof(line), "VMOD_PS seq=0x%x ms=%ld", seq_id, ms);
+    snprintf(line, sizeof(line), "VMOD_PS seq=0x%x ms=%ld idle=%d", seq_id, ms, idle);
     pm_emit_log(api, line);
+    return idle;
 }
 
 /* Trigger sequence_mode_transition (0x25) to switch between REC_MOVIE (3) and
@@ -726,27 +861,49 @@ static int reload_movie_pipeline(const PilotApi *api, int mode, int is_boot) {
     if (!wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_MOVIE_FMT))
         return 0;
 
+    if (rebuild_lcd && read_appfw_sysmode(api) == 3u && read_appfw_panel_output(api, appfw) == 1u) {
+        if (!mark_cp_vdf_lcd_dirty(api)) {
+            pm_emit_log(api, "VMOD_LCD_SWITCH dirty_failed");
+            return 0;
+        }
+        pm_emit_log(api, "VMOD_LCD_SWITCH dirty=1");
+    }
     start_update(mgr, APPFW_SEQ_ID_DISP_UPDATE, NULL, 1u);
     return wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_DISP_UPDATE);
 }
 
-/* Triggered by vdf_call_hook when appFw sends SET_YUV_LAYOUT (dev=7) on
- * re-entry to REC_MOVIE. Waits for 0x25 to finish plus a 240ms stability
- * window, then marks CP_VDF_DEV_LCD_DIRTY_VA=1 and kicks a lightweight 0x32F
- * (DISP_UPDATE, ~10ms). Never invokes 0xCA asynchronously so rapid Playback
- * button presses cannot deadlock appFw's sequence manager. */
-static void handle_movie_reentry_lcd_reinit(const PilotApi *api) {
-    static struct timespec last_reinit = {0, 0};
-    usleep(30000); /* coalesce appFw's back-to-back dev=7 burst */
+/* Use the existing LCD update only after movie/panel routing is stable.
+ * A deferred update does not acknowledge the layout generation. */
+static int lcd_refresh_mode_current(int mode) {
     pthread_mutex_lock(&g_state_lock);
-    u32 ev = __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE);
-    g_yuv_layout_handled = ev;
-    g_need_lcd_reinit = 0;
+    int current = g_desired_mode == mode && g_applied_mode == mode;
     pthread_mutex_unlock(&g_state_lock);
+    return current && !__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE);
+}
 
+static const char *lcd_refresh_busy(const PilotApi *api, u64 appfw, void *mgr,
+                                    find_pending_seq_fn find_pending,
+                                    int mode, u32 event) {
+    if (!lcd_refresh_mode_current(mode))
+        return "mode_changed";
+    if (__atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE) != event)
+        return "layout_changed";
+    if (find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
+        return "mode_transition";
+    if (find_pending(mgr, APPFW_SEQ_ID_DISP_UPDATE))
+        return "display_busy";
+    if (read_appfw_sysmode(api) != 3u)
+        return "not_movie";
+    if (read_appfw_panel_output(api, appfw) != 1u)
+        return "panel_not_lcd";
+    return NULL;
+}
+
+static const char *try_movie_reentry_lcd_reinit(const PilotApi *api, int mode, u32 event) {
+    static struct timespec last_reinit;
     u64 appfw = pm_find_so_base("appFw.so");
     if (!appfw)
-        return;
+        return "no_appfw";
 
     typedef void *(*get_seq_mgr_fn)(void);
     typedef void (*start_disp_fn)(void *mgr, u32 seq_id, const void *arg, u32 flag);
@@ -755,34 +912,40 @@ static void handle_movie_reentry_lcd_reinit(const PilotApi *api) {
     find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
     void *mgr = get_mgr();
     if (!mgr)
-        return;
-    if (find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
-        (void)wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_MODE_TRANS);
+        return "no_seq_mgr";
 
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    if (last_reinit.tv_sec != 0 || last_reinit.tv_nsec != 0) {
+    if ((last_reinit.tv_sec != 0 || last_reinit.tv_nsec != 0) &&
+        clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
         long since_ms = (now.tv_sec - last_reinit.tv_sec) * 1000L +
                         (now.tv_nsec - last_reinit.tv_nsec) / 1000000L;
         if (since_ms < 800L)
-            return;
+            return "cooldown";
     }
 
-    for (u32 step = 0u; step < 6u; ++step) {
-        if (read_appfw_sysmode(api) != 3u || read_appfw_panel_output(api, appfw) != 1u ||
-            find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
-            return;
-        usleep(40000);
+    /* Check the same generation throughout the existing 240ms settle period. */
+    for (unsigned step = 0u; step <= 6u; ++step) {
+        const char *busy = lcd_refresh_busy(api, appfw, mgr, find_pending, mode, event);
+        if (busy)
+            return busy;
+        if (step != 6u)
+            usleep(40000);
     }
 
-    if (read_appfw_sysmode(api) != 3u || read_appfw_panel_output(api, appfw) != 1u ||
-        find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
-        return;
+    if (!mark_cp_vdf_lcd_dirty(api))
+        return "dirty_failed";
 
-    (void)mark_cp_vdf_lcd_dirty(api);
+    const char *busy = lcd_refresh_busy(api, appfw, mgr, find_pending, mode, event);
+    if (busy)
+        return busy;
+    __atomic_store_n(&g_lcd_refresh_running, 1, __ATOMIC_RELEASE);
     start_update(mgr, APPFW_SEQ_ID_DISP_UPDATE, NULL, 1u);
-    (void)wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_DISP_UPDATE);
+    int idle = wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_DISP_UPDATE);
+    __atomic_store_n(&g_lcd_refresh_running, 0, __ATOMIC_RELEASE);
+    if (!idle)
+        return "update_timeout";
     clock_gettime(CLOCK_MONOTONIC, &last_reinit);
+    return lcd_refresh_busy(api, appfw, mgr, find_pending, mode, event);
 }
 
 /* =========================================================================
@@ -930,9 +1093,9 @@ static int write_ap_direct(u64 address, const u8 *bytes, size_t len, int protect
 }
 
 /* Always-on in-camera playback patches for 2K OG (1920x1280) and 4K OG (3840x2560),
- * plus >4096w guards in libmpr XavcsMovieReader & av-cam ImolaDecCreateCh so
- * 5.76K/6K clips (5760x3840 / 5760x3240) cleanly report "Cannot display" instead
- * of freezing CP. Applied once at boot and never reverted on mode switch. */
+ * plus a >4096w decode guard in ImolaDecCreateCh so 5.76K/6K clips (5760x3840 /
+ * 5760x3240) fail cleanly with "Cannot display" instead of freezing CP.
+ * Applied once at boot and never reverted on mode switch. */
 static void apply_always_on_og_playback(const PilotApi *api) {
     if (!api)
         return;
@@ -988,7 +1151,8 @@ static void apply_always_on_og_playback(const PilotApi *api) {
             {0x217584ULL, 4u, {0xb4,0x8f,0x80,0x52}, {0x94,0x8f,0x80,0x52}},
             {0x2175f4ULL, 4u, {0xe2,0x8f,0x80,0x52}, {0xc2,0x8f,0x80,0x52}},
             {0x217600ULL, 4u, {0xf5,0x8f,0x80,0x52}, {0xd5,0x8f,0x80,0x52}},
-            /* Guard ImolaDecCreateCh (0x2177b0): reject width > 4096 cleanly with 0xff */
+            /* Guard ImolaDecCreateCh (0x2177b0): reject width > 4096 (5760x3240 / 5760x3840)
+             * cleanly with 0xff ("Cannot display") so playback never freezes CP. */
             {0x2177b0ULL, 20u,
              {0x48,0x02,0x00,0x34, 0x27,0x90,0x01,0x94, 0x65,0xae,0x50,0xb9, 0x68,0xaa,0x50,0xb9, 0xe2,0x03,0x1f,0x2a},
              {0x08,0x02,0x00,0x35, 0x88,0x92,0x40,0x79, 0x1f,0x05,0x40,0x71, 0xa8,0x01,0x00,0x54, 0x0e,0x00,0x00,0x14}},
@@ -1740,7 +1904,10 @@ static int apply_movie_menu_filter(const PilotApi *api, u64 appfw, int mode, int
         const VmodMenuItem *item = &kMovieMenuItems[i];
         u64 slot = appfw + item->slot;
         u64 stock = appfw + item->stock;
-        u64 wanted = (item->hide_mask & bit) && (!item->pal_only || pal) ? hide : stock;
+        int is_fmt_row = (item->slot >= 0x4BA1EF8u && item->slot <= 0x4BA2538u);
+        int hide_row = (item->hide_mask & bit) && (!item->pal_only || pal) &&
+                       !(native_fmt_ext_active() && is_fmt_row);
+        u64 wanted = hide_row ? hide : stock;
         u64 current;
         memcpy(&current, (const void *)(uintptr_t)slot, sizeof(current));
         if (current == wanted) {
@@ -1781,14 +1948,21 @@ static int apply_movie_settings(const PilotApi *api, int mode, int *restore_ok) 
     int pal = region == 1u;
     if (!apply_movie_menu_filter(api, appfw, mode, pal))
         return 0;
-    if (mode == VMODE_STOCK)
+    if (mode == VMODE_STOCK) {
+        u32 pending_fmt = __atomic_exchange_n(&g_pending_stock_format, 0u, __ATOMIC_ACQ_REL);
+        if (pending_fmt >= VMOD_FMT_HS_4K && pending_fmt <= VMOD_FMT_SI_HD) {
+            u32 old_fmt = read_movie_setting(appfw, kMovieFileFormat.get_value);
+            if (old_fmt != pending_fmt)
+                (void)write_movie_setting(appfw, kMovieFileFormat, pending_fmt);
+        }
         return 1;
+    }
 
     struct MovieSettingChange {
         VmodMovieSetting setting;
         u32 old_value;
         u32 new_value;
-    } changes[3];
+    } changes[8];
 
     u32 old_format = read_movie_setting(appfw, kMovieFileFormat.get_value);
     u32 format = movie_target_format(mode, pal, old_format);
@@ -1796,25 +1970,38 @@ static int apply_movie_settings(const PilotApi *api, int mode, int *restore_ok) 
     u32 old_rate = read_movie_setting(appfw, fps.get_value);
     u32 rate = movie_target_rate(mode, pal, format, old_format == format ? old_rate : UINT32_MAX);
 
-    /* Stage the destination recording banks before selecting the file format. */
+    /* Stage the destination recording banks before selecting the file format.
+     * Also sanitize sibling format banks valid in this mode so switching file
+     * format later in the menu cannot land on a stale/hidden rate (e.g. 60p). */
     unsigned count = 0;
-    if (mode == VMODE_6K) {
+    int clamp_hs_quality = (mode == VMODE_6K) || (mode == VMODE_OG57K && !pal);
+    if (clamp_hs_quality) {
         VmodMovieSetting quality = pal ? kHs4kQuality50p : kHs4kQuality24p;
         u32 old_quality = read_movie_setting(appfw, quality.get_value);
+        u32 hs_rate = pal ? VMOD_RATE_50P : VMOD_RATE_24P;
         changes[count++] = (struct MovieSettingChange){
-            quality, old_quality, movie_target_6k_quality(rate,
-                old_format == format && old_rate == rate ? old_quality : UINT32_MAX)
+            quality, old_quality, movie_target_6k_quality(hs_rate, old_quality)
         };
     }
     changes[count++] = (struct MovieSettingChange){ fps, old_rate, rate };
+    for (u32 other_fmt = VMOD_FMT_HS_4K; other_fmt <= VMOD_FMT_SI_HD; ++other_fmt) {
+        if (other_fmt == format || !movie_format_in_mode(mode, pal, other_fmt))
+            continue;
+        VmodMovieSetting other_fps = kMovieFrameRates[other_fmt - VMOD_FMT_HS_4K];
+        u32 other_old = read_movie_setting(appfw, other_fps.get_value);
+        u32 other_new = movie_clamp_rate(mode, pal, other_fmt, other_old);
+        if (other_new != other_old) {
+            changes[count++] = (struct MovieSettingChange){ other_fps, other_old, other_new };
+        }
+    }
     changes[count++] = (struct MovieSettingChange){ kMovieFileFormat, old_format, format };
 
     char line[148];
     snprintf(line, sizeof(line),
              "VMOD_MOVIE_SETTING mode=%d pal=%d fmt=%u->%u fps_enum=%u->%u quality_enum=%u->%u",
              mode, pal, old_format, format, old_rate, rate,
-             mode == VMODE_6K ? changes[0].old_value : 0u,
-             mode == VMODE_6K ? changes[0].new_value : 0u);
+             clamp_hs_quality ? changes[0].old_value : 0u,
+             clamp_hs_quality ? changes[0].new_value : 0u);
     pm_emit_log(api, line);
 
     for (unsigned i = 0; i < count; ++i) {
@@ -1845,6 +2032,8 @@ static int apply_movie_settings(const PilotApi *api, int mode, int *restore_ok) 
  *  Dynamic Native UI File Format Label Overrides
  * ========================================================================= */
 static void update_format_labels(int mode) {
+    if (native_fmt_ext_active())
+        mode = VMODE_STOCK;
     if (mode == VMODE_6K) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 6K 420 (24/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
@@ -2035,18 +2224,44 @@ static int mode_uses_uipc(int mode) {
            mode == VMODE_OG4K || mode == VMODE_OG57K;
 }
 
-/* This SDK exposes the CP memory operations used by the mode writers. */
 static int check_mode_uipc(const PilotApi *api, int from_mode, int to_mode) {
     if (!mode_uses_uipc(from_mode) && !mode_uses_uipc(to_mode))
         return 1;
-
     const PilotCpMemApi *cp = api->cp_mem;
-    if (cp && cp->read && cp->write && cp->patch)
-        return 1;
+    PilotCpUipcProbeResult result = PILOT_CP_UIPC_API_MISSING;
+    if (cp && cp->struct_size >= offsetof(PilotCpMemApi, probe_uipc) + sizeof(cp->probe_uipc) &&
+        cp->probe_uipc)
+        result = cp->probe_uipc();
 
-    pm_emit_log(api, "VMOD_UIPC_PREFLIGHT result=CP_MEM_UNAVAILABLE");
-    show_toast("Video Mode: CP memory unavailable", 4000u);
-    return 0;
+    const char *stage;
+    switch (result) {
+    case PILOT_CP_UIPC_READY_V3: stage = "READY_V3"; break;
+    case PILOT_CP_UIPC_READY_V4: stage = "READY_V4"; break;
+    case PILOT_CP_UIPC_DISABLED: stage = "DISABLED"; break;
+    case PILOT_CP_UIPC_NO_OSAL: stage = "NO_OSAL"; break;
+    case PILOT_CP_UIPC_ALLOC_FAILED: stage = "ALLOC_FAILED"; break;
+    case PILOT_CP_UIPC_SEND_FAILED: stage = "SEND_FAILED"; break;
+    case PILOT_CP_UIPC_ACK_TIMEOUT: stage = "ACK_TIMEOUT"; break;
+    case PILOT_CP_UIPC_API_MISSING: stage = "API_MISSING"; break;
+    default: stage = "BAD_REPLY"; break;
+    }
+    char line[96];
+    if (result == PILOT_CP_UIPC_API_MISSING && cp && cp->read && cp->write) {
+        snprintf(line, sizeof(line), "VMOD_UIPC_PREFLIGHT from=%d to=%d result=API_MISSING fallback=ALLOW",
+                 from_mode, to_mode);
+        pm_emit_log(api, line);
+        return 1;
+    }
+    snprintf(line, sizeof(line), "VMOD_UIPC_PREFLIGHT from=%d to=%d result=%s",
+             from_mode, to_mode, stage);
+    pm_emit_log(api, line);
+    if (result != PILOT_CP_UIPC_READY_V3 && result != PILOT_CP_UIPC_READY_V4) {
+        char toast[96];
+        snprintf(toast, sizeof(toast), "Video Mode: CP UIPC %s", stage);
+        show_toast(toast, 4000u);
+        return 0;
+    }
+    return 1;
 }
 
 static int apply_video_mode(const PilotApi *api, int mode, int enable) {
@@ -2063,6 +2278,7 @@ static int apply_video_mode(const PilotApi *api, int mode, int enable) {
 
 enum SwitchResult {
     SWITCH_RESTART = -1,
+    SWITCH_DEFERRED = -2,
     SWITCH_FAILED = 0,
     SWITCH_OK = 1
 };
@@ -2071,10 +2287,12 @@ static void block_mode_switches(const PilotApi *api) {
     pthread_mutex_lock(&g_state_lock);
     __atomic_store_n(&g_switch_blocked, 1, __ATOMIC_RELEASE);
     g_desired_mode = g_applied_mode;
-    g_stock_saved_for_restart = save_config_mode(api, VMODE_STOCK);
+    g_stock_saved_for_restart = VMOD_STOCK_BOOT_DIAGNOSTIC ||
+                                save_config_mode(api, VMODE_STOCK);
     pthread_mutex_unlock(&g_state_lock);
-    pm_emit_log(api, g_stock_saved_for_restart ? "VMOD_SWITCH_BLOCKED next_boot=Stock"
-                                             : "VMOD_SWITCH_BLOCKED stock_save_failed");
+    pm_emit_log(api, VMOD_STOCK_BOOT_DIAGNOSTIC ? "VMOD_SWITCH_BLOCKED next_boot=Stock diagnostic=1 config=preserved"
+                    : g_stock_saved_for_restart ? "VMOD_SWITCH_BLOCKED next_boot=Stock"
+                                                : "VMOD_SWITCH_BLOCKED stock_save_failed");
     show_toast(g_stock_saved_for_restart ? "Video Mode: restart to restore Stock"
                                         : "Video Mode: disable module and restart", 6000u);
 }
@@ -2089,22 +2307,103 @@ static int prepare_al_dmm(const PilotApi *api, u32 original_sysmode, int *in_pla
     pm_emit_log(api, line);
     if (original_sysmode != 3u && !busy)
         return 1;
-    if (!run_mode_transition(api, 4u))
+    int entered_pb = 0;
+    for (int attempt = 0; attempt < 3 && !entered_pb; ++attempt) {
+        if (attempt > 0)
+            wait_appfw_settle(api, 350u);
+        entered_pb = run_mode_transition(api, 4u);
+    }
+    if (!entered_pb)
         return 0;
     *in_playback = original_sysmode != 4u;
     usleep(250000);
     busy = check_al_dmm_busy(api, &busy_key);
+    if (busy) {
+        usleep(250000);
+        busy = check_al_dmm_busy(api, &busy_key);
+    }
     snprintf(line, sizeof(line), "VMOD_DMM_POST_PB busy=%d key=0x%x", busy, busy_key);
     pm_emit_log(api, line);
     return !busy;
 }
 
-static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_mode, int is_boot) {
+/* Observe only. Never start a sequence just to make a native mode ready. */
+static u32 read_idle_capture_mode(const PilotApi *api) {
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw)
+        return 0u;
+    typedef void *(*get_seq_mgr_fn)(void);
+    get_seq_mgr_fn get_mgr = (get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF);
+    find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
+    void *mgr = get_mgr();
+    u32 mode = read_appfw_sysmode(api);
+    if (!mgr || (mode != VMOD_CAPTURE_STILL && mode != VMOD_CAPTURE_MOVIE) ||
+        find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS) ||
+        find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT) ||
+        find_pending(mgr, APPFW_SEQ_ID_DISP_UPDATE) ||
+        read_appfw_sysmode(api) != mode ||
+        find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
+        return 0u;
+    return mode;
+}
+
+/* The native display-setup constructor reads the selected panel itself. */
+static void service_dial_lcd_setup(const PilotApi *api, struct vmod_dial_setup *dial,
+                                   int mode, u32 capture) {
+    u64 appfw = pm_find_so_base("appFw.so");
+    u32 panel = read_appfw_panel_output(api, appfw);
+    vmod_dial_observe(dial, capture, panel);
+    if (!dial->pending || !appfw || panel != 1u ||
+        (capture != VMOD_CAPTURE_STILL && capture != VMOD_CAPTURE_MOVIE))
+        return;
+
+    typedef void *(*get_mgr_fn)(void);
+    typedef void (*setup_fn)(void *, u32, const void *, u32);
+    typedef void (*get_pending_fn)(const void *, u32 *);
+    void *mgr = ((get_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF))();
+    find_pending_seq_fn queued = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
+    get_pending_fn panel_pending = (get_pending_fn)(uintptr_t)(appfw + APPFW_PANEL_OUT_PENDING_OFF);
+    u32 pending = 0;
+    panel_pending(NULL, &pending);
+    int ready = mgr && !pending && read_idle_capture_mode(api) == capture &&
+                !queued(mgr, APPFW_SEQ_ID_DISP_SETUP);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    u64 now_ms = (u64)ts.tv_sec * 1000u + (u64)ts.tv_nsec / 1000000u;
+    if (!vmod_dial_due(dial, ready, now_ms))
+        return;
+    if (!lcd_refresh_mode_current(mode) || read_appfw_panel_output(api, appfw) != 1u ||
+        read_idle_capture_mode(api) != capture || queued(mgr, APPFW_SEQ_ID_DISP_SETUP))
+        return;
+    panel_pending(NULL, &pending);
+    if (pending)
+        return;
+
+    dial->pending = 0;
+    const u8 arg = 0;
+    char line[128];
+    snprintf(line, sizeof(line), "VMOD_DIAL_LCD request og=%d capture=%u panel=1", mode, capture);
+    pm_emit_log(api, line);
+    ((setup_fn)(uintptr_t)(appfw + APPFW_SEQ_DISP_SETUP_OFF))(mgr, APPFW_SEQ_ID_DISP_SETUP, &arg, 1u);
+    int idle = wait_appfw_reload_stage(api, queued, mgr, APPFW_SEQ_ID_DISP_SETUP);
+    panel_pending(NULL, &pending);
+    for (unsigned i = 0; idle && pending && i < 100u; ++i) {
+        usleep(10000);
+        panel_pending(NULL, &pending);
+    }
+    snprintf(line, sizeof(line), "VMOD_DIAL_LCD end idle=%d pending=%u capture=%u panel=%u",
+             idle, pending, read_appfw_sysmode(api), read_appfw_panel_output(api, appfw));
+    pm_emit_log(api, line);
+}
+
+static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_mode,
+                                     int is_boot, int suspend_for_still) {
     if (from_mode == to_mode)
         return SWITCH_OK;
     if (to_mode != VMODE_STOCK) {
         u32 entry_sm = 0, entry_em = 0;
-        if (is_sq_context(api, &entry_sm, &entry_em)) {
+        enum vmod_mode_guard guard = read_sq_guard(api, &entry_sm, &entry_em);
+        if (guard == VMOD_GUARD_SQ_TL) {
             char rline[96];
             snprintf(rline, sizeof(rline), "VMOD_SWITCH_REFUSED sm=%u em=%u to=%d",
                      entry_sm, entry_em, to_mode);
@@ -2112,16 +2411,23 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
             show_toast("Video Mode: disabled in S&Q", 4000u);
             return SWITCH_FAILED;
         }
+        if (guard == VMOD_GUARD_TRANSIENT)
+            return SWITCH_DEFERRED;
     }
+    if (suspend_for_still &&
+        (read_idle_capture_mode(api) != VMOD_CAPTURE_STILL || check_al_dmm_busy(api, NULL)))
+        return SWITCH_DEFERRED;
     if (!check_mode_uipc(api, from_mode, to_mode))
         return SWITCH_FAILED;
+    if (suspend_for_still && read_idle_capture_mode(api) != VMOD_CAPTURE_STILL)
+        return SWITCH_DEFERRED;
 
     struct timespec start, finish;
     clock_gettime(CLOCK_MONOTONIC, &start);
     int from_al = from_mode == VMODE_OG4K || from_mode == VMODE_OG57K;
     int to_al = to_mode == VMODE_OG4K || to_mode == VMODE_OG57K;
     int direct_swap = from_al && to_al;
-    u32 original_sysmode = read_appfw_sysmode(api);
+    u32 original_sysmode = suspend_for_still ? VMOD_CAPTURE_STILL : read_appfw_sysmode(api);
     int did_ps = !is_boot && original_sysmode == 3u &&
                  (direct_swap ||
                   (!from_al && !to_al && (from_mode == VMODE_1080OS || to_mode == VMODE_1080OS)));
@@ -2134,10 +2440,14 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
 
     vmod_acquire_switch_lock();
     vmod_patch_begin(api);
-    if (from_al != to_al)
+    if (from_al != to_al && !suspend_for_still)
         ok = prepare_al_dmm(api, original_sysmode, &in_playback);
-    if (did_ps)
-        run_appfw_seq(api, APPFW_SEQ_ID_PS_START);
+    if (did_ps && !run_appfw_seq(api, APPFW_SEQ_ID_PS_START)) {
+        vmod_patch_end();
+        __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
+        block_mode_switches(api);
+        return SWITCH_RESTART;
+    }
 
     if (ok && direct_swap) {
         ok = swap_al_og(api, from_mode == VMODE_OG4K, to_mode == VMODE_OG4K);
@@ -2175,8 +2485,10 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     vmod_patch_end();
     __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
 
-    if (did_ps)
-        run_appfw_seq(api, APPFW_SEQ_ID_PS_END);
+    if (did_ps && !run_appfw_seq(api, APPFW_SEQ_ID_PS_END)) {
+        block_mode_switches(api);
+        return SWITCH_RESTART;
+    }
     if (ok) {
         update_format_labels(to_mode);
         set_lv_spec_mode(api, to_mode);
@@ -2190,29 +2502,33 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     int reload_ok = 0;
     if (ok) {
         u32 sm_now = 0, em_now = 0;
-        if (is_sq_context(api, &sm_now, &em_now)) {
+        if (read_sq_guard(api, &sm_now, &em_now) != VMOD_GUARD_SAFE) {
+            /* 0xCA / 0x32F sequences hang in S&Q or shutdown; tables are already reverted. */
             char rline[96];
-            snprintf(rline, sizeof(rline), "VMOD_RELOAD skip=SQ sm=%u em=%u", sm_now, em_now);
+            snprintf(rline, sizeof(rline), "VMOD_RELOAD skip=NON_SAFE sm=%u em=%u", sm_now, em_now);
             pm_emit_log(api, rline);
             reload_ok = 1;
         } else {
-            reload_ok = movie_ready && reload_movie_pipeline(api, to_mode, is_boot);
+            reload_ok = movie_ready && (suspend_for_still || reload_movie_pipeline(api, to_mode, is_boot));
         }
-    } else if (rollback_ok && settings_restore_ok && movie_ready && wrote) {
+    } else if (!suspend_for_still && rollback_ok && settings_restore_ok && movie_ready && wrote) {
         rollback_ok = reload_movie_pipeline(api, from_mode, is_boot);
     }
 
     clock_gettime(CLOCK_MONOTONIC, &finish);
     long ms = (finish.tv_sec - start.tv_sec) * 1000L + (finish.tv_nsec - start.tv_nsec) / 1000000L;
     char line[192];
-    snprintf(line, sizeof(line), "VMOD_SWITCH %s -> %s ok=%d reload=%d rollback=%d ms=%ld",
-             kModeNames[from_mode], kModeNames[to_mode], ok, reload_ok, rollback_ok, ms);
+    snprintf(line, sizeof(line), "VMOD_SWITCH %s -> %s ok=%d reload=%d rollback=%d ms=%ld suspend_still=%d",
+             kModeNames[from_mode], kModeNames[to_mode], ok,
+             suspend_for_still ? 0 : reload_ok, rollback_ok, ms, suspend_for_still);
     pm_emit_log(api, line);
 
     if (!rollback_ok || !settings_restore_ok || !movie_ready || (ok && !reload_ok)) {
         block_mode_switches(api);
         return SWITCH_RESTART;
     }
+    if (suspend_for_still)
+        return ok ? SWITCH_OK : SWITCH_FAILED;
     char toast[96];
     if (ok)
         snprintf(toast, sizeof(toast), "Video Mode: %s", kModeNames[to_mode]);
@@ -2222,11 +2538,10 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     return ok ? SWITCH_OK : SWITCH_FAILED;
 }
 
-/* --- Declarative Pilot Menu Option --- */
-static void on_vmode_changed(PilotUiOption *opt, void *user) {
-    (void)user;
-    if (!opt) return;
-    int next = opt->value;
+static PilotUiOption g_vmode_options[];
+
+/* --- Declarative Pilot Menu Option & Native File Format Extension --- */
+static void vmod_request_mode(int next, PilotUiOption *opt) {
     if (next < 0 || next >= VMODE_COUNT) next = VMODE_STOCK;
 
     if (next != VMODE_STOCK && g_api) {
@@ -2237,7 +2552,8 @@ static void on_vmode_changed(PilotUiOption *opt, void *user) {
             pm_emit_log(g_api, rline);
             show_toast("Video Mode: disabled in S&Q", 4000u);
             pthread_mutex_lock(&g_state_lock);
-            opt->value = VMODE_STOCK;
+            if (opt) opt->value = VMODE_STOCK;
+            g_vmode_options[0].value = VMODE_STOCK;
             g_desired_mode = VMODE_STOCK;
             pthread_mutex_unlock(&g_state_lock);
             return;
@@ -2247,21 +2563,24 @@ static void on_vmode_changed(PilotUiOption *opt, void *user) {
     int need_switch;
     pthread_mutex_lock(&g_state_lock);
     if (__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE)) {
-        opt->value = g_applied_mode;
+        if (opt) opt->value = g_applied_mode;
+        g_vmode_options[0].value = g_applied_mode;
         int stock_saved = g_stock_saved_for_restart;
         pthread_mutex_unlock(&g_state_lock);
         show_toast(stock_saved ? "Video Mode: restart to restore Stock"
                                : "Video Mode: disable module and restart", 6000u);
         return;
     }
-    need_switch = g_cp_ready && next != g_applied_mode;
+    need_switch = g_cp_ready && next != g_applied_mode &&
+                  (VMOD_STOCK_BOOT_DIAGNOSTIC ||
+                   (!vmod_is_large_og(next) && !vmod_is_large_og(g_applied_mode)));
     pthread_mutex_unlock(&g_state_lock);
 
     char line[112];
     snprintf(line, sizeof(line), "VMOD_MENU_SET desired=%d(%s)", next, kModeNames[next]);
     pm_emit_log(g_api, line);
 
-    if (need_switch) {
+    if (need_switch && opt) {
         char busy[128];
         snprintf(busy, sizeof(busy), "Switching to %s...\nPlease wait", kModeNames[next]);
         (void)pilot_ui_show_busy(busy);
@@ -2270,14 +2589,135 @@ static void on_vmode_changed(PilotUiOption *opt, void *user) {
     pthread_mutex_lock(&g_state_lock);
     int blocked = __atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE);
     if (blocked) {
-        opt->value = g_applied_mode;
+        if (opt) opt->value = g_applied_mode;
+        g_vmode_options[0].value = g_applied_mode;
     } else {
+        if (!VMOD_STOCK_BOOT_DIAGNOSTIC && next == VMODE_STOCK &&
+            g_applied_mode == VMODE_STOCK && vmod_is_large_og(g_desired_mode))
+            save_config_mode(g_api, VMODE_STOCK);
         g_desired_mode = next;
+        g_vmode_options[0].value = next;
         pthread_cond_signal(&g_state_cond);
     }
     pthread_mutex_unlock(&g_state_lock);
-    if (blocked && need_switch)
+    if (blocked && need_switch && opt)
         (void)pilot_ui_hide_busy();
+}
+
+static void on_vmode_changed(PilotUiOption *opt, void *user) {
+    (void)user;
+    if (!opt) return;
+    vmod_request_mode(opt->value, opt);
+}
+
+static const char *const kNativeMenuChoices[] = {"Off", "On"};
+
+static void on_native_menu_changed(PilotUiOption *opt, void *user) {
+    (void)user;
+    if (!opt) return;
+    int enabled = opt->value ? 1 : 0;
+    __atomic_store_n(&g_native_menu_enabled, enabled, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_state_lock);
+    int cur = g_applied_mode;
+    int desired = g_desired_mode;
+    __atomic_store_n(&g_refresh_menu_filter, 1, __ATOMIC_RELEASE);
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
+    update_format_labels(cur);
+    if (g_api && !VMOD_STOCK_BOOT_DIAGNOSTIC)
+        (void)save_config_mode(g_api, desired);
+    show_toast(enabled ? "Native Format Menu: On" : "Native Format Menu: Off", 2500u);
+}
+
+#define VMOD_NATIVE_FMT_GROUP_ID 0x22u
+#define VMOD_NATIVE_EXT_VAL_BASE 100u
+
+static const uint32_t kNativeFmtExtraValues[VMODE_COUNT - 1] = {
+    VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG2K,
+    VMOD_NATIVE_EXT_VAL_BASE + VMODE_6K,
+    VMOD_NATIVE_EXT_VAL_BASE + VMODE_1080OS,
+    VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG4K,
+    VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG57K,
+};
+
+static int vmod_native_fmt_is_visible(size_t extra_idx, void *user) {
+    (void)extra_idx;
+    (void)user;
+    if (!native_fmt_ext_active())
+        return 0;
+    if (__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE))
+        return 0;
+    if (g_api && is_sq_context(g_api, NULL, NULL))
+        return 0;
+    return 1;
+}
+
+static int vmod_native_fmt_get_override(uint32_t *out_value, void *user) {
+    (void)user;
+    if (!out_value || !native_fmt_ext_active())
+        return 0;
+    pthread_mutex_lock(&g_state_lock);
+    int mode = g_desired_mode;
+    pthread_mutex_unlock(&g_state_lock);
+    if (mode >= VMODE_OG2K && mode < VMODE_COUNT) {
+        *out_value = VMOD_NATIVE_EXT_VAL_BASE + (uint32_t)mode;
+        return 1;
+    }
+    return 0;
+}
+
+static int vmod_native_fmt_on_apply(uint32_t item_key, int is_extra,
+                                    size_t extra_idx, void *user) {
+    (void)user;
+    if (!native_fmt_ext_active())
+        return 0;
+    if (is_extra) {
+        int next = VMODE_OG2K + (int)extra_idx;
+        if (next >= VMODE_OG2K && next < VMODE_COUNT) {
+            __atomic_store_n(&g_pending_stock_format, 0u, __ATOMIC_RELEASE);
+            vmod_request_mode(next, NULL);
+        }
+        return 1; /* Never write virtual enum to Sony NVRAM 0x40F */
+    }
+    pthread_mutex_lock(&g_state_lock);
+    int active = (g_applied_mode != VMODE_STOCK) || (g_desired_mode != VMODE_STOCK);
+    pthread_mutex_unlock(&g_state_lock);
+    if (!active)
+        return 0; /* Already in Stock: let Sony native 0x236CE84 apply it */
+    if (item_key >= 0x82u && item_key <= 0x86u) {
+        u32 stock_fmt = VMOD_FMT_HS_4K + (item_key - 0x82u);
+        __atomic_store_n(&g_pending_stock_format, stock_fmt, __ATOMIC_RELEASE);
+    }
+    vmod_request_mode(VMODE_STOCK, NULL);
+    return 1; /* Intercepted: switch back to Stock first, then apply stock_fmt */
+}
+
+#include "video_nr.h"
+
+static const char *const nr_choices[] = {"Stock", "Off"};
+static int nr_requested, nr_applied, nr_busy;
+
+static void set_nr_option(PilotUiOption *opt, int bit) {
+    pthread_mutex_lock(&g_state_lock);
+    int reject = !g_cp_ready || nr_busy || VMOD_STOCK_BOOT_DIAGNOSTIC ||
+                 __atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE);
+    if (reject) {
+        opt->value = !!(nr_applied & bit);
+    } else {
+        nr_requested = (nr_requested & ~bit) | (opt->value ? bit : 0);
+        pthread_cond_signal(&g_state_cond);
+    }
+    pthread_mutex_unlock(&g_state_lock);
+    if (reject) show_toast("NR: unavailable", 2500u);
+}
+
+static void on_nr_changed(PilotUiOption *opt, void *user) {
+    (void)user;
+    set_nr_option(opt, NR_TIME);
+}
+static void on_spatial_changed(PilotUiOption *opt, void *user) {
+    (void)user;
+    set_nr_option(opt, NR_SPACE);
 }
 
 static PilotUiOption g_vmode_options[] = {
@@ -2289,7 +2729,84 @@ static PilotUiOption g_vmode_options[] = {
         .choice_count = VMODE_COUNT,
         .on_change = on_vmode_changed,
     },
+    {
+        .label = "Temporal NR",
+        .kind = PILOT_UI_OPT_ENUM,
+        .choices = nr_choices,
+        .choice_count = 2,
+        .on_change = on_nr_changed,
+    },
+    {
+        .label = "Spatial NR",
+        .kind = PILOT_UI_OPT_ENUM,
+        .choices = nr_choices,
+        .choice_count = 2,
+        .on_change = on_spatial_changed,
+    },
+    {
+        .label = "Native Format Menu",
+        .kind = PILOT_UI_OPT_ENUM,
+        .value = 1,
+        .choices = kNativeMenuChoices,
+        .choice_count = 2,
+        .on_change = on_native_menu_changed,
+    },
 };
+
+/* Only the Video Modes worker accesses CP. Off expires on leaving Movie. */
+static void service_nr(const PilotApi *api, int stopping) {
+    static struct nr_state state;
+    static PilotStatus last_error;
+    static int64_t last_check_ms;
+    pthread_mutex_lock(&g_state_lock);
+    int request = stopping ? 0 : nr_requested;
+    int previous = nr_applied;
+    if (!request && !previous) {
+        pthread_mutex_unlock(&g_state_lock);
+        return;
+    }
+    if (!stopping && previous && request == previous) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        if (now - last_check_ms < 200) {
+            pthread_mutex_unlock(&g_state_lock);
+            return;
+        }
+        last_check_ms = now;
+    }
+    nr_busy = 1;
+    pthread_mutex_unlock(&g_state_lock);
+    u32 sm = 0;
+    int off = request && !is_sq_context(api, &sm, NULL) && sm == VMOD_CAPTURE_MOVIE ? request : 0;
+    if ((off & ~previous) && read_idle_capture_mode(api) != VMOD_CAPTURE_MOVIE) off = 0;
+    int before = nr_active(&state);
+    PilotStatus rc = nr_sync(api->cp_mem, off, &state);
+    int owned = nr_active(&state);
+    if (rc != last_error || (!rc && (request != previous || off != previous)) || before != owned) {
+        char msg[144];
+        snprintf(msg, sizeof(msg),
+                 "VMOD_NR request=%d movie=%u target=%d owned=%d status=%d time=1 space=2",
+                 request, sm, off, owned, (int)rc);
+        pm_emit_log(api, msg);
+        if (rc) show_toast(owned ? "NR: restore failed, restart" :
+                                   "NR: check failed, reset to Stock", 4000u);
+        else if (request && !off) show_toast("NR: Stock (Movie only)", 2500u);
+        else {
+            snprintf(msg, sizeof(msg), "Temporal: %s / Spatial: %s",
+                     nr_choices[!!(off & NR_TIME)], nr_choices[!!(off & NR_SPACE)]);
+            show_toast(msg, 2000u);
+        }
+    }
+    last_error = rc;
+    pthread_mutex_lock(&g_state_lock);
+    nr_applied = owned;
+    nr_requested = rc ? 0 : off;
+    g_vmode_options[1].value = !!(owned & NR_TIME);
+    g_vmode_options[2].value = !!(owned & NR_SPACE);
+    nr_busy = 0;
+    pthread_mutex_unlock(&g_state_lock);
+}
 
 static void vmod_sync_menu_stock(void) {
     pthread_mutex_lock(&g_state_lock);
@@ -2351,6 +2868,8 @@ static int check_cp_reset_to_stock(const PilotApi *api, int mode) {
 
 static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     char line[128];
+    /* Hard guard: never run 0x25 mode transitions outside normal REC_MOVIE
+     * (sm=3, non-S&Q/TL) or while the sysmode hook is unpatching for S&Q. */
     u32 cur_sm = 0, cur_em = 0;
     int in_sq = is_sq_context(api, &cur_sm, &cur_em);
     if (cur_sm != 3u || in_sq || __atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE)) {
@@ -2360,10 +2879,11 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     }
     PilotStatus ready = pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 50u, 50u);
     if (ready != PILOT_STATUS_OK || !check_mode_uipc(api, cur, cur)) {
-        snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s preflight_fail ready=%d",
+        snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s preflight_retry ready=%d",
                  kModeNames[cur], (int)ready);
         pm_emit_log(api, line);
-        block_mode_switches(api);
+        /* Nothing was written yet; let the wake watchdog retry once CP/UIPC settles. */
+        usleep(500000);
         return;
     }
 
@@ -2398,40 +2918,189 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
              kModeNames[cur], ok, reload_ok, cp_still_stock);
     pm_emit_log(api, line);
     /* The wake baseline can already contain stale AP and AV-CAM state. */
-    if (!ok || !settings_restore_ok || !reload_ok || cp_still_stock)
+    if (!ok || !settings_restore_ok || !reload_ok || cp_still_stock) {
         block_mode_switches(api);
-    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
+    } else {
+        char toast[96];
+        snprintf(toast, sizeof(toast), "Video Mode: %s", kModeNames[cur]);
+        show_toast(toast, 4000u);
+    }
 }
 
-/* A saved OpenGate mode needs the movie buffers released and reallocated.
- * Let native playback finish before starting our own transition for that work. */
-static int wait_open_gate_boot_mode(const PilotApi *api, int mode) {
-    int deferred = 0;
-    while (mode == VMODE_OG4K || mode == VMODE_OG57K) {
+/* Diagnostic build: allow explicit OG changes only from settled movie mode.
+ * Do not attempt to make the native transition finish ourselves. */
+static const char *diagnostic_og_readiness(const PilotApi *api, int target) {
+    const char *reason = "not_movie";
+    unsigned stable = 0u;
+    for (unsigned i = 0; i < VMOD_DIAG_MAX_CHECKS; ++i) {
+        pthread_mutex_lock(&g_state_lock);
+        int requested = g_desired_mode == target;
+        pthread_mutex_unlock(&g_state_lock);
+        if (!requested)
+            return "selection_changed";
+        if (__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE))
+            return "switch_blocked";
+
         u64 appfw = pm_find_so_base("appFw.so");
-        if (appfw) {
+        if (!appfw) {
+            reason = "no_appfw";
+        } else if (read_appfw_sysmode(api) != 3u) {
+            reason = "not_movie";
+        } else {
             typedef void *(*get_seq_mgr_fn)(void);
             get_seq_mgr_fn get_mgr = (get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF);
             find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
             void *mgr = get_mgr();
-            if (mgr && !find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS) &&
-                !find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT) &&
-                read_appfw_sysmode(api) == 3u &&
-                !find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
-                break;
+            if (!mgr)
+                reason = "no_seq_mgr";
+            else if (find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS) ||
+                     find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT) ||
+                     find_pending(mgr, APPFW_SEQ_ID_DISP_UPDATE) ||
+                     read_appfw_sysmode(api) != 3u ||
+                     find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
+                reason = "movie_transition";
+            else
+                reason = NULL;
         }
-        if (!deferred) {
-            pm_emit_log(api, "VMOD_INIT_OG wait=REC_MOVIE_IDLE");
-            deferred = 1;
-        }
-        usleep(50000);
-        pthread_mutex_lock(&g_state_lock);
-        mode = g_desired_mode;
-        pthread_mutex_unlock(&g_state_lock);
+        if (vmod_diag_steady_sample(&stable, !reason))
+            return NULL;
+        if (!reason)
+            reason = "stability_window";
+        if (i + 1u < VMOD_DIAG_MAX_CHECKS)
+            usleep(VMOD_DIAG_SAMPLE_US);
     }
-    if (deferred)
-        pm_emit_log(api, "VMOD_INIT_OG wait=COMPLETE");
-    return mode;
+    return reason;
+}
+
+/* Selection survives the Stock fallback; no in-photo movie reload. */
+static void service_experimental_lcd(const PilotApi *api, int cur,
+                                     struct vmod_lcd_refresh_state *lcd) {
+    u32 event = __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE);
+    if (!vmod_lcd_pending(lcd, event))
+        return;
+    const char *reason = try_movie_reentry_lcd_reinit(api, cur, event);
+    char line[160];
+    if (!reason) {
+        vmod_lcd_confirm(lcd, event);
+        snprintf(line, sizeof(line), "VMOD_LCD_REFRESH event=%u update_idle=1", event);
+    } else {
+        unsigned attempt = lcd->failures + 1u;
+        int retry = vmod_lcd_defer(lcd, event);
+        snprintf(line, sizeof(line), "VMOD_LCD_REFRESH event=%u result=%s reason=%s attempt=%u",
+                 event, retry ? "deferred" : "exhausted", reason, attempt);
+    }
+    pm_emit_log(api, line);
+}
+
+static void service_og_lifecycle(const PilotApi *api, struct vmod_og_lifecycle *state,
+                                 struct vmod_lcd_refresh_state *lcd, int cur, int selected) {
+    if (__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_in_vmod_switch, __ATOMIC_ACQUIRE)) {
+        vmod_og_reset(state);
+        usleep(VMOD_OG_SAMPLE_US);
+        return;
+    }
+    u32 sq_sm = 0, sq_em = 0;
+    if (is_sq_context(api, &sq_sm, &sq_em)) {
+        if (cur != VMODE_STOCK) {
+            char line[96];
+            snprintf(line, sizeof(line), "VMOD_FOREIGN_REVERT sm=%u em=%u active=%d", sq_sm, sq_em, cur);
+            pm_emit_log(api, line);
+            show_toast("Video Mode: reverted to Stock (S&Q)", 4000u);
+            vmod_lcd_cancel(lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE));
+            vmod_og_reset(state);
+            enum SwitchResult result = switch_mode(api, cur, VMODE_STOCK, 0, 0);
+            pthread_mutex_lock(&g_state_lock);
+            if (result == SWITCH_OK)
+                g_applied_mode = VMODE_STOCK;
+            g_desired_mode = g_applied_mode;
+            g_vmode_options[0].value = g_applied_mode;
+            if (result == SWITCH_OK)
+                save_config_mode(api, VMODE_STOCK);
+            __atomic_store_n(&g_active_og_lcd, vmod_is_large_og(g_applied_mode), __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_state_lock);
+            return;
+        }
+        if (selected != VMODE_STOCK) {
+            vmod_sync_menu_stock();
+            return;
+        }
+    }
+
+    u32 capture = read_idle_capture_mode(api);
+    enum vmod_og_action action = vmod_og_observe(state, capture,
+                                                  vmod_is_large_og(cur),
+                                                  vmod_is_large_og(selected),
+                                                  cur == selected);
+    if (action == VMOD_OG_WAIT) {
+        /* Preserve the existing CP wake recovery, but only in settled Movie. */
+        if (state->stable >= VMOD_OG_MOVIE_SAMPLES && capture == VMOD_CAPTURE_MOVIE &&
+            vmod_is_large_og(cur) && cur == selected && ++state->wake_tick >= 6u) {
+            state->wake_tick = 0u;
+            if (check_cp_reset_to_stock(api, cur)) {
+                usleep(50000);
+                if (read_idle_capture_mode(api) == VMOD_CAPTURE_MOVIE &&
+                    check_cp_reset_to_stock(api, cur))
+                    reapply_mode_after_wake(api, cur);
+            }
+        }
+        if (VMOD_EXPERIMENTAL_LCD_REFRESH && capture == VMOD_CAPTURE_MOVIE &&
+            state->stable >= VMOD_OG_MOVIE_SAMPLES && vmod_is_large_og(cur) && cur == selected)
+            service_experimental_lcd(api, cur, lcd);
+        usleep(VMOD_OG_SAMPLE_US);
+        return;
+    }
+
+    pthread_mutex_lock(&g_state_lock);
+    int current = g_desired_mode == selected && g_applied_mode == cur;
+    pthread_mutex_unlock(&g_state_lock);
+    if (!current || read_idle_capture_mode(api) != capture) {
+        vmod_og_reset(state);
+        return;
+    }
+    int suspend = action == VMOD_OG_SUSPEND;
+    int target = suspend ? VMODE_STOCK : selected;
+    vmod_lcd_cancel(lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE));
+    if (!suspend) {
+        char busy[128];
+        snprintf(busy, sizeof(busy), "Switching to %s...\nPlease wait", kModeNames[target]);
+        (void)pilot_ui_show_busy(busy);
+    }
+    enum SwitchResult result = switch_mode(api, cur, target, 0, suspend);
+    if (!suspend)
+        (void)pilot_ui_hide_busy();
+    if (result == SWITCH_DEFERRED) {
+        /* Never force a transition or overwrite live Movie buffers. */
+        if (!state->suspend_defer_logged) {
+            pm_emit_log(api, "VMOD_OG_LIFECYCLE action=suspend_still result=deferred reason=native_or_buffers_busy");
+            state->suspend_defer_logged = 1u;
+        }
+        usleep(120000);
+        return;
+    }
+    vmod_og_reset(state);
+    char line[128];
+    snprintf(line, sizeof(line), "VMOD_OG_LIFECYCLE action=%s selected=%d from=%d to=%d result=%d",
+             suspend ? "suspend_still" : "apply_movie", selected, cur, target, (int)result);
+    pm_emit_log(api, line);
+
+    if (suspend && result == SWITCH_FAILED) {
+        /* Keep the existing restart-to-Stock recovery rather than looping with
+         * partially restored state or forcing a foreign camera mode. */
+        block_mode_switches(api);
+        return;
+    }
+    pthread_mutex_lock(&g_state_lock);
+    if (result == SWITCH_OK) {
+        g_applied_mode = target;
+        if (!suspend || g_desired_mode == VMODE_STOCK)
+            save_config_mode(api, target);
+    } else if (result == SWITCH_FAILED && g_desired_mode == selected) {
+        g_desired_mode = g_applied_mode;
+        g_vmode_options[0].value = g_applied_mode;
+    }
+    __atomic_store_n(&g_active_og_lcd, vmod_is_large_og(g_applied_mode), __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_state_lock);
 }
 
 /* --- Single Background Worker --- */
@@ -2453,16 +3122,22 @@ static void *vmode_worker(void *unused) {
 
     pthread_mutex_lock(&g_state_lock);
     g_cp_ready = 1;
-    int init_mode = g_desired_mode;
+    int init_mode = vmod_boot_target(g_desired_mode, VMOD_STOCK_BOOT_DIAGNOSTIC);
     pthread_mutex_unlock(&g_state_lock);
 
     apply_always_on_og_playback(api);
     install_sysmode_hook(api);
     install_sysmode_commit_hooks(api);
+    install_setting_write_hook(api);
 
     if (init_mode != VMODE_STOCK) {
         u32 boot_sm = 0, boot_em = 0;
-        if (is_sq_context(api, &boot_sm, &boot_em)) {
+        enum vmod_mode_guard boot_guard = read_sq_guard(api, &boot_sm, &boot_em);
+        for (u32 w = 0; w < 60u && boot_guard == VMOD_GUARD_TRANSIENT; ++w) {
+            usleep(50000);
+            boot_guard = read_sq_guard(api, &boot_sm, &boot_em);
+        }
+        if (boot_guard == VMOD_GUARD_SQ_TL) {
             snprintf(line, sizeof(line), "VMOD_BOOT_FOREIGN sm=%u em=%u -> Stock", boot_sm, boot_em);
             pm_emit_log(api, line);
             init_mode = VMODE_STOCK;
@@ -2470,47 +3145,103 @@ static void *vmode_worker(void *unused) {
             set_lv_spec_mode(api, VMODE_STOCK);
             vmod_sync_menu_stock();
             (void)save_config_mode(api, VMODE_STOCK);
+        } else if (boot_guard == VMOD_GUARD_TRANSIENT) {
+            snprintf(line, sizeof(line), "VMOD_BOOT_DEFER sm=%u em=%u target=%d", boot_sm, boot_em, init_mode);
+            pm_emit_log(api, line);
+            init_mode = VMODE_STOCK;
         }
     }
 
-    if (init_mode != VMODE_STOCK)
-        wait_appfw_settle(api, (init_mode == VMODE_OG4K || init_mode == VMODE_OG57K) ? 1500u : 0u);
-    init_mode = wait_open_gate_boot_mode(api, init_mode);
-    install_vdf_call_hook(api);
+    if (vmod_is_large_og(init_mode)) {
+        pm_emit_log(api, "VMOD_OG_LIFECYCLE boot=stock_until_movie");
+        init_mode = VMODE_STOCK;
+    } else if (init_mode != VMODE_STOCK) {
+        wait_appfw_settle(api, 0u);
+    }
+    if (!VMOD_STOCK_BOOT_DIAGNOSTIC && VMOD_EXPERIMENTAL_LCD_REFRESH)
+        install_vdf_call_hook(api);
 
     if (init_mode != VMODE_STOCK) {
-        enum SwitchResult result = switch_mode(api, VMODE_STOCK, init_mode, 1);
-        if (result == SWITCH_FAILED && !is_sq_context(api, NULL, NULL)) {
+        enum SwitchResult result = switch_mode(api, VMODE_STOCK, init_mode, 1, 0);
+        if ((result == SWITCH_FAILED || result == SWITCH_DEFERRED) && !is_sq_context(api, NULL, NULL)) {
             snprintf(line, sizeof(line), "VMOD_BOOT_RETRY init=%d", init_mode);
             pm_emit_log(api, line);
             sleep(2);
-            result = switch_mode(api, VMODE_STOCK, init_mode, 1);
+            result = switch_mode(api, VMODE_STOCK, init_mode, 1, 0);
         }
-        pthread_mutex_lock(&g_state_lock);
-        if (result == SWITCH_OK)
-            g_applied_mode = init_mode;
-        if (g_desired_mode == init_mode || result == SWITCH_RESTART || result != SWITCH_OK) {
-            g_desired_mode = g_applied_mode;
-            g_vmode_options[0].value = g_applied_mode;
+        if (result != SWITCH_DEFERRED) {
+            pthread_mutex_lock(&g_state_lock);
+            if (result == SWITCH_OK)
+                g_applied_mode = init_mode;
+            if (g_desired_mode == init_mode || result == SWITCH_RESTART || result != SWITCH_OK) {
+                g_desired_mode = g_applied_mode;
+                g_vmode_options[0].value = g_applied_mode;
+            }
+            if (result != SWITCH_RESTART)
+                save_config_mode(api, g_applied_mode);
+            __atomic_store_n(&g_active_og_lcd,
+                             (g_applied_mode == VMODE_OG4K || g_applied_mode == VMODE_OG57K) ? 1 : 0,
+                             __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_state_lock);
         }
-        if (result != SWITCH_RESTART)
-            save_config_mode(api, g_applied_mode);
-        __atomic_store_n(&g_active_og_lcd,
-                         (g_applied_mode == VMODE_OG4K || g_applied_mode == VMODE_OG57K) ? 1 : 0,
-                         __ATOMIC_RELEASE);
-        __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&g_state_lock);
     } else {
-        pm_emit_log(api, "VMOD_INIT_STOCK config mode=0");
+        pm_emit_log(api, VMOD_STOCK_BOOT_DIAGNOSTIC ? "VMOD_INIT_STOCK diagnostic=1 active=0" : "VMOD_INIT_STOCK config mode=0");
     }
 
+    struct vmod_lcd_refresh_state lcd = {0};
+    struct vmod_og_lifecycle og = {0};
+    u32 last_diag_capture = UINT32_MAX;
+    struct vmod_dial_setup dial = {0};
     while (!__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE)) {
+        service_nr(api, 0);
+        if (__atomic_exchange_n(&g_refresh_menu_filter, 0, __ATOMIC_ACQ_REL)) {
+            u64 appfw = pm_find_so_base("appFw.so");
+            if (appfw) {
+                u32 region = read_movie_setting(appfw, VMOD_REGION_GETTER_OFF);
+                if (region <= 1u) {
+                    pthread_mutex_lock(&g_state_lock);
+                    int cur_mode = g_applied_mode;
+                    pthread_mutex_unlock(&g_state_lock);
+                    vmod_acquire_switch_lock();
+                    vmod_patch_begin(api);
+                    (void)apply_movie_menu_filter(api, appfw, cur_mode, region == 1u);
+                    vmod_patch_end();
+                    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
+                }
+            }
+        }
         pthread_mutex_lock(&g_state_lock);
+        int initial_cur = g_applied_mode;
+        int initial_target = g_desired_mode;
+        if (!VMOD_STOCK_BOOT_DIAGNOSTIC &&
+            (vmod_is_large_og(initial_cur) || vmod_is_large_og(initial_target))) {
+            pthread_mutex_unlock(&g_state_lock);
+            service_og_lifecycle(api, &og, &lcd, initial_cur, initial_target);
+            continue;
+        }
+        vmod_og_reset(&og);
         int do_wake_reapply = 0;
-        int do_lcd_reinit = 0;
-        while (g_desired_mode == g_applied_mode && !g_need_lcd_reinit &&
-               __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE) == g_yuv_layout_handled) {
-            if (g_applied_mode == VMODE_STOCK) {
+        if (!VMOD_STOCK_BOOT_DIAGNOSTIC &&
+            g_applied_mode != VMODE_OG4K && g_applied_mode != VMODE_OG57K) {
+            u32 event = __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE);
+            if (vmod_lcd_pending(&lcd, event)) {
+                char line[96];
+                snprintf(line, sizeof(line), "VMOD_LCD_REFRESH event=%u result=canceled reason=left_og pending=0", event);
+                vmod_lcd_cancel(&lcd, event);
+                pm_emit_log(api, line);
+            }
+        }
+        while (g_desired_mode == g_applied_mode &&
+               !__atomic_load_n(&g_refresh_menu_filter, __ATOMIC_ACQUIRE) &&
+               (VMOD_STOCK_BOOT_DIAGNOSTIC ||
+                !vmod_lcd_pending(&lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE)))) {
+            if (nr_requested != nr_applied) {
+                pthread_mutex_unlock(&g_state_lock);
+                service_nr(api, 0);
+                pthread_mutex_lock(&g_state_lock);
+            }
+            if (g_desired_mode != g_applied_mode) break;
+            if (g_applied_mode == VMODE_STOCK && !nr_applied && !nr_requested) {
                 pthread_cond_wait(&g_state_cond, &g_state_lock);
             } else {
                 struct timespec ts;
@@ -2521,8 +3252,15 @@ static void *vmode_worker(void *unused) {
                     ts.tv_nsec -= 1000000000L;
                 }
                 (void)pthread_cond_timedwait(&g_state_cond, &g_state_lock, &ts);
-                if (g_desired_mode == g_applied_mode && !g_need_lcd_reinit &&
-                    __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE) == g_yuv_layout_handled) {
+                if (nr_requested || nr_applied) {
+                    pthread_mutex_unlock(&g_state_lock);
+                    service_nr(api, 0);
+                    pthread_mutex_lock(&g_state_lock);
+                    if (g_applied_mode == VMODE_STOCK) continue;
+                }
+                if (g_desired_mode == g_applied_mode &&
+                    (VMOD_STOCK_BOOT_DIAGNOSTIC ||
+                     !vmod_lcd_pending(&lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE)))) {
                     int active = g_applied_mode;
                     pthread_mutex_unlock(&g_state_lock);
                     u32 sm = 0, em = 0;
@@ -2535,9 +3273,19 @@ static void *vmode_worker(void *unused) {
                         g_vmode_options[0].value = VMODE_STOCK;
                         break;
                     }
-                    if (sm == 3u &&
-                        !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
-                        check_cp_reset_to_stock(api, active)) {
+                    if (VMOD_STOCK_BOOT_DIAGNOSTIC && vmod_is_large_og(active)) {
+                        /* Physical dial service uses appFw on the AP only. */
+                        if (sm != last_diag_capture) {
+                            snprintf(line, sizeof(line),
+                                     "VMOD_DIAG_DIAL og=%d from=%u to=%u cp_watch=off",
+                                     active, last_diag_capture, sm);
+                            pm_emit_log(api, line);
+                            last_diag_capture = sm;
+                        }
+                        service_dial_lcd_setup(api, &dial, active, sm);
+                    } else if (sm == 3u &&
+                               !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
+                               check_cp_reset_to_stock(api, active)) {
                         usleep(50000);
                         if (!is_sq_context(api, &sm, NULL) && sm == 3u &&
                             !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
@@ -2554,33 +3302,51 @@ static void *vmode_worker(void *unused) {
         }
         int cur    = g_applied_mode;
         int target = g_desired_mode;
-        if (g_need_lcd_reinit ||
-            __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE) != g_yuv_layout_handled) {
-            do_lcd_reinit = 1;
-            g_need_lcd_reinit = 0;
-        }
         pthread_mutex_unlock(&g_state_lock);
 
         if (do_wake_reapply && target == cur && cur != VMODE_STOCK) {
             reapply_mode_after_wake(api, cur);
             continue;
         }
+        if (cur == target)
+            continue;
 
-        if (do_lcd_reinit && target == cur) {
-            if (cur == VMODE_OG4K || cur == VMODE_OG57K) {
-                handle_movie_reentry_lcd_reinit(api);
-            } else {
-                pthread_mutex_lock(&g_state_lock);
-                g_yuv_layout_handled = __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE);
-                g_need_lcd_reinit = 0;
-                pthread_mutex_unlock(&g_state_lock);
-            }
+        if (!VMOD_STOCK_BOOT_DIAGNOSTIC && (vmod_is_large_og(cur) || vmod_is_large_og(target)))
+            continue;
+
+        if (target != VMODE_STOCK && read_sq_guard(api, NULL, NULL) == VMOD_GUARD_TRANSIENT) {
+            usleep(100000);
             continue;
         }
 
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
-        enum SwitchResult result = switch_mode(api, cur, target, 0);
+        dial = (struct vmod_dial_setup){0};
+        const char *diag_rejection = NULL;
+        if (VMOD_STOCK_BOOT_DIAGNOSTIC && (vmod_is_large_og(cur) || vmod_is_large_og(target)))
+            diag_rejection = diagnostic_og_readiness(api, target);
+        enum SwitchResult result;
+        if (diag_rejection) {
+            snprintf(line, sizeof(line),
+                     "VMOD_DIAG_SWITCH result=not_ready target=%d reason=%s config=preserved",
+                     target, diag_rejection);
+            pm_emit_log(api, line);
+            show_toast("Video Mode: enter Movie, wait for live view, then reselect", 4000u);
+            result = SWITCH_FAILED;
+        } else {
+            usleep(80000); /* Allow native 0x2A7 picker to close before showing 0x260 busy */
+            {
+                char busy[128];
+                snprintf(busy, sizeof(busy), "Switching to %s...\nPlease wait", kModeNames[target]);
+                (void)pilot_ui_show_busy(busy);
+            }
+            result = switch_mode(api, cur, target, 0, 0);
+        }
+        if (result == SWITCH_DEFERRED) {
+            (void)pilot_ui_hide_busy();
+            usleep(100000);
+            continue;
+        }
         pthread_mutex_lock(&g_state_lock);
         if (result == SWITCH_OK)
             g_applied_mode = target;
@@ -2588,12 +3354,11 @@ static void *vmode_worker(void *unused) {
             g_desired_mode = g_applied_mode;
             g_vmode_options[0].value = g_applied_mode;
         }
-        if (result == SWITCH_OK)
+        if (result == SWITCH_OK && !VMOD_STOCK_BOOT_DIAGNOSTIC)
             save_config_mode(api, g_applied_mode);
         __atomic_store_n(&g_active_og_lcd,
                          (g_applied_mode == VMODE_OG4K || g_applied_mode == VMODE_OG57K) ? 1 : 0,
                          __ATOMIC_RELEASE);
-        __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_state_lock);
 
         clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -2602,12 +3367,13 @@ static void *vmode_worker(void *unused) {
             usleep((useconds_t)((280L - ms) * 1000L));
         (void)pilot_ui_hide_busy();
     }
+    service_nr(api, 1);
     return 0;
 }
 
 __attribute__((visibility("default")))
 PilotStatus pilot_module_init(const PilotApi *api) {
-    if (!api || api->abi_version < PILOT_ABI_VERSION || api->struct_size < sizeof(PilotApi))
+    if (!pm_api_compatible(api, sizeof(PilotApi)))
         return PILOT_STATUS_INVALID_ARGUMENT;
 
     pthread_mutex_lock(&g_init_lock);
@@ -2616,11 +3382,22 @@ PilotStatus pilot_module_init(const PilotApi *api) {
         return PILOT_STATUS_OK;
     }
     g_api = api;
+    g_sdk = pilot_sdk_bind(&g_sdk_storage, api);
     g_started = 1;
 
-    int saved = load_config_mode(api);
-    g_desired_mode = saved;
-    g_vmode_options[0].value = saved;
+    struct vmod_config cfg = load_config(g_sdk);
+    int saved = cfg.mode;
+    int boot_mode = vmod_boot_target(saved, VMOD_STOCK_BOOT_DIAGNOSTIC);
+    g_desired_mode = boot_mode;
+    g_vmode_options[0].value = boot_mode;
+    __atomic_store_n(&g_native_menu_enabled, cfg.native_menu ? 1 : 0, __ATOMIC_RELEASE);
+    g_vmode_options[3].value = cfg.native_menu ? 1 : 0;
+    if (VMOD_STOCK_BOOT_DIAGNOSTIC) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "VMOD_DIAG_STOCK_BOOT saved=%d active=%d async_lcd=off config=preserved", saved, boot_mode);
+        pm_emit_log(api, msg);
+    }
     update_format_labels(VMODE_STOCK);
     set_lv_spec_mode(api, VMODE_STOCK);
 
@@ -2634,8 +3411,25 @@ PilotStatus pilot_module_init(const PilotApi *api) {
         pm_emit_log(api, msg);
     } else {
         char msg[96];
-        snprintf(msg, sizeof(msg), "VMOD_MENU_READY mode=%d(%s)", saved, kModeNames[saved]);
+        snprintf(msg, sizeof(msg), "VMOD_MENU_READY mode=%d(%s)", boot_mode, kModeNames[boot_mode]);
         pm_emit_log(api, msg);
+    }
+
+    const PilotUiNativeOptionExt fmt_ext = {
+        .struct_size = sizeof(PilotUiNativeOptionExt),
+        .group_id = VMOD_NATIVE_FMT_GROUP_ID,
+        .extra_count = VMODE_COUNT - 1u,
+        .extra_labels = &kModeNames[1],
+        .extra_values = kNativeFmtExtraValues,
+        .is_visible = vmod_native_fmt_is_visible,
+        .get_override_value = vmod_native_fmt_get_override,
+        .on_apply = vmod_native_fmt_on_apply,
+        .user = NULL,
+    };
+    if (pilot_ui_register_native_option_ext(&fmt_ext) == PILOT_STATUS_OK) {
+        g_native_fmt_ext_ready = 1;
+        update_format_labels(VMODE_STOCK);
+        pm_emit_log(api, "VMOD_NATIVE_FMT_EXT ok=1 group=0x22 extra=5");
     }
     pthread_mutex_unlock(&g_init_lock);
 
