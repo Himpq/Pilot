@@ -44,6 +44,7 @@
 #include "lcd_dial_setup.h"
 #include "sq_guard.h"
 #include "video_mode_menu.h"
+#include "og_playback.h"
 
 static const char *const kModeNames[VMODE_COUNT] = {
     "Stock",
@@ -1080,105 +1081,8 @@ row_write_failed:
     return "AVCAM_ROW_WRITE_FAIL";
 }
 
-static int write_ap_direct(u64 address, const u8 *bytes, size_t len, int protection) {
-    u8 *dst = (u8 *)(uintptr_t)address;
-    u64 page = address & ~(PM_PAGE_SIZE - 1ULL);
-    size_t span = (size_t)((address - page + len + PM_PAGE_SIZE - 1u) & ~(PM_PAGE_SIZE - 1ULL));
-    if (mprotect((void *)(uintptr_t)page, span, protection | PROT_WRITE) != 0)
-        return 0;
-    memcpy(dst, bytes, len);
-    __builtin___clear_cache((char *)dst, (char *)dst + len);
-    int restored = mprotect((void *)(uintptr_t)page, span, protection) == 0;
-    return restored && memcmp(dst, bytes, len) == 0;
-}
-
-/* Always-on in-camera playback patches for 2K OG (1920x1280) and 4K OG (3840x2560),
- * plus a >4096w decode guard in ImolaDecCreateCh so 5.76K/6K clips (5760x3840 /
- * 5760x3240) fail cleanly with "Cannot display" instead of freezing CP.
- * Applied once at boot and never reverted on mode switch. */
-static void apply_always_on_og_playback(const PilotApi *api) {
-    if (!api)
-        return;
-
-    int mpr_ok = 0, av_ok = 0;
-    u64 base = pm_find_so_base("libmpr.so");
-    if (base) {
-        static const struct { u64 off; u8 len; u8 exp[24]; u8 rep[24]; } mpr_pb[] = {
-            /* 4K CompareResolution: h >= 2160 (eq -> hs) */
-            {0x15e4e4ULL, 4u, {0xe0,0x17,0x9f,0x1a}, {0xe0,0x37,0x9f,0x1a}},
-            /* 2K CompareResolution: h >= 1080 (eq -> hs) */
-            {0x15e4f4ULL, 4u, {0xe0,0x17,0x9f,0x1a}, {0xe0,0x37,0x9f,0x1a}},
-            /* Guard XavcsMovieReader (0x0f1a4c -> unused 8K slot 0x0eaee0): reject
-             * width > 4096 (5760x3840 / 5760x3240) on AP and dispatch immediately to
-             * Sony's error callback (0x0f21c0 -> 0xdca38) via 0x0f210c -> 0x0eaef4. */
-            {0x0eaedcULL, 24u,
-             {0x61,0xfb,0xff,0x54, 0x7f,0x40,0x46,0x71, 0x60,0x01,0x00,0x54,
-              0x60,0x0a,0x9f,0x52, 0xa0,0x03,0xa0,0x72, 0x7f,0x00,0x00,0x6b},
-             {0xdb,0xff,0xff,0x17, 0x29,0x38,0x40,0x79, 0x3f,0x05,0x40,0x71,
-              0x09,0x3e,0x03,0x54, 0x40,0x00,0x80,0x52, 0xc0,0x03,0x5f,0xd6}},
-            {0x0eaef4ULL, 16u,
-             {0xe0,0x00,0x00,0x54, 0x80,0x3b,0x9f,0x52, 0xe0,0x02,0xa0,0x72, 0x7f,0x00,0x00,0x6b},
-             {0xe2,0x03,0x00,0x2a, 0x42,0x96,0x03,0x35, 0xd9,0x94,0x03,0x34, 0x85,0x1c,0x00,0x14}},
-            {0x0f1a4cULL, 4u, {0x17,0xff,0xff,0x97}, {0x25,0xe5,0xff,0x97}},
-            {0x0f210cULL, 4u, {0xe2,0x03,0x00,0x2a}, {0x7a,0xe3,0xff,0x17}},
-        };
-        mpr_ok = 1;
-        for (size_t i = 0; i < sizeof(mpr_pb) / sizeof(mpr_pb[0]); ++i) {
-            const u8 *cur = (const u8 *)(uintptr_t)(base + mpr_pb[i].off);
-            if (memcmp(cur, mpr_pb[i].rep, mpr_pb[i].len) == 0) continue;
-            if (memcmp(cur, mpr_pb[i].exp, mpr_pb[i].len) != 0 ||
-                !write_ap_direct(base + mpr_pb[i].off, mpr_pb[i].rep, mpr_pb[i].len, PROT_READ | PROT_EXEC))
-                mpr_ok = 0;
-        }
-    }
-
-    int fd = open("/dev/mem", O_RDWR | O_SYNC);
-    if (fd >= 0) {
-        static const struct { u64 off; u8 len; u8 exp[28]; u8 rep[28]; } av_pb[] = {
-            /* 4K pbformat (0x115dac): b.ne -> b.lo */
-            {0x115dacULL, 4u, {0x61,0x00,0x00,0x54}, {0x63,0x00,0x00,0x54}},
-            /* 2K pbformat (0x115de8): b.ne -> b.lo */
-            {0x115de8ULL, 4u, {0xe1,0x00,0x00,0x54}, {0xe3,0x00,0x00,0x54}},
-            /* Unified get_aspect_ratio (0x23e520): return 3:2 (enum 1) for 1280 (2K OG) & 2560 (4K OG) */
-            {0x23e520ULL, 24u,
-             {0x08,0x1c,0x82,0x52, 0xbf,0x02,0x08,0x6b, 0x01,0x06,0x00,0x54,
-              0x68,0x3e,0x00,0x12, 0xe9,0x0f,0x17,0x32, 0xea,0x07,0x1f,0x32},
-             {0xbf,0x02,0x14,0x71, 0x60,0x00,0x00,0x54, 0xbf,0x02,0x28,0x71,
-              0xe1,0x05,0x00,0x54, 0x20,0x00,0x80,0x52, 0x3f,0x00,0x00,0x14}},
-            /* avdec8k (0xc00350 + 0x217578..0x217600): 7690x4320 + pools 0x47c/0x47e */
-            {0xc00350ULL, 4u, {0x00,0x10,0x70,0x08}, {0x0a,0x1e,0xe0,0x10}},
-            {0x217578ULL, 4u, {0xa2,0x8f,0x80,0x52}, {0x82,0x8f,0x80,0x52}},
-            {0x217584ULL, 4u, {0xb4,0x8f,0x80,0x52}, {0x94,0x8f,0x80,0x52}},
-            {0x2175f4ULL, 4u, {0xe2,0x8f,0x80,0x52}, {0xc2,0x8f,0x80,0x52}},
-            {0x217600ULL, 4u, {0xf5,0x8f,0x80,0x52}, {0xd5,0x8f,0x80,0x52}},
-            /* Guard ImolaDecCreateCh (0x2177b0): reject width > 4096 (5760x3240 / 5760x3840)
-             * cleanly with 0xff ("Cannot display") so playback never freezes CP. */
-            {0x2177b0ULL, 20u,
-             {0x48,0x02,0x00,0x34, 0x27,0x90,0x01,0x94, 0x65,0xae,0x50,0xb9, 0x68,0xaa,0x50,0xb9, 0xe2,0x03,0x1f,0x2a},
-             {0x08,0x02,0x00,0x35, 0x88,0x92,0x40,0x79, 0x1f,0x05,0x40,0x71, 0xa8,0x01,0x00,0x54, 0x0e,0x00,0x00,0x14}},
-            /* avdec HD (0xc00378): 1920x1088 -> 1920x1280 */
-            {0xc00378ULL, 4u, {0x80,0x07,0x40,0x04}, {0x80,0x07,0x00,0x05}},
-        };
-        av_ok = 1;
-        for (size_t i = 0; i < sizeof(av_pb) / sizeof(av_pb[0]); ++i) {
-            u8 cur[32];
-            u64 phys = AVCAM_BASE_PHYS + av_pb[i].off;
-            if (pread(fd, cur, av_pb[i].len, (off_t)phys) != (ssize_t)av_pb[i].len) {
-                av_ok = 0;
-                continue;
-            }
-            if (memcmp(cur, av_pb[i].rep, av_pb[i].len) == 0) continue;
-            if (memcmp(cur, av_pb[i].exp, av_pb[i].len) != 0 ||
-                pwrite(fd, av_pb[i].rep, av_pb[i].len, (off_t)phys) != (ssize_t)av_pb[i].len)
-                av_ok = 0;
-        }
-        close(fd);
-    }
-
-    char msg[96];
-    snprintf(msg, sizeof(msg), "VMOD_PB_ALWAYS_ON mpr=%d av=%d", mpr_ok, av_ok);
-    pm_emit_log(api, msg);
-}
+/* Always-on in-camera playback patches & 50p/60p DMM/pool fix live in og_playback.c
+ * (vmod_pb_init / vmod_pb_reapply). */
 
 static u8  g_og2k_dma_saved[sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0])][40];
 static u8  g_og2k_dma_has_saved[sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0])];
@@ -2909,6 +2813,7 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
         set_lv_spec_mode(api, cur);
         __atomic_store_n(&g_active_og_lcd, uses_al ? 1 : 0, __ATOMIC_RELEASE);
     }
+    vmod_pb_reapply(api, "wake");
     int movie_ready = !restore_mode || run_mode_transition(api, original_sysmode);
     int reload_ok = 0;
     if (ok && movie_ready)
@@ -3125,7 +3030,7 @@ static void *vmode_worker(void *unused) {
     int init_mode = vmod_boot_target(g_desired_mode, VMOD_STOCK_BOOT_DIAGNOSTIC);
     pthread_mutex_unlock(&g_state_lock);
 
-    apply_always_on_og_playback(api);
+    vmod_pb_init(api);
     install_sysmode_hook(api);
     install_sysmode_commit_hooks(api);
     install_setting_write_hook(api);
