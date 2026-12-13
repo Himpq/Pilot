@@ -29,54 +29,38 @@ fn pilot_dir_from_drive(drive: &str) -> PathBuf {
 
 fn load_modules_map(pilot_dir: &Path) -> Result<Map<String, Value>, String> {
     let cfg_path = pilot_dir.join("modules.json");
-    if !cfg_path.is_file() {
-        return Ok(Map::new());
-    }
-    let text = fs::read_to_string(&cfg_path)
-        .map_err(|e| format!("读取 modules.json 失败: {e}"))?;
-    let val: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("解析 modules.json 失败: {e}"))?;
-    let mut mods = Map::new();
-    match val.get("modules") {
-        Some(Value::Object(obj)) => {
-            mods = obj.clone();
-        }
-        Some(Value::Array(arr)) => {
-            for item in arr {
-                match item {
-                    Value::String(name) => {
-                        mods.insert(name.clone(), Value::Bool(true));
-                    }
-                    Value::Object(entry) => {
-                        if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
-                            let enabled = entry
-                                .get("enabled")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(true);
-                            mods.insert(name.to_string(), Value::Bool(enabled));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(mods)
+    let text = match fs::read_to_string(&cfg_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("读取 modules.json 失败: {e}")),
+    };
+    parse_manifest(&text)
+}
+
+#[path = "module_limits.rs"]
+pub(crate) mod limits;
+use limits::*;
+
+fn prepare_local(dir: &Path, mods: &Map<String, Value>, incoming: Option<(&str, u64)>) -> Result<String, String> {
+    prepare_manifest(mods, incoming, |name| {
+        fs::metadata(dir.join(name)).map_err(|e| format!("无法读取模块 {name}: {e}"))
+            .and_then(|m| if m.is_file() { Ok(m.len()) } else { Err(format!("模块不是文件: {name}")) })
+    })
 }
 
 fn save_modules_map(pilot_dir: &Path, mods: &Map<String, Value>) -> Result<(), String> {
+    let content = prepare_local(pilot_dir, mods, None)?;
+    write_manifest(pilot_dir, &content)
+}
+
+fn write_manifest(pilot_dir: &Path, content: &str) -> Result<(), String> {
     fs::create_dir_all(pilot_dir).map_err(|e| format!("创建 pilot 目录失败: {e}"))?;
     let cfg_path = pilot_dir.join("modules.json");
     if cfg_path.is_file() {
         let bak_path = pilot_dir.join("modules.json.bak");
-        let _ = fs::copy(&cfg_path, &bak_path);
+        fs::copy(&cfg_path, &bak_path).map_err(|e| format!("备份配置失败: {e}"))?;
     }
-    let mut root = Map::new();
-    root.insert("modules".to_string(), Value::Object(mods.clone()));
-    let pretty = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("序列化 modules.json 失败: {e}"))?;
-    fs::write(&cfg_path, format!("{pretty}\n"))
+    fs::write(&cfg_path, content)
         .map_err(|e| format!("写入 modules.json 失败: {e}"))?;
     Ok(())
 }
@@ -210,12 +194,12 @@ pub fn remove_module(drive: &str, name: &str) -> Result<Vec<PilotModuleItem>, St
     }
     let pilot_dir = pilot_dir_from_drive(drive);
     let so_path = pilot_dir.join(name);
-    if so_path.is_file() {
-        fs::remove_file(&so_path).map_err(|e| format!("删除文件失败: {e}"))?;
-    }
     let mut mods = load_modules_map(&pilot_dir)?;
     mods.shift_remove(name);
     save_modules_map(&pilot_dir, &mods)?;
+    if so_path.is_file() {
+        fs::remove_file(&so_path).map_err(|e| format!("删除文件失败: {e}"))?;
+    }
     list_modules(drive)
 }
 
@@ -232,18 +216,25 @@ pub fn install_module(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| "无法识别文件名".to_string())?;
-    if !file_name.ends_with(".so") {
-        return Err("仅支持导入 .so 模块文件".to_string());
+    if !valid_name(file_name) {
+        return Err("仅支持导入合法的 .so 模块文件（文件名不超过 64 字节）".to_string());
+    }
+    let src_len = fs::metadata(src)
+        .map_err(|e| format!("读取源文件属性失败: {e}"))?
+        .len();
+    if src_len == 0 || src_len > PILOT_MODULE_MAX_BYTES {
+        return Err("模块文件为空或超过单模块 2 MiB 上限".to_string());
     }
 
     let pilot_dir = pilot_dir_from_drive(drive);
     fs::create_dir_all(&pilot_dir).map_err(|e| format!("创建 pilot 目录失败: {e}"))?;
-    let dst = pilot_dir.join(file_name);
-    fs::copy(src, &dst).map_err(|e| format!("复制模块到 SD 卡失败: {e}"))?;
-
     let mut mods = load_modules_map(&pilot_dir)?;
     mods.insert(file_name.to_string(), Value::Bool(enable));
-    save_modules_map(&pilot_dir, &mods)?;
+    let content = prepare_local(&pilot_dir, &mods, Some((file_name, src_len)))?;
+
+    let dst = pilot_dir.join(file_name);
+    fs::copy(src, &dst).map_err(|e| format!("复制模块到 SD 卡失败: {e}"))?;
+    write_manifest(&pilot_dir, &content)?;
     list_modules(drive)
 }
 
@@ -286,4 +277,28 @@ pub fn read_log_tail(drive: &str, module_name: Option<&str>, max_lines: usize) -
     let keep = max_lines.max(20).min(1000);
     let start = lines.len().saturating_sub(keep);
     Ok(lines[start..].join("\n"))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn oversized_update_keeps_old_files() {
+    let root = std::env::temp_dir().join(format!("pilot-update-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&root).unwrap();
+    let card = root.join("pilot");
+    fs::create_dir(&card).unwrap();
+    let original = r#"{"modules":["a.so","b.so","c.so","d.so","e.so"]}"#;
+    fs::write(card.join("modules.json"), original).unwrap();
+    for name in ["a.so","b.so","c.so","d.so"] {
+        File::create(card.join(name)).unwrap().set_len(PILOT_MODULE_MAX_BYTES - 1).unwrap();
+    }
+    fs::write(card.join("e.so"), b"old").unwrap();
+    let src = root.join("e.so");
+    fs::write(&src, b"large").unwrap();
+    let err = install_module(root.to_str().unwrap(), src.to_str().unwrap(), true).unwrap_err();
+    assert!(err.contains("8 MiB"));
+    assert_eq!(fs::read(card.join("e.so")).unwrap(), b"old");
+    assert_eq!(fs::read_to_string(card.join("modules.json")).unwrap(), original);
+    assert!(!card.join("modules.json.bak").exists());
+    fs::remove_dir_all(root).unwrap();
 }

@@ -1,3 +1,4 @@
+#define PILOT_MENU_DEBUG_FILL 1
 #include "../pilot_menu_ui.c"
 #include <assert.h>
 #include <stdlib.h>
@@ -76,15 +77,32 @@ static int test_status_sprite_dummy;
 static int test_slot1_sprite_dummy;
 static uint8_t test_1c3_view[0x980];
 static char test_written_path[128];
-static char test_written_json[2048];
+static char test_written_json[8192];
 static size_t test_written_len;
 static int test_fsys_fail_write;
 static int test_fsys_flushed;
 static int test_fsys_handle_dummy;
+static int64_t fake_size = 1024;
+static int test_manifest_read_error;
+int Fsys_Seek(void *handle, int64_t offset, int whence, int64_t *size)
+{
+    assert(handle == &test_fsys_handle_dummy && !offset && whence == SEEK_END);
+    *size = fake_size;
+    return 0;
+}
+int Fsys_Read(void *handle, void *buf, size_t len)
+{
+    (void)handle; (void)buf; (void)len;
+    return -1;
+}
 
 __attribute__((visibility("default")))
 int Fsys_Open(const char *path, void **handle_out, int flags)
 {
+    if (flags == 1 && (strstr(path, ".so") || test_manifest_read_error)) {
+        *handle_out = &test_fsys_handle_dummy;
+        return 0;
+    }
     if (test_fsys_fail_write || flags != 0xE)
         return -1;
     snprintf(test_written_path, sizeof(test_written_path), "%s", path ? path : "");
@@ -541,7 +559,133 @@ int main(void)
     assert(strcmp(lnd_opts[1].label, "高级设置") == 0);
     assert(strcmp(lnd_sub_opts[0].label, "重置") == 0 && strcmp(lnd_sub_opts[0].action_text, "执行") == 0);
 
+    /* Validate 16-slot pagination (5 pages for 64 mods), debug fill toggle,
+     * active-cap guard, 64-byte filename preservation, and LV exact match. */
+    {
+        assert(parse_modules_json("{\"modules\":[{\"enabled\":false,\"name\":\"a.so\"},\"b.so\"]}"));
+        assert(g_mod_count == 2 && !g_mod_enabled[0] && g_mod_enabled[1]);
+        char big_json[8192];
+        size_t pos = 0;
+
+        /* 13 modules + Debug Fill OFF -> 1 page (14 rows); Debug Fill ON -> 5 pages (64 total: 13 real + Debug Mod 01..51) */
+        pos = (size_t)snprintf(big_json, sizeof(big_json), "{\"modules\":{");
+        for (int i = 0; i < 13; ++i)
+            pos += (size_t)snprintf(big_json + pos, sizeof(big_json) - pos,
+                                    "\"mod_%02d.so\":true%s", i, i < 12 ? "," : "");
+        snprintf(big_json + pos, sizeof(big_json) - pos, "}}");
+        assert(parse_modules_json(big_json) == 1 && g_mod_count == 13u);
+        g_mods_loaded = 1;
+        g_debug_fill_enabled = 0;
+        g_root_page_index = 0u;
+        const PilotUiPage *p13 = build_root_page(NULL);
+        assert(g_root_page_count == 1u && p13->component_count == 14u);
+
+        g_menu_ui_options[1].value = 1;
+        on_debug_fill_changed(&g_menu_ui_options[1], NULL);
+        assert(g_debug_fill_enabled == 1);
+        const PilotUiPage *p13_dbg0 = build_root_page(NULL);
+        assert(g_root_page_count == 5u && p13_dbg0->component_count == 16u);
+        assert(g_mod_count == 13u); /* dummy rows must not alter real catalog */
+        assert(g_root_row_kinds[13] == PILOT_ROOT_ROW_MODULE && g_root_row_mod_idx[13] == 12);
+        assert(g_root_row_kinds[14] == PILOT_ROOT_ROW_DEBUG_DUMMY);
+        assert(strcmp(p13_dbg0->components[14].label, "Debug Mod 01") == 0);
+        assert(g_root_row_kinds[15] == PILOT_ROOT_ROW_NEXT_PAGE);
+
+        g_root_page_index = 4u; /* last page (page 5/5): prev + 8 dummies (44..51) */
+        const PilotUiPage *p13_dbg4 = build_root_page(NULL);
+        assert(p13_dbg4->component_count == 9u);
+        assert(g_root_row_kinds[0] == PILOT_ROOT_ROW_PREV_PAGE);
+        assert(strcmp(p13_dbg4->components[8].label, "Debug Mod 51") == 0);
+        assert(p13_dbg4->components[8].target_page == &g_debug_dummy_page);
+
+        g_menu_ui_options[1].value = 0;
+        on_debug_fill_changed(&g_menu_ui_options[1], NULL);
+        assert(g_debug_fill_enabled == 0);
+
+        /* 64 modules (32 enabled + 32 disabled) -> 5 pages; 64-byte filename preserved */
+        char long_name[65];
+        memset(long_name, 'a', 61);
+        memcpy(long_name + 61, ".so", 4);
+        assert(strlen(long_name) == 64u);
+        pos = (size_t)snprintf(big_json, sizeof(big_json), "{\"modules\":{\"%s\":true,", long_name);
+        for (int i = 1; i < 64; ++i)
+            pos += (size_t)snprintf(big_json + pos, sizeof(big_json) - pos,
+                                    "\"mod_%02d.so\":%s%s", i,
+                                    i < 32 ? "true" : "false",
+                                    i < 63 ? "," : "");
+        snprintf(big_json + pos, sizeof(big_json) - pos, "}}");
+        assert(parse_modules_json(big_json) == 1 && g_mod_count == 64u);
+        assert(strcmp(g_mod_names[0], long_name) == 0);
+        g_root_page_index = 2u;
+        const PilotUiPage *p64_2 = build_root_page(NULL);
+        assert(g_root_page_count == 5u && p64_2->component_count == 16u);
+        assert(g_root_row_kinds[0] == PILOT_ROOT_ROW_PREV_PAGE);
+        assert(g_root_row_kinds[1] == PILOT_ROOT_ROW_MODULE && g_root_row_mod_idx[1] == 28);
+        assert(g_root_row_kinds[15] == PILOT_ROOT_ROW_NEXT_PAGE);
+        assert(strcmp(g_menu_title_paged, "Pilot (3/5)") == 0);
+
+        /* Toggling 33rd module ON must be blocked (active limit = 32) */
+        g_active_page = &g_pilot_root_page;
+        g_detail_has_toggle = 1;
+        g_detail_module_index = 32;
+        g_pilot_detail_active = 1;
+        test_index = 7u;
+        test_written_len = 0;
+        assert(pilot_1c3_confirm_hook(test_ctrl, NULL) == 1u);
+        assert(g_mod_enabled[32] == 0 && test_written_len == 0u);
+
+        /* Toggling an enabled module on page 3 (row 1 = mod_28) OFF writes all 64 modules */
+        g_detail_module_index = 28;
+        assert(pilot_1c3_confirm_hook(test_ctrl, NULL) == 1u);
+        assert(g_mod_enabled[28] == 0 && test_written_len > 0u);
+        assert(strstr(test_written_json, "\"mod_63.so\": false") != NULL);
+        assert(strcmp(g_root_components[1].value, ui_str()->toggle_off) == 0);
+
+        /* 33 enabled modules rejected; 65 catalog modules rejected */
+        pos = (size_t)snprintf(big_json, sizeof(big_json), "{\"modules\":{");
+        for (int i = 0; i < 33; ++i)
+            pos += (size_t)snprintf(big_json + pos, sizeof(big_json) - pos,
+                                    "\"e_%02d.so\":true%s", i, i < 32 ? "," : "");
+        snprintf(big_json + pos, sizeof(big_json) - pos, "}}");
+        assert(parse_modules_json(big_json) == 0);
+
+        pos = (size_t)snprintf(big_json, sizeof(big_json), "{\"modules\":{");
+        for (int i = 0; i < 65; ++i)
+            pos += (size_t)snprintf(big_json + pos, sizeof(big_json) - pos,
+                                    "\"c_%02d.so\":false%s", i, i < 64 ? "," : "");
+        snprintf(big_json + pos, sizeof(big_json) - pos, "}}");
+        assert(parse_modules_json(big_json) == 0);
+
+        /* Invalid manifest blocks writeback */
+        g_manifest_valid = 0;
+        assert(write_modules_json_fsys() == 0);
+        g_manifest_valid = 1;
+
+        /* LV exact filename match prevents prefix/substring false positives */
+        assert(lv_path_matches_module_name("/tmp_wbshd/pilot/modules/pilot_a.so", "pilot_a.so") == 1);
+        assert(lv_path_matches_module_name("/tmp_wbshd/pilot/modules/pilot_ab.so", "pilot_a.so") == 0);
+        assert(lv_path_matches_module_name("/tmp_wbshd/pilot/modules/my_pilot_a.so", "pilot_a.so") == 0);
+    }
+
+    assert(parse_modules_json("{\"modules\":{\"a.so\":true,\"b.so\":true,\"c.so\":true,\"d.so\":false,\"e.so\":false}}"));
+    fake_size = 2 * 1024 * 1024;
+    assert(module_budget_allows_enable(3));
+    g_mod_enabled[3] = 1;
+    assert(!module_budget_allows_enable(4));
+    g_detail_module_index = 4;
+    test_written_len = 0;
+    assert(pilot_1c3_confirm_hook(test_ctrl, NULL) == 1u);
+    assert(!g_mod_enabled[4] && !test_written_len);
+    g_mods_loaded = 0;
+    build_root_page(NULL);
+    assert(!g_manifest_valid && !g_mod_count && !write_modules_json_fsys());
+    assert(!test_written_len);
+    test_manifest_read_error = 1;
+    g_mods_loaded = 0;
+    build_root_page(NULL);
+    assert(!g_manifest_valid && !g_mod_count && !write_modules_json_fsys());
+    assert(!test_written_len);
     munmap(mapping, 0x5000000);
-    puts("PASS navigation lifecycle, repeated returns, native pass-through, focus diagnostics, patch errors, toggle shell");
+    puts("PASS navigation lifecycle, repeated returns, native pass-through, focus diagnostics, patch errors, toggle shell, 16-slot pagination & 64-item debug fill");
     return 0;
 }

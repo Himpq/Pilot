@@ -6,17 +6,25 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PILOT_MANIFEST_CAPACITY 4096u
+#define PILOT_MANIFEST_CAPACITY 8192u
 #define PILOT_MODULE_NAME_CAPACITY 65u
 #define PILOT_MODULE_MAX_BYTES (2u * 1024u * 1024u)
 #define PILOT_MODULE_MAX_TOTAL_BYTES (8u * 1024u * 1024u)
 #define PILOT_MODULE_STAGE_DIR "/tmp_wbshd/pilot/modules"
 #define PILOT_FNV64_OFFSET 14695981039346656037ull
 #define PILOT_FNV64_PRIME 1099511628211ull
+
+struct pilot_loader_workspace {
+    char manifest[PILOT_MANIFEST_CAPACITY];
+    char seen[PILOT_MODULE_CATALOG_MAX][PILOT_MODULE_NAME_CAPACITY];
+    char names[PILOT_MODULE_ACTIVE_MAX][PILOT_MODULE_NAME_CAPACITY];
+    char staged_paths[PILOT_MODULE_ACTIVE_MAX][160];
+};
 
 struct json_cursor {
     const char *cursor;
@@ -133,27 +141,29 @@ static int json_parse_module_entry_obj(struct json_cursor *json,
     return 1;
 }
 
-static int append_module_name(char names[PILOT_MODULE_MAX_COUNT]
-                                        [PILOT_MODULE_NAME_CAPACITY],
+static int append_module_name(struct pilot_loader_workspace *ws, size_t *seen_count,
                               size_t *count,
                               const char *name,
                               int enabled)
 {
+    if (*seen_count >= PILOT_MODULE_CATALOG_MAX) return 0;
+    for (size_t i = 0; i < *seen_count; ++i)
+        if (strcmp(ws->seen[i], name) == 0) return 0;
+    memcpy(ws->seen[(*seen_count)++], name, strlen(name) + 1);
     if (!enabled) return 1;
     if (*count >= PILOT_MODULE_MAX_COUNT) return 0;
-    memcpy(names[*count], name, strlen(name) + 1);
+    memcpy(ws->names[*count], name, strlen(name) + 1);
     ++(*count);
     return 1;
 }
 
 static int parse_modules_json(const char *data,
                               size_t length,
-                              char names[PILOT_MODULE_MAX_COUNT]
-                                         [PILOT_MODULE_NAME_CAPACITY],
+                              struct pilot_loader_workspace *ws,
                               size_t *count_out)
 {
     struct json_cursor json = {data, data + length};
-    size_t count = 0;
+    size_t count = 0, seen_count = 0;
     char key[16];
     char container = 0;
 
@@ -178,7 +188,7 @@ static int parse_modules_json(const char *data,
             } else {
                 return 0;
             }
-            if (!append_module_name(names, &count, name, enabled)) return 0;
+            if (!append_module_name(ws, &seen_count, &count, name, enabled)) return 0;
             if (!json_peek(&json, &next)) return 0;
             if (next == ',') {
                 ++json.cursor;
@@ -198,7 +208,7 @@ static int parse_modules_json(const char *data,
             if (!json_parse_module_name(&json, name) ||
                 !json_expect(&json, ':') ||
                 !json_parse_bool(&json, &enabled) ||
-                !append_module_name(names, &count, name, enabled))
+                !append_module_name(ws, &seen_count, &count, name, enabled))
                 return 0;
             if (!json_peek(&json, &next)) return 0;
             if (next == ',') {
@@ -466,13 +476,19 @@ void pilot_load_modules(void)
         return;
     }
 
-    char manifest[PILOT_MANIFEST_CAPACITY];
+    struct pilot_loader_workspace *ws = calloc(1, sizeof(*ws));
+    if (!ws) {
+        module_log("Pilot loader workspace allocation failed; optional features disabled");
+        __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
+        return;
+    }
+
     size_t manifest_length = 0;
     int not_found = 0;
     PilotStatus read_status = pilot_fsys_read_all(&g_pilot.fsys,
                                                   manifest_path,
-                                                  manifest,
-                                                  sizeof(manifest) - 1,
+                                                  ws->manifest,
+                                                  sizeof(ws->manifest) - 1,
                                                   &manifest_length,
                                                   &not_found);
     if (read_status != PILOT_STATUS_OK) {
@@ -481,19 +497,18 @@ void pilot_load_modules(void)
             if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
                                         PILOT_FNV64_OFFSET) != PILOT_STATUS_OK)
                 module_log("Pilot module fuse completion record failed");
-            return;
+            goto cleanup;
         }
         __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        return;
+        goto cleanup;
     }
-    manifest[manifest_length] = '\0';
+    ws->manifest[manifest_length] = '\0';
 
-    char names[PILOT_MODULE_MAX_COUNT][PILOT_MODULE_NAME_CAPACITY] = {{0}};
     size_t count = 0;
-    if (!parse_modules_json(manifest, manifest_length, names, &count)) {
+    if (!parse_modules_json(ws->manifest, manifest_length, ws, &count)) {
         module_log("Pilot modules.json rejected; optional features disabled");
         __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        return;
+        goto cleanup;
     }
     {
         char message[128];
@@ -504,33 +519,32 @@ void pilot_load_modules(void)
     }
 
     uint64_t package_hash = package_hash_update(PILOT_FNV64_OFFSET,
-                                               manifest, manifest_length);
+                                               ws->manifest, manifest_length);
     if (count == 0) {
         if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
                                     package_hash) != PILOT_STATUS_OK)
             module_log("Pilot module fuse completion record failed");
-        return;
+        goto cleanup;
     }
 
     if (!ensure_stage_directory()) {
         log_system_error("stage directory", PILOT_MODULE_STAGE_DIR, errno);
         __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        return;
+        goto cleanup;
     }
     size_t staged_total_bytes = 0;
-    char staged_paths[PILOT_MODULE_MAX_COUNT][160] = {{0}};
     for (size_t i = 0; i < count; ++i) {
         if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE))
-            return;
+            goto cleanup;
 
-        PilotStatus stage_status = stage_module(names[i], staged_paths[i],
+        PilotStatus stage_status = stage_module(ws->names[i], ws->staged_paths[i],
                                                 &staged_total_bytes,
                                                 &package_hash);
         if (stage_status != PILOT_STATUS_OK) {
-            module_log_named(names[i], "Pilot module staging failed status=%d; remaining modules skipped",
+            module_log_named(ws->names[i], "Pilot module staging failed status=%d; remaining modules skipped",
                              (int)stage_status);
             __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            return;
+            goto cleanup;
         }
     }
 
@@ -543,7 +557,7 @@ void pilot_load_modules(void)
         (void)pilot_fuse_append_state(PILOT_FUSE_STATE_TRIPPED, package_hash);
         module_log("Pilot module fuse state unreadable; optional modules disabled");
         __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        return;
+        goto cleanup;
     }
     if (previous_package == package_hash &&
         (previous_state == PILOT_FUSE_STATE_ARMED ||
@@ -553,14 +567,14 @@ void pilot_load_modules(void)
                                           package_hash);
         module_log("Pilot module fuse tripped; this module package is quarantined");
         __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        return;
+        goto cleanup;
     }
 
     if (pilot_fuse_append_state(PILOT_FUSE_STATE_ARMED,
                                 package_hash) != PILOT_STATUS_OK) {
         module_log("Pilot module fuse arm record failed; modules not loaded");
         __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        return;
+        goto cleanup;
     }
 
     int traversal_complete = 1;
@@ -570,28 +584,34 @@ void pilot_load_modules(void)
             break;
         }
 
-        module_log_named(names[i], "Pilot module loading index=%zu/%zu path=%s",
-                         i + 1, count, staged_paths[i]);
-
-        void *handle = dlopen(staged_paths[i], RTLD_NOW | RTLD_GLOBAL);
-        if (!handle) {
-            const char *error = dlerror();
-            module_log_named(names[i], "Pilot module dlopen failed error=%s",
-                             error ? error : "unknown");
+        if (g_pilot.module_count >= PILOT_MODULE_ACTIVE_MAX) {
+            module_log_named(ws->names[i], "Pilot module limit reached; remaining modules skipped");
             __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
             traversal_complete = 0;
             break;
         }
 
+        module_log_named(ws->names[i], "Pilot module loading index=%zu/%zu path=%s",
+                         i + 1, count, ws->staged_paths[i]);
+
+        void *handle = dlopen(ws->staged_paths[i], RTLD_NOW | RTLD_GLOBAL);
+        if (!handle) {
+            const char *error = dlerror();
+            module_log_named(ws->names[i], "Pilot module dlopen failed error=%s",
+                             error ? error : "unknown");
+            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
+            traversal_complete = 0;
+            break;
+        }
+        g_pilot.module_handles[g_pilot.module_count++] = handle;
+
 #ifndef PILOT_MODEL_A6700
         char found_model[32];
         if (!module_model_matches(handle, found_model, sizeof(found_model))) {
-            module_log_named(names[i],
+            module_log_named(ws->names[i],
                              "Pilot module model mismatch expected=%s found=%s; module skipped",
                              PILOT_MODEL_ID,
                              found_model[0] ? found_model : "unknown");
-            if (g_pilot.module_count < PILOT_MODULE_MAX_COUNT)
-                g_pilot.module_handles[g_pilot.module_count++] = handle;
             continue;
         }
 #endif
@@ -601,23 +621,21 @@ void pilot_load_modules(void)
         if (symbol && sizeof(init) == sizeof(symbol))
             memcpy(&init, &symbol, sizeof(init));
         if (!init) {
-            module_log_named(names[i], "Pilot module init symbol missing; remaining modules skipped");
+            module_log_named(ws->names[i], "Pilot module init symbol missing; remaining modules skipped");
             __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            g_pilot.module_handles[g_pilot.module_count++] = handle;
             traversal_complete = 0;
             break;
         }
 
         char data_name[PILOT_MODULE_NAME_CAPACITY];
         const PilotApi *module_api = 0;
-        PilotStatus api_status = module_data_name(names[i], data_name)
+        PilotStatus api_status = module_data_name(ws->names[i], data_name)
             ? pilot_api_for_module(data_name, &module_api)
             : PILOT_STATUS_INVALID_ARGUMENT;
         if (api_status != PILOT_STATUS_OK || !module_api) {
-            module_log_named(names[i], "Pilot module API binding failed status=%d",
+            module_log_named(ws->names[i], "Pilot module API binding failed status=%d",
                              (int)api_status);
             __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            g_pilot.module_handles[g_pilot.module_count++] = handle;
             traversal_complete = 0;
             break;
         }
@@ -631,31 +649,21 @@ void pilot_load_modules(void)
             PilotStatus dir_status = pilot_get_module_dir_impl(
                 data_name, module_data_dir, sizeof(module_data_dir));
             if (dir_status != PILOT_STATUS_OK) {
-                module_log_named(names[i], "Pilot module data dir unavailable status=%d",
+                module_log_named(ws->names[i], "Pilot module data dir unavailable status=%d",
                                  (int)dir_status);
             }
         }
 
         PilotStatus init_status = init(module_api);
         if (init_status != PILOT_STATUS_OK) {
-            module_log_named(names[i], "Pilot module initialization failed status=%d; remaining modules skipped",
+            module_log_named(ws->names[i], "Pilot module initialization failed status=%d; remaining modules skipped",
                              (int)init_status);
             __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            g_pilot.module_handles[g_pilot.module_count++] = handle;
             traversal_complete = 0;
             break;
         }
 
-        if (g_pilot.module_count < PILOT_MODULE_MAX_COUNT)
-            g_pilot.module_handles[g_pilot.module_count++] = handle;
-        else {
-            module_log_named(names[i], "Pilot module limit reached; remaining modules skipped");
-            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            traversal_complete = 0;
-            break;
-        }
-
-        module_log_named(names[i], "Pilot module initialized index=%zu/%zu status=0",
+        module_log_named(ws->names[i], "Pilot module initialized index=%zu/%zu status=0",
                          i + 1, count);
     }
 
@@ -663,4 +671,7 @@ void pilot_load_modules(void)
         pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
                                 package_hash) != PILOT_STATUS_OK)
         module_log("Pilot module fuse completion record failed");
+
+cleanup:
+    free(ws);
 }

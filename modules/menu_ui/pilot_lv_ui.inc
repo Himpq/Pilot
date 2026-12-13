@@ -13,7 +13,7 @@ static int g_lv_cfg_boot_toast = 1;
 static int g_lv_cfg_show_progress = 1;
 static uint32_t g_lv_cfg_toast_ms = 4000u;
 
-static char g_lv_expected_mods[PILOT_LIST_ITEMS_MAX][64];
+static char g_lv_expected_mods[PILOT_MODULE_ACTIVE_MAX][PILOT_MODULE_NAME_CAPACITY];
 static size_t g_lv_expected_count = 0u;
 
 static int lv_parse_json_bool(const char *json, const char *key, int def_val)
@@ -185,9 +185,19 @@ static int lv_copy_banner_snapshot(char *out, size_t cap, uint32_t *out_seq)
 #include "pilot_lv_text_widget.inc"
 
 struct lv_mod_scan_ctx {
-    uint32_t loaded_mask;
+    uint8_t loaded[PILOT_MODULE_ACTIVE_MAX];
     int has_6k_og;
 };
+
+static int lv_path_matches_module_name(const char *dlpi_name,
+                                       const char *mod_name)
+{
+    if (!dlpi_name || !mod_name || !mod_name[0])
+        return 0;
+    const char *slash = strrchr(dlpi_name, '/');
+    const char *base = slash ? (slash + 1) : dlpi_name;
+    return strcmp(base, mod_name) == 0;
+}
 
 static int lv_scan_phdr_cb(struct dl_phdr_info *info, size_t size, void *opaque)
 {
@@ -196,24 +206,25 @@ static int lv_scan_phdr_cb(struct dl_phdr_info *info, size_t size, void *opaque)
     if (!info || !info->dlpi_name || !info->dlpi_name[0])
         return 0;
 
-    if (strstr(info->dlpi_name, "pilot_cp_6k_og.so"))
+    if (lv_path_matches_module_name(info->dlpi_name, "pilot_cp_6k_og.so"))
         ctx->has_6k_og = 1;
 
-    for (size_t i = 0; i < g_lv_expected_count && i < 32u; ++i) {
+    for (size_t i = 0; i < g_lv_expected_count && i < PILOT_MODULE_ACTIVE_MAX; ++i) {
         if (g_lv_expected_mods[i][0] &&
-            strstr(info->dlpi_name, g_lv_expected_mods[i])) {
-            ctx->loaded_mask |= (1u << i);
+            lv_path_matches_module_name(info->dlpi_name, g_lv_expected_mods[i])) {
+            ctx->loaded[i] = 1u;
         }
     }
     return 0;
 }
 
-static uint32_t lv_popcount32(uint32_t v)
+static uint32_t lv_count_loaded(const uint8_t loaded[PILOT_MODULE_ACTIVE_MAX],
+                                size_t count)
 {
     uint32_t c = 0u;
-    while (v) {
-        c += (v & 1u);
-        v >>= 1;
+    for (size_t i = 0; i < count && i < PILOT_MODULE_ACTIVE_MAX; ++i) {
+        if (loaded[i])
+            ++c;
     }
     return c;
 }
@@ -232,11 +243,10 @@ static void *pilot_lv_monitor_thread(void *arg)
     /* Poll up to 12 seconds (120 * 100ms) for remaining modules in modules.json */
     for (int tick = 0; tick < 120; ++tick) {
         struct lv_mod_scan_ctx ctx;
-        ctx.loaded_mask = 0u;
-        ctx.has_6k_og = 0;
+        memset(&ctx, 0, sizeof(ctx));
         dl_iterate_phdr(lv_scan_phdr_cb, &ctx);
 
-        uint32_t loaded = lv_popcount32(ctx.loaded_mask);
+        uint32_t loaded = lv_count_loaded(ctx.loaded, g_lv_expected_count);
         if (loaded == 0u)
             loaded = 1u; /* menu_ui itself is already running */
         has_6k = ctx.has_6k_og;
@@ -295,13 +305,16 @@ static void install_pilot_lv_ui(void)
 
     /* Snapshot enabled modules from modules.json synchronously while on init thread */
     g_lv_expected_count = 0u;
-    char json[2048];
-    if (read_modules_json_fsys(json, sizeof(json))) {
-        parse_modules_json(json);
-        for (size_t i = 0; i < g_mod_count && g_lv_expected_count < PILOT_LIST_ITEMS_MAX; ++i) {
+    int manifest_truncated = 0;
+    if (read_modules_json_fsys_exact(g_manifest_io_buf, sizeof(g_manifest_io_buf),
+                                     &manifest_truncated) &&
+        !manifest_truncated && parse_modules_json(g_manifest_io_buf)) {
+        for (size_t i = 0;
+             i < g_mod_count && g_lv_expected_count < PILOT_MODULE_ACTIVE_MAX;
+             ++i) {
             if (g_mod_enabled[i] && g_mod_names[i][0]) {
                 snprintf(g_lv_expected_mods[g_lv_expected_count],
-                         sizeof(g_lv_expected_mods[0]), "%.63s", g_mod_names[i]);
+                         sizeof(g_lv_expected_mods[0]), "%.64s", g_mod_names[i]);
                 ++g_lv_expected_count;
             }
         }

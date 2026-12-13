@@ -41,6 +41,12 @@
 
 #define PILOT_TEXT_SLOTS_MAX 4u
 #define PILOT_LIST_ITEMS_MAX 16u
+#define PILOT_SUBITEM_MAX 16u
+#define PILOT_MODULE_CATALOG_MAX 64u
+#define PILOT_MODULE_ACTIVE_MAX 32u
+#define PILOT_MODULE_NAME_CAPACITY 65u
+#define PILOT_MANIFEST_CAPACITY 8192u
+#define PILOT_ROOT_MODULES_PER_PAGE 14u
 #define PILOT_PAGE_STACK_MAX 8u
 
 #define VIEW_VTABLE_SLOTS 32u
@@ -101,20 +107,78 @@ static PilotUiPage g_pilot_version_page = {
         sizeof(g_version_components) / sizeof(g_version_components[0]),
 };
 
+enum pilot_root_row_kind {
+    PILOT_ROOT_ROW_NONE = 0,
+    PILOT_ROOT_ROW_VERSION = 1,
+    PILOT_ROOT_ROW_MODULE = 2,
+    PILOT_ROOT_ROW_PREV_PAGE = 3,
+    PILOT_ROOT_ROW_NEXT_PAGE = 4,
+    PILOT_ROOT_ROW_ERROR = 5,
+    PILOT_ROOT_ROW_DEBUG_DUMMY = 6,
+};
+
+static PilotUiComponent g_manifest_error_components[] = {
+    {
+        .kind = PILOT_UI_COMP_TEXT,
+        .label = NULL,
+        .x = 48,
+        .y = 82,
+        .w = 544,
+        .h = 180,
+    },
+};
+
+static PilotUiPage g_manifest_error_page = {
+    .kind = PILOT_UI_PAGE_DETAIL,
+    .title = "modules.json Error",
+    .components = g_manifest_error_components,
+    .component_count =
+        sizeof(g_manifest_error_components) / sizeof(g_manifest_error_components[0]),
+};
+
+static PilotUiComponent g_debug_dummy_components[] = {
+    {
+        .kind = PILOT_UI_COMP_TEXT,
+        .label = NULL,
+        .x = 48,
+        .y = 82,
+        .w = 544,
+        .h = 180,
+    },
+};
+
+static PilotUiPage g_debug_dummy_page = {
+    .kind = PILOT_UI_PAGE_DETAIL,
+    .title = "Debug Dummy Module",
+    .components = g_debug_dummy_components,
+    .component_count =
+        sizeof(g_debug_dummy_components) / sizeof(g_debug_dummy_components[0]),
+};
+
 static PilotUiComponent g_root_components[PILOT_LIST_ITEMS_MAX];
-static PilotUiComponent g_module_detail_comps[PILOT_LIST_ITEMS_MAX][3];
-static PilotUiPage g_modules_detail_pages[PILOT_LIST_ITEMS_MAX];
-static char g_mod_names[PILOT_LIST_ITEMS_MAX][64];
-static char g_mod_titles[PILOT_LIST_ITEMS_MAX][64];
-static char g_mod_list_labels[PILOT_LIST_ITEMS_MAX][80];
-static char g_mod_status_bufs[PILOT_LIST_ITEMS_MAX][160];
-static char g_mod_desc_bufs[PILOT_LIST_ITEMS_MAX][256];
-static char g_mod_toggle_bufs[PILOT_LIST_ITEMS_MAX][48];
-static int g_mod_enabled[PILOT_LIST_ITEMS_MAX];
+static uint8_t g_root_row_kinds[PILOT_LIST_ITEMS_MAX];
+static int g_root_row_mod_idx[PILOT_LIST_ITEMS_MAX];
+static size_t g_root_page_index;
+static size_t g_root_page_count = 1u;
+static int g_debug_fill_enabled;
+static char g_debug_dummy_labels[PILOT_LIST_ITEMS_MAX][32];
+static int g_manifest_valid;
+static char g_manifest_io_buf[PILOT_MANIFEST_CAPACITY];
+
+static PilotUiComponent g_module_detail_comps[PILOT_MODULE_CATALOG_MAX][3];
+static PilotUiPage g_modules_detail_pages[PILOT_MODULE_CATALOG_MAX];
+static char g_mod_names[PILOT_MODULE_CATALOG_MAX][PILOT_MODULE_NAME_CAPACITY];
+static char g_mod_titles[PILOT_MODULE_CATALOG_MAX][64];
+static char g_mod_list_labels[PILOT_MODULE_CATALOG_MAX][80];
+static char g_mod_status_bufs[PILOT_MODULE_CATALOG_MAX][160];
+static char g_mod_desc_bufs[PILOT_MODULE_CATALOG_MAX][256];
+static char g_mod_toggle_bufs[PILOT_MODULE_CATALOG_MAX][48];
+static int g_mod_enabled[PILOT_MODULE_CATALOG_MAX];
 static int g_mods_loaded;
 static size_t g_mod_count;
 static char g_pilot_drive_letter = 'A';
 static char g_menu_title[64] = PILOT_MENU_TITLE_DEFAULT;
+static char g_menu_title_paged[96] = PILOT_MENU_TITLE_DEFAULT;
 
 static const PilotUiPage *build_root_page(void *user);
 
@@ -143,7 +207,7 @@ static void *g_active_293_ctrl;
 static int g_page_stack_depth;
 static const char *g_slot_strings[PILOT_TEXT_SLOTS_MAX];
 static const char *g_list_strings[PILOT_LIST_ITEMS_MAX];
-static const char *g_subitem_strings[PILOT_LIST_ITEMS_MAX];
+static const char *g_subitem_strings[PILOT_SUBITEM_MAX];
 static const PilotUiPage *g_detail_page = &g_pilot_version_page;
 static int g_pilot_detail_active;
 static int g_detail_has_toggle;
@@ -156,17 +220,17 @@ static void *g_status_text_sprite;
 static void *g_desc_text_sprite;
 
 typedef struct PilotModDescReg {
-    char module_name[64];
+    char module_name[PILOT_MODULE_NAME_CAPACITY];
     char desc[256];
     int active;
 } PilotModDescReg;
 
-static PilotModDescReg g_desc_registry[PILOT_LIST_ITEMS_MAX];
+static PilotModDescReg g_desc_registry[PILOT_MODULE_ACTIVE_MAX];
 static size_t g_desc_registry_count;
 static void *g_list_item_sprites[PILOT_LIST_ITEMS_MAX];
 
 typedef struct {
-    char module_name[64];
+    char module_name[PILOT_MODULE_NAME_CAPACITY];
     PilotUiOption *options;
     size_t count;
     const PilotUiLangTexts *langs;
@@ -175,12 +239,12 @@ typedef struct {
     void *lang_user;
 } PilotModOptReg;
 
-static PilotModOptReg g_opt_registry[PILOT_LIST_ITEMS_MAX];
+static PilotModOptReg g_opt_registry[PILOT_MODULE_ACTIVE_MAX];
 static size_t g_opt_registry_count;
-static PilotUiPage g_mod_opt_pages[PILOT_LIST_ITEMS_MAX];
-static PilotUiComponent g_mod_opt_comps[PILOT_LIST_ITEMS_MAX][PILOT_LIST_ITEMS_MAX];
-static char g_mod_opt_labels[PILOT_LIST_ITEMS_MAX][PILOT_LIST_ITEMS_MAX][80];
-static char g_mod_opt_values[PILOT_LIST_ITEMS_MAX][PILOT_LIST_ITEMS_MAX][48];
+static PilotUiPage g_mod_opt_pages[PILOT_MODULE_CATALOG_MAX];
+static PilotUiComponent g_active_opt_comps[PILOT_SUBITEM_MAX];
+static char g_active_opt_labels[PILOT_SUBITEM_MAX][80];
+static char g_active_opt_values[PILOT_SUBITEM_MAX][48];
 
 static void pilot_apply_pending_list_page(void);
 
@@ -195,18 +259,18 @@ static uint8_t g_stock_nonsetting_desc[APPFW_DESC_SIZE] __attribute__((aligned(1
 static uint8_t g_item_descs[PILOT_LIST_ITEMS_MAX][APPFW_ITEM_DESC_SIZE]
     __attribute__((aligned(16)));
 static uint8_t g_item_nonsetting_descs[PILOT_LIST_ITEMS_MAX]
-    [APPFW_DESC_SIZE + PILOT_LIST_ITEMS_MAX * APPFW_ITEM_ENTRY_SIZE]
+    [APPFW_DESC_SIZE + PILOT_SUBITEM_MAX * APPFW_ITEM_ENTRY_SIZE]
     __attribute__((aligned(16)));
 #ifndef PILOT_MODEL_FX30
 static struct tree_reg_entry g_item_tree_entries[PILOT_LIST_ITEMS_MAX]
     __attribute__((aligned(16)));
 #endif
-static uint8_t g_subitem_descs[PILOT_LIST_ITEMS_MAX][APPFW_ITEM_DESC_SIZE]
+static uint8_t g_subitem_descs[PILOT_SUBITEM_MAX][APPFW_ITEM_DESC_SIZE]
     __attribute__((aligned(16)));
-static uint8_t g_subitem_nonsetting_descs[PILOT_LIST_ITEMS_MAX][APPFW_DESC_SIZE]
+static uint8_t g_subitem_nonsetting_descs[PILOT_SUBITEM_MAX][APPFW_DESC_SIZE]
     __attribute__((aligned(16)));
 #ifndef PILOT_MODEL_FX30
-static struct tree_reg_entry g_subitem_tree_entries[PILOT_LIST_ITEMS_MAX]
+static struct tree_reg_entry g_subitem_tree_entries[PILOT_SUBITEM_MAX]
     __attribute__((aligned(16)));
 #endif
 
@@ -392,8 +456,11 @@ static void ensure_pilot_drive_letter(void)
     }
 }
 
-static int read_pilot_file_fsys(const char *path, char *buf, size_t cap)
+static int read_pilot_file_fsys_exact(const char *path, char *buf, size_t cap,
+                                      int *truncated_out)
 {
+    if (truncated_out)
+        *truncated_out = 0;
     if (!path || !buf || cap < 2)
         return 0;
 
@@ -411,15 +478,38 @@ static int read_pilot_file_fsys(const char *path, char *buf, size_t cap)
         return 0;
 
     size_t total = 0;
+    int read_error = 0;
     while (total + 1 < cap) {
         int n = f_read(h, buf + total, cap - 1 - total);
-        if (n <= 0)
+        if (n < 0) {
+            read_error = 1;
+            break;
+        }
+        if (n == 0)
             break;
         total += (size_t)n;
     }
-    f_close(h);
+    if (!read_error && total + 1 == cap) {
+        char extra = 0;
+        int more = f_read(h, &extra, 1);
+        if (more > 0) {
+            if (truncated_out)
+                *truncated_out = 1;
+        } else if (more < 0) {
+            read_error = 1;
+        }
+    }
+    if (f_close(h) != 0)
+        read_error = 1;
     buf[total] = '\0';
+    if (read_error || (truncated_out && *truncated_out))
+        return 0;
     return total > 0;
+}
+
+static int read_pilot_file_fsys(const char *path, char *buf, size_t cap)
+{
+    return read_pilot_file_fsys_exact(path, buf, cap, NULL);
 }
 
 static int format_modules_json(char *out, size_t cap)
@@ -483,23 +573,28 @@ static int write_pilot_file_fsys(const char *path, const char *data, size_t len)
     return ok;
 }
 
+#include "pilot_module_budget.inc"
+
 static int write_modules_json_fsys(void)
 {
-    char json[2048];
-    if (!format_modules_json(json, sizeof(json)))
+    if (!g_manifest_valid) {
+        ui_log("PILOT_UI_ERR manifest invalid; writeback blocked");
+        return 0;
+    }
+    if (!format_modules_json(g_manifest_io_buf, sizeof(g_manifest_io_buf)))
         return 0;
     char path[64];
     ensure_pilot_drive_letter();
     snprintf(path, sizeof(path), "%c:/pilot/modules.json", g_pilot_drive_letter);
-    return write_pilot_file_fsys(path, json, strlen(json));
+    return write_pilot_file_fsys(path, g_manifest_io_buf, strlen(g_manifest_io_buf));
 }
 
-static int read_modules_json_fsys(char *buf, size_t cap)
+static int read_modules_json_fsys_exact(char *buf, size_t cap, int *truncated_out)
 {
     char path[64];
     ensure_pilot_drive_letter();
     snprintf(path, sizeof(path), "%c:/pilot/modules.json", g_pilot_drive_letter);
-    return read_pilot_file_fsys(path, buf, cap);
+    return read_pilot_file_fsys_exact(path, buf, cap, truncated_out);
 }
 
 static _Atomic PilotMenuLang g_menu_lang = PILOT_LANG_EN;
@@ -585,15 +680,15 @@ static int read_module_meta_fsys(const char *module_name,
     if (!module_name)
         return 0;
 
-    char base[64];
-    snprintf(base, sizeof(base), "%.63s", module_name);
+    char base[PILOT_MODULE_NAME_CAPACITY];
+    snprintf(base, sizeof(base), "%.64s", module_name);
     size_t len = strlen(base);
     if (len >= 3 && strcmp(base + len - 3, ".so") == 0)
         base[len - 3] = '\0';
 
-    char base_no_pilot[64] = "";
+    char base_no_pilot[PILOT_MODULE_NAME_CAPACITY] = "";
     if (strncmp(base, "pilot_", 6) == 0)
-        snprintf(base_no_pilot, sizeof(base_no_pilot), "%.57s", base + 6);
+        snprintf(base_no_pilot, sizeof(base_no_pilot), "%.58s", base + 6);
 
     char base_nomodel[64];
     snprintf(base_nomodel, sizeof(base_nomodel), "%.63s", base);
@@ -624,7 +719,7 @@ static int read_module_meta_fsys(const char *module_name,
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (!names[i] || !names[i][0])
             continue;
-        snprintf(path, sizeof(path), "%c:/pilot/modules/%.63s/config.json",
+        snprintf(path, sizeof(path), "%c:/pilot/modules/%.64s/config.json",
                  g_pilot_drive_letter, names[i]);
         if (!read_pilot_file_fsys(path, json, sizeof(json)))
             continue;
@@ -651,70 +746,194 @@ static void load_menu_title_from_config(void)
     g_pilot_root_page.title = g_menu_title;
 }
 
-static void parse_modules_json(const char *json)
+static const char *parse_strict_module_name(const char *p,
+                                            char out[PILOT_MODULE_NAME_CAPACITY])
 {
-    g_mod_count = 0;
-    const char *p = json ? strstr(json, "\"modules\"") : NULL;
-    if (!p)
-        return;
-    p = strchr(p + 9, ':');
-    if (!p)
-        return;
+    p = skip_ws(p);
+    if (!p || *p != '"')
+        return NULL;
+    ++p;
+    size_t n = 0;
+    while (*p && *p != '"') {
+        unsigned char ch = (unsigned char)*p++;
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' ||
+              ch == '.'))
+            return NULL;
+        if (n + 1u >= PILOT_MODULE_NAME_CAPACITY)
+            return NULL;
+        out[n++] = (char)ch;
+    }
+    if (*p != '"' || n < 4u)
+        return NULL;
+    out[n] = '\0';
+    if (strcmp(out + n - 3u, ".so") != 0 || out[0] == '.' || strstr(out, ".."))
+        return NULL;
+    return p + 1;
+}
+
+/* Older cards may mix filenames and {name, enabled} entries. */
+static const char *parse_array_module(const char *p, char *name, int *enabled)
+{
+    *enabled = 1;
+    if (*p != '{')
+        return parse_strict_module_name(p, name);
+    int have_name = 0, have_enabled = 0;
+    for (;;) {
+        p = skip_ws(p + 1);
+        int is_name = strncmp(p, "\"name\"", 6) == 0;
+        if (!is_name && strncmp(p, "\"enabled\"", 9) != 0)
+            return NULL;
+        p = skip_ws(p + (is_name ? 6 : 9));
+        if (*p != ':')
+            return NULL;
+        p = skip_ws(p + 1);
+        if (is_name) {
+            if (have_name || !(p = parse_strict_module_name(p, name)))
+                return NULL;
+            have_name = 1;
+        } else {
+            if (have_enabled)
+                return NULL;
+            have_enabled = 1;
+            if (strncmp(p, "true", 4) == 0) {
+                p += 4;
+            } else if (strncmp(p, "false", 5) == 0) {
+                *enabled = 0;
+                p += 5;
+            } else {
+                return NULL;
+            }
+        }
+        p = skip_ws(p);
+        if (*p != ',')
+            return have_name && *p == '}' ? p + 1 : NULL;
+    }
+}
+
+static int parse_modules_json(const char *json)
+{
+    static char tmp_names[PILOT_MODULE_CATALOG_MAX][PILOT_MODULE_NAME_CAPACITY];
+    static int tmp_enabled[PILOT_MODULE_CATALOG_MAX];
+
+    if (!json)
+        return 0;
+    const char *p = skip_ws(json);
+    if (!p || *p != '{')
+        return 0;
+    ++p;
+    p = skip_ws(p);
+    if (strncmp(p, "\"modules\"", 9) != 0)
+        return 0;
+    p = skip_ws(p + 9);
+    if (*p != ':')
+        return 0;
     p = skip_ws(p + 1);
+
+    size_t count = 0u;
+    size_t enabled_count = 0u;
 
     if (*p == '[') {
         ++p;
-        while (g_mod_count < PILOT_LIST_ITEMS_MAX) {
+        p = skip_ws(p);
+        while (*p && *p != ']') {
+            if (count >= PILOT_MODULE_CATALOG_MAX)
+                return 0;
+            char name[PILOT_MODULE_NAME_CAPACITY];
+            int enabled;
+            p = parse_array_module(p, name, &enabled);
+            if (!p || (enabled && enabled_count >= PILOT_MODULE_ACTIVE_MAX))
+                return 0;
+            for (size_t i = 0; i < count; ++i) {
+                if (strcmp(tmp_names[i], name) == 0)
+                    return 0;
+            }
+            memcpy(tmp_names[count], name, sizeof(name));
+            tmp_enabled[count] = enabled;
+            ++count;
+            enabled_count += enabled;
+
             p = skip_ws(p);
-            if (!p || *p == ']' || *p == '\0')
-                break;
             if (*p == ',') {
                 ++p;
+                p = skip_ws(p);
+                if (*p == ']')
+                    return 0;
                 continue;
             }
-            const char *next =
-                parse_json_str(p, g_mod_names[g_mod_count],
-                               sizeof(g_mod_names[g_mod_count]));
-            if (!next)
-                break;
-            g_mod_enabled[g_mod_count] = 1;
-            ++g_mod_count;
-            p = next;
+            break;
         }
+        if (*p != ']')
+            return 0;
+        ++p;
     } else if (*p == '{') {
         ++p;
-        while (g_mod_count < PILOT_LIST_ITEMS_MAX) {
+        p = skip_ws(p);
+        while (*p && *p != '}') {
+            if (count >= PILOT_MODULE_CATALOG_MAX)
+                return 0;
+            char name[PILOT_MODULE_NAME_CAPACITY];
+            p = parse_strict_module_name(p, name);
+            if (!p)
+                return 0;
+            for (size_t i = 0; i < count; ++i) {
+                if (strcmp(tmp_names[i], name) == 0)
+                    return 0;
+            }
             p = skip_ws(p);
-            if (!p || *p == '}' || *p == '\0')
-                break;
+            if (*p != ':')
+                return 0;
+            p = skip_ws(p + 1);
+            int en = 0;
+            if (strncmp(p, "true", 4) == 0) {
+                en = 1;
+                p += 4;
+            } else if (strncmp(p, "false", 5) == 0) {
+                en = 0;
+                p += 5;
+            } else {
+                return 0;
+            }
+            if (en) {
+                if (enabled_count >= PILOT_MODULE_ACTIVE_MAX)
+                    return 0;
+                ++enabled_count;
+            }
+            memcpy(tmp_names[count], name, sizeof(name));
+            tmp_enabled[count] = en;
+            ++count;
+
+            p = skip_ws(p);
             if (*p == ',') {
                 ++p;
+                p = skip_ws(p);
+                if (*p == '}')
+                    return 0;
                 continue;
             }
-            const char *next =
-                parse_json_str(p, g_mod_names[g_mod_count],
-                               sizeof(g_mod_names[g_mod_count]));
-            if (!next)
-                break;
-            next = skip_ws(next);
-            if (!next || *next != ':')
-                break;
-            next = skip_ws(next + 1);
-            int en = 0;
-            if (strncmp(next, "true", 4) == 0) {
-                en = 1;
-                next += 4;
-            } else if (strncmp(next, "false", 5) == 0) {
-                en = 0;
-                next += 5;
-            } else {
-                break;
-            }
-            g_mod_enabled[g_mod_count] = en;
-            ++g_mod_count;
-            p = next;
+            break;
         }
+        if (*p != '}')
+            return 0;
+        ++p;
+    } else {
+        return 0;
     }
+
+    p = skip_ws(p);
+    if (*p != '}')
+        return 0;
+    p = skip_ws(p + 1);
+    if (*p != '\0')
+        return 0;
+
+    for (size_t i = 0; i < count; ++i) {
+        memcpy(g_mod_names[i], tmp_names[i], sizeof(g_mod_names[i]));
+        g_mod_enabled[i] = tmp_enabled[i];
+    }
+    g_mod_count = count;
+    g_manifest_valid = 1;
+    return 1;
 }
 
 static void format_default_module_title(const char *module_name,
@@ -803,7 +1022,7 @@ static void format_list_label_truncated(char *dst, size_t cap,
 
 static void refresh_module_ui_strings(size_t i)
 {
-    if (i >= PILOT_LIST_ITEMS_MAX)
+    if (i >= PILOT_MODULE_CATALOG_MAX)
         return;
     const PilotMenuStrings *s = ui_str();
     const char *tag = g_mod_enabled[i] ? "[_ON]" : "[OFF]";
@@ -823,8 +1042,14 @@ static PilotModOptReg *find_module_opt_reg(const char *module_name);
 static PilotModDescReg *find_module_desc_reg(const char *module_name);
 static const PilotUiPage *build_module_opt_list_page(void *user);
 static void on_lang_option_changed(PilotUiOption *opt, void *user);
+#ifdef PILOT_MENU_DEBUG_FILL
+static void on_debug_fill_changed(PilotUiOption *opt, void *user);
+#define MENU_OPTION_COUNT 2u
+#else
+#define MENU_OPTION_COUNT 1u
+#endif
 
-static PilotUiOption g_menu_ui_options[1] = {
+static PilotUiOption g_menu_ui_options[2] = {
     {
         .label = "Language",
         .kind = PILOT_UI_OPT_ENUM,
@@ -833,45 +1058,78 @@ static PilotUiOption g_menu_ui_options[1] = {
         .choice_count = PILOT_LANG_COUNT,
         .on_change = on_lang_option_changed,
     },
+#ifdef PILOT_MENU_DEBUG_FILL
+    {
+        .label = "Debug: Fill 64 Mods",
+        .kind = PILOT_UI_OPT_BOOL,
+        .value = 0,
+        .on_change = on_debug_fill_changed,
+    },
+#endif
 };
 
-static const PilotUiOptionText k_menu_ui_en_texts[1] = {
+static const PilotUiOptionText k_menu_ui_en_texts[2] = {
     { .label = "Language", .choices = k_pilot_lang_names },
+#ifdef PILOT_MENU_DEBUG_FILL
+    { .label = "Debug: Fill 64 Mods" },
+#endif
 };
 
-static const PilotUiOptionText k_menu_ui_zh_texts[1] = {
+static const PilotUiOptionText k_menu_ui_zh_texts[2] = {
     { .label = "语言", .choices = k_pilot_lang_names },
+#ifdef PILOT_MENU_DEBUG_FILL
+    { .label = "调试: 填充至 64 项" },
+#endif
 };
 
 static const PilotUiLangTexts k_menu_ui_langs[PILOT_LANG_COUNT] = {
     [PILOT_LANG_EN] = {
         .language = "en",
         .items = k_menu_ui_en_texts,
-        .item_count = 1u,
+        .item_count = MENU_OPTION_COUNT,
     },
     [PILOT_LANG_ZH] = {
         .language = "zh",
         .items = k_menu_ui_zh_texts,
-        .item_count = 1u,
+        .item_count = MENU_OPTION_COUNT,
     },
 };
 
 static const PilotUiMenuSpec k_menu_ui_spec = {
     .struct_size = sizeof(PilotUiMenuSpec),
     .options = g_menu_ui_options,
-    .option_count = 1u,
+    .option_count = MENU_OPTION_COUNT,
     .langs = k_menu_ui_langs,
     .lang_count = PILOT_LANG_COUNT,
 };
+
+#ifdef PILOT_MENU_DEBUG_FILL
+static void on_debug_fill_changed(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    g_debug_fill_enabled = (opt && opt->value != 0) ? 1 : 0;
+    char msg[72];
+    snprintf(msg, sizeof(msg), "PILOT_UI_DEBUG_FILL enabled=%d mods=%zu",
+             g_debug_fill_enabled, g_mod_count);
+    ui_log(msg);
+}
+
+#endif
 
 static void refresh_all_ui_language(void)
 {
     const PilotMenuStrings *s = ui_str();
     g_pilot_version_page.title = s->version_title;
+    g_manifest_error_page.title = s->manifest_error_title;
+    g_manifest_error_components[0].label = s->manifest_error_desc;
+    g_debug_dummy_page.title = s->debug_dummy_title;
+    g_debug_dummy_components[0].label = s->debug_dummy_desc;
     g_menu_ui_options[0].value = (int32_t)g_menu_lang;
-    if (g_pilot_root_page.component_count > 0u)
-        g_root_components[0].label = s->version_title;
-    for (size_t i = 0; i < g_mod_count && i + 1u < PILOT_LIST_ITEMS_MAX; ++i) {
+#ifdef PILOT_MENU_DEBUG_FILL
+    g_menu_ui_options[1].value = g_debug_fill_enabled ? 1 : 0;
+#endif
+
+    for (size_t i = 0; i < g_mod_count && i < PILOT_MODULE_CATALOG_MAX; ++i) {
         char meta_title[64];
         char meta_desc[256];
         if (read_module_meta_fsys(g_mod_names[i],
@@ -901,19 +1159,44 @@ static void refresh_all_ui_language(void)
         if (dreg && dreg->active)
             snprintf(g_mod_desc_bufs[i], sizeof(g_mod_desc_bufs[i]), "%s", dreg->desc);
         refresh_module_ui_strings(i);
-        g_root_components[i + 1u].value =
-            g_mod_enabled[i] ? s->toggle_on : s->toggle_off;
+    }
+
+    for (size_t row = 0; row < g_pilot_root_page.component_count && row < PILOT_LIST_ITEMS_MAX; ++row) {
+        switch (g_root_row_kinds[row]) {
+        case PILOT_ROOT_ROW_VERSION:
+            g_root_components[row].label = s->version_title;
+            break;
+        case PILOT_ROOT_ROW_PREV_PAGE:
+            g_root_components[row].label = s->prev_page;
+            break;
+        case PILOT_ROOT_ROW_NEXT_PAGE:
+            g_root_components[row].label = s->next_page;
+            break;
+        case PILOT_ROOT_ROW_ERROR:
+            g_root_components[row].label = s->manifest_error_title;
+            break;
+        case PILOT_ROOT_ROW_MODULE: {
+            int mi = g_root_row_mod_idx[row];
+            if (mi >= 0 && (size_t)mi < g_mod_count) {
+                g_root_components[row].value =
+                    g_mod_enabled[mi] ? s->toggle_on : s->toggle_off;
+            }
+            break;
+        }
+        default:
+            break;
+        }
     }
 }
 
 static void dispatch_lang_change_callbacks(PilotMenuLang lang)
 {
-    PilotUiLangChangeFn cbs[PILOT_LIST_ITEMS_MAX];
-    void *users[PILOT_LIST_ITEMS_MAX];
+    PilotUiLangChangeFn cbs[PILOT_MODULE_ACTIVE_MAX];
+    void *users[PILOT_MODULE_ACTIVE_MAX];
     size_t cb_count = 0u;
 
     pthread_mutex_lock(&g_lock);
-    for (size_t i = 0; i < g_opt_registry_count && cb_count < PILOT_LIST_ITEMS_MAX; ++i) {
+    for (size_t i = 0; i < g_opt_registry_count && cb_count < PILOT_MODULE_ACTIVE_MAX; ++i) {
         if (g_opt_registry[i].on_lang_change) {
             cbs[cb_count] = g_opt_registry[i].on_lang_change;
             users[cb_count] = g_opt_registry[i].lang_user;
@@ -952,25 +1235,76 @@ static void on_lang_option_changed(PilotUiOption *opt, void *user)
     ui_log(msg);
 }
 
+static void prepare_module_pages(size_t i)
+{
+    if (i >= PILOT_MODULE_CATALOG_MAX)
+        return;
+    refresh_module_ui_strings(i);
+
+    g_module_detail_comps[i][0] = (PilotUiComponent){
+        .kind = PILOT_UI_COMP_TEXT,
+        .label = g_mod_status_bufs[i],
+        .x = 48,
+        .y = 74,
+        .w = 544,
+        .h = 72,
+    };
+    g_module_detail_comps[i][1] = (PilotUiComponent){
+        .kind = PILOT_UI_COMP_TEXT,
+        .label = g_mod_desc_bufs[i],
+        .x = 48,
+        .y = 154,
+        .w = 544,
+        .h = 120,
+    };
+    g_module_detail_comps[i][2] = (PilotUiComponent){
+        .kind = PILOT_UI_COMP_TOGGLE,
+        .label = g_mod_toggle_bufs[i],
+        .x = 179,
+        .y = 288,
+        .w = 282,
+        .h = 54,
+    };
+    g_modules_detail_pages[i] = (PilotUiPage){
+        .kind = PILOT_UI_PAGE_DETAIL,
+        .title = g_mod_titles[i],
+        .components = g_module_detail_comps[i],
+        .component_count = 3u,
+        .user_data = (void *)(uintptr_t)i,
+    };
+    g_mod_opt_pages[i] = (PilotUiPage){
+        .kind = PILOT_UI_PAGE_LIST,
+        .title = g_mod_titles[i],
+        .components = g_active_opt_comps,
+        .component_count = 0u,
+        .build_dynamic = build_module_opt_list_page,
+        .user_data = (void *)(uintptr_t)i,
+    };
+}
+
 static const PilotUiPage *build_root_page(void *user)
 {
     (void)user;
     const PilotMenuStrings *s = ui_str();
     g_pilot_version_page.title = s->version_title;
-    if (!g_mods_loaded) {
-        char json[2048];
-        if (read_modules_json_fsys(json, sizeof(json))) {
-            parse_modules_json(json);
-            if (g_mod_count > 0)
-                g_mods_loaded = 1;
-        } else {
-            g_mod_count = 0;
-        }
+    g_manifest_error_page.title = s->manifest_error_title;
+    g_manifest_error_components[0].label = s->manifest_error_desc;
+    g_debug_dummy_page.title = s->debug_dummy_title;
+    g_debug_dummy_components[0].label = s->debug_dummy_desc;
 
-        if (g_mod_count == 0) {
-            snprintf(g_mod_names[0], sizeof(g_mod_names[0]), "pilot_menu_ui.so");
-            g_mod_enabled[0] = 1;
-            g_mod_count = 1;
+    if (!g_mods_loaded) {
+        int truncated = 0;
+        g_manifest_io_buf[0] = '\0';
+        g_manifest_valid = 0;
+        g_mod_count = 0;
+        if (!read_modules_json_fsys_exact(g_manifest_io_buf, sizeof(g_manifest_io_buf), &truncated)) {
+            ui_log(truncated ? "PILOT_UI_ERR modules.json too large; write blocked"
+                             : "PILOT_UI_ERR modules.json unreadable; write blocked");
+        } else if (!parse_modules_json(g_manifest_io_buf) || !g_mod_count) {
+            g_manifest_valid = 0;
+            ui_log("PILOT_UI_ERR modules.json invalid or empty; write blocked");
+        } else {
+            g_mods_loaded = 1;
         }
         for (size_t i = 0; i < g_mod_count; ++i) {
             read_module_meta_fsys(g_mod_names[i],
@@ -990,96 +1324,128 @@ static const PilotUiPage *build_root_page(void *user)
         }
     }
 
-    /* Ensure any module that registered options dynamically (e.g. when
-     * modules.json wasn't mounted yet at early init) appears in the root list. */
-    for (size_t r = 0; r < g_opt_registry_count && g_mod_count < PILOT_LIST_ITEMS_MAX - 1u; ++r) {
-        const char *rname = g_opt_registry[r].module_name;
-        if (!rname[0])
-            continue;
-        int found = 0;
-        for (size_t i = 0; i < g_mod_count; ++i) {
-            if (strcmp(g_mod_names[i], rname) == 0 ||
-                (strncmp(g_mod_names[i], "pilot_menu_ui", 13) == 0 &&
-                 strncmp(rname, "pilot_menu_ui", 13) == 0)) {
-                found = 1;
-                break;
-            }
-        }
-        if (!found) {
-            size_t idx = g_mod_count++;
-            snprintf(g_mod_names[idx], sizeof(g_mod_names[idx]), "%.63s", rname);
-            g_mod_enabled[idx] = 1;
-            g_mod_titles[idx][0] = '\0';
-            g_mod_desc_bufs[idx][0] = '\0';
-            format_default_module_title(g_mod_names[idx],
-                                        g_mod_titles[idx],
-                                        sizeof(g_mod_titles[idx]));
-            snprintf(g_mod_desc_bufs[idx], sizeof(g_mod_desc_bufs[idx]),
-                     "%s", s->no_description);
-            PilotModDescReg *dreg = find_module_desc_reg(g_mod_names[idx]);
-            if (dreg && dreg->active)
-                snprintf(g_mod_desc_bufs[idx], sizeof(g_mod_desc_bufs[idx]),
-                         "%s", dreg->desc);
+    /* Registrations supply controls, only the manifest determines membership. */
+    for (size_t r = 0; r < PILOT_LIST_ITEMS_MAX; ++r) {
+        g_root_row_kinds[r] = PILOT_ROOT_ROW_NONE;
+        g_root_row_mod_idx[r] = -1;
+    }
+
+    size_t count = 0u;
+    if (!g_manifest_valid) {
+        g_root_page_count = 1u;
+        g_root_page_index = 0u;
+        g_root_row_kinds[count] = PILOT_ROOT_ROW_VERSION;
+        g_root_components[count++] = (PilotUiComponent){
+            .kind = PILOT_UI_COMP_SUBMENU,
+            .label = s->version_title,
+            .target_page = &g_pilot_version_page,
+        };
+        g_root_row_kinds[count] = PILOT_ROOT_ROW_ERROR;
+        g_root_components[count++] = (PilotUiComponent){
+            .kind = PILOT_UI_COMP_SUBMENU,
+            .label = s->manifest_error_title,
+            .target_page = &g_manifest_error_page,
+        };
+        snprintf(g_menu_title_paged, sizeof(g_menu_title_paged), "%.63s", g_menu_title);
+        g_pilot_root_page.component_count = count;
+        return &g_pilot_root_page;
+    }
+
+    size_t total_items = g_debug_fill_enabled ? PILOT_MODULE_CATALOG_MAX : g_mod_count;
+    if (total_items < g_mod_count)
+        total_items = g_mod_count;
+
+    if (total_items <= PILOT_LIST_ITEMS_MAX - 1u) {
+        g_root_page_count = 1u;
+        g_root_page_index = 0u;
+    } else {
+        g_root_page_count =
+            (total_items + PILOT_ROOT_MODULES_PER_PAGE - 1u) /
+            PILOT_ROOT_MODULES_PER_PAGE;
+        if (g_root_page_index >= g_root_page_count)
+            g_root_page_index = g_root_page_count - 1u;
+    }
+
+    if (g_root_page_count > 1u) {
+        snprintf(g_menu_title_paged, sizeof(g_menu_title_paged), "%.63s (%u/%u)",
+                 g_menu_title, (unsigned)(g_root_page_index + 1u),
+                 (unsigned)g_root_page_count);
+    } else {
+        snprintf(g_menu_title_paged, sizeof(g_menu_title_paged), "%.63s", g_menu_title);
+    }
+
+    size_t start_idx = 0u;
+    size_t end_idx = total_items;
+    if (g_root_page_count == 1u) {
+        g_root_row_kinds[count] = PILOT_ROOT_ROW_VERSION;
+        g_root_components[count++] = (PilotUiComponent){
+            .kind = PILOT_UI_COMP_SUBMENU,
+            .label = s->version_title,
+            .target_page = &g_pilot_version_page,
+        };
+    } else {
+        start_idx = g_root_page_index * PILOT_ROOT_MODULES_PER_PAGE;
+        end_idx = start_idx + PILOT_ROOT_MODULES_PER_PAGE;
+        if (end_idx > total_items)
+            end_idx = total_items;
+
+        if (g_root_page_index == 0u) {
+            g_root_row_kinds[count] = PILOT_ROOT_ROW_VERSION;
+            g_root_components[count++] = (PilotUiComponent){
+                .kind = PILOT_UI_COMP_SUBMENU,
+                .label = s->version_title,
+                .target_page = &g_pilot_version_page,
+            };
+        } else {
+            g_root_row_kinds[count] = PILOT_ROOT_ROW_PREV_PAGE;
+            g_root_components[count++] = (PilotUiComponent){
+                .kind = PILOT_UI_COMP_SUBMENU,
+                .label = s->prev_page,
+                .value = "<",
+                .target_page = NULL,
+            };
         }
     }
 
-    size_t count = 0;
-    g_root_components[count++] = (PilotUiComponent){
-        .kind = PILOT_UI_COMP_SUBMENU,
-        .label = s->version_title,
-        .target_page = &g_pilot_version_page,
-    };
+    for (size_t i = start_idx; i < end_idx && count < PILOT_LIST_ITEMS_MAX; ++i) {
+        if (i < g_mod_count) {
+            prepare_module_pages(i);
+            PilotModOptReg *reg = find_module_opt_reg(g_mod_names[i]);
+            g_root_row_kinds[count] = PILOT_ROOT_ROW_MODULE;
+            g_root_row_mod_idx[count] = (int)i;
+            g_root_components[count++] = (PilotUiComponent){
+                .kind = PILOT_UI_COMP_SUBMENU,
+                .label = g_mod_list_labels[i],
+                .value = g_mod_enabled[i] ? s->toggle_on : s->toggle_off,
+                .target_page = (reg && reg->count > 0u)
+                                   ? &g_mod_opt_pages[i]
+                                   : &g_modules_detail_pages[i],
+            };
+        } else {
+            size_t dummy_num = (i - g_mod_count) + 1u;
+            snprintf(g_debug_dummy_labels[count],
+                     sizeof(g_debug_dummy_labels[count]),
+                     "Debug Mod %02u", (unsigned)dummy_num);
+            g_root_row_kinds[count] = PILOT_ROOT_ROW_DEBUG_DUMMY;
+            g_root_row_mod_idx[count] = -1;
+            g_root_components[count] = (PilotUiComponent){
+                .kind = PILOT_UI_COMP_SUBMENU,
+                .label = g_debug_dummy_labels[count],
+                .value = "DBG",
+                .target_page = &g_debug_dummy_page,
+            };
+            ++count;
+        }
+    }
 
-    for (size_t i = 0; i < g_mod_count && count < PILOT_LIST_ITEMS_MAX; ++i) {
-        refresh_module_ui_strings(i);
-
-        g_module_detail_comps[i][0] = (PilotUiComponent){
-            .kind = PILOT_UI_COMP_TEXT,
-            .label = g_mod_status_bufs[i],
-            .x = 48,
-            .y = 74,
-            .w = 544,
-            .h = 72,
-        };
-        g_module_detail_comps[i][1] = (PilotUiComponent){
-            .kind = PILOT_UI_COMP_TEXT,
-            .label = g_mod_desc_bufs[i],
-            .x = 48,
-            .y = 154,
-            .w = 544,
-            .h = 120,
-        };
-        g_module_detail_comps[i][2] = (PilotUiComponent){
-            .kind = PILOT_UI_COMP_TOGGLE,
-            .label = g_mod_toggle_bufs[i],
-            .x = 179,
-            .y = 288,
-            .w = 282,
-            .h = 54,
-        };
-        g_modules_detail_pages[i] = (PilotUiPage){
-            .kind = PILOT_UI_PAGE_DETAIL,
-            .title = g_mod_titles[i],
-            .components = g_module_detail_comps[i],
-            .component_count = 3u,
-            .user_data = (void *)(uintptr_t)i,
-        };
-        g_mod_opt_pages[i] = (PilotUiPage){
-            .kind = PILOT_UI_PAGE_LIST,
-            .title = g_mod_titles[i],
-            .components = g_mod_opt_comps[i],
-            .component_count = 0u,
-            .build_dynamic = build_module_opt_list_page,
-            .user_data = (void *)(uintptr_t)i,
-        };
-        PilotModOptReg *reg = find_module_opt_reg(g_mod_names[i]);
+    if (g_root_page_count > 1u && g_root_page_index + 1u < g_root_page_count &&
+        count < PILOT_LIST_ITEMS_MAX) {
+        g_root_row_kinds[count] = PILOT_ROOT_ROW_NEXT_PAGE;
         g_root_components[count++] = (PilotUiComponent){
             .kind = PILOT_UI_COMP_SUBMENU,
-            .label = g_mod_list_labels[i],
-            .value = g_mod_enabled[i] ? s->toggle_on : s->toggle_off,
-            .target_page = (reg && reg->count > 0u)
-                               ? &g_mod_opt_pages[i]
-                               : &g_modules_detail_pages[i],
+            .label = s->next_page,
+            .value = NULL,
+            .target_page = NULL,
         };
     }
 
@@ -1126,10 +1492,10 @@ static PilotStatus register_menu_locked(const char *module_name,
 {
     PilotModOptReg *reg = find_module_opt_reg(module_name);
     if (!reg) {
-        if (g_opt_registry_count >= PILOT_LIST_ITEMS_MAX)
+        if (g_opt_registry_count >= PILOT_MODULE_ACTIVE_MAX)
             return PILOT_STATUS_RANGE;
         reg = &g_opt_registry[g_opt_registry_count++];
-        snprintf(reg->module_name, sizeof(reg->module_name), "%.63s",
+        snprintf(reg->module_name, sizeof(reg->module_name), "%.64s",
                  module_name);
     }
     reg->options = spec->options;
@@ -1234,12 +1600,12 @@ PilotStatus pilot_ui_set_module_desc_v1(const char *module_name,
             pthread_mutex_unlock(&g_lock);
             return PILOT_STATUS_OK;
         }
-        if (g_desc_registry_count >= PILOT_LIST_ITEMS_MAX) {
+        if (g_desc_registry_count >= PILOT_MODULE_ACTIVE_MAX) {
             pthread_mutex_unlock(&g_lock);
             return PILOT_STATUS_RANGE;
         }
         reg = &g_desc_registry[g_desc_registry_count++];
-        snprintf(reg->module_name, sizeof(reg->module_name), "%.63s",
+        snprintf(reg->module_name, sizeof(reg->module_name), "%.64s",
                  module_name);
     }
 
@@ -1451,28 +1817,28 @@ static const PilotUiPage *build_module_opt_list_page(void *user)
 
     /* Rows 0..opt_cnt-1: Active options or nested submenu entries */
     if (opts) {
-        size_t lim = (g_opt_sub_depth == 0) ? (PILOT_LIST_ITEMS_MAX - 1u) : PILOT_LIST_ITEMS_MAX;
+        size_t lim = (g_opt_sub_depth == 0) ? (PILOT_SUBITEM_MAX - 1u) : PILOT_SUBITEM_MAX;
         for (size_t k = 0; k < opt_cnt && count < lim; ++k) {
             PilotOptionText text = pilot_resolve_option_text(mod_idx, k, &opts[k]);
             const char *lbl = text.label ? text.label : s->option_default;
-            format_list_label_truncated(g_mod_opt_labels[mod_idx][count],
-                                        sizeof(g_mod_opt_labels[mod_idx][count]),
+            format_list_label_truncated(g_active_opt_labels[count],
+                                        sizeof(g_active_opt_labels[count]),
                                         NULL, lbl, PILOT_LIST_TITLE_MAX_COLS);
             if (opts[k].kind == PILOT_UI_OPT_SUBMENU) {
-                g_mod_opt_comps[mod_idx][count] = (PilotUiComponent){
+                g_active_opt_comps[count] = (PilotUiComponent){
                     .kind = PILOT_UI_COMP_TOGGLE,
-                    .label = g_mod_opt_labels[mod_idx][count],
+                    .label = g_active_opt_labels[count],
                     .value = NULL,
                 };
             } else {
-                format_option_list_value(g_mod_opt_values[mod_idx][count],
-                                         sizeof(g_mod_opt_values[mod_idx][count]),
+                format_option_list_value(g_active_opt_values[count],
+                                         sizeof(g_active_opt_values[count]),
                                          mod_idx, k,
                                          &opts[k]);
-                g_mod_opt_comps[mod_idx][count] = (PilotUiComponent){
+                g_active_opt_comps[count] = (PilotUiComponent){
                     .kind = PILOT_UI_COMP_TOGGLE,
-                    .label = g_mod_opt_labels[mod_idx][count],
-                    .value = g_mod_opt_values[mod_idx][count],
+                    .label = g_active_opt_labels[count],
+                    .value = g_active_opt_values[count],
                 };
             }
             ++count;
@@ -1480,13 +1846,13 @@ static const PilotUiPage *build_module_opt_list_page(void *user)
     }
 
     /* At module top level (depth 0), append Module Info & Enable Switch */
-    if (g_opt_sub_depth == 0 && count < PILOT_LIST_ITEMS_MAX) {
-        snprintf(g_mod_opt_labels[mod_idx][count],
-                 sizeof(g_mod_opt_labels[mod_idx][count]),
+    if (g_opt_sub_depth == 0 && count < PILOT_SUBITEM_MAX) {
+        snprintf(g_active_opt_labels[count],
+                 sizeof(g_active_opt_labels[count]),
                  "%s", s->module_info_switch);
-        g_mod_opt_comps[mod_idx][count] = (PilotUiComponent){
+        g_active_opt_comps[count] = (PilotUiComponent){
             .kind = PILOT_UI_COMP_SUBMENU,
-            .label = g_mod_opt_labels[mod_idx][count],
+            .label = g_active_opt_labels[count],
             .value = g_mod_enabled[mod_idx] ? s->toggle_on : s->toggle_off,
             .target_page = &g_modules_detail_pages[mod_idx],
         };
@@ -1498,7 +1864,7 @@ static const PilotUiPage *build_module_opt_list_page(void *user)
         (g_opt_sub_depth > 0 && g_opt_sub_titles[g_opt_sub_depth - 1])
             ? g_opt_sub_titles[g_opt_sub_depth - 1]
             : g_mod_titles[mod_idx];
-    g_mod_opt_pages[mod_idx].components = g_mod_opt_comps[mod_idx];
+    g_mod_opt_pages[mod_idx].components = g_active_opt_comps;
     g_mod_opt_pages[mod_idx].component_count = count;
     g_mod_opt_pages[mod_idx].user_data = (void *)(uintptr_t)mod_idx;
     return &g_mod_opt_pages[mod_idx];
@@ -1640,9 +2006,11 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
 #endif
     for (uint32_t i = 0; i < PILOT_LIST_ITEMS_MAX; ++i) {
         g_list_strings[i] = "";
-        g_subitem_strings[i] = "";
         g_list_val_strings[i] = NULL;
         g_list_val_sprites[i] = NULL;
+    }
+    for (uint32_t i = 0; i < PILOT_SUBITEM_MAX; ++i) {
+        g_subitem_strings[i] = "";
     }
     if (!page) {
         *(uint32_t *)(g_desc + APPFW_DESC_COUNT_OFF) = 0u;
@@ -1697,8 +2065,8 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
         size_t sub_count = 0u;
         if (sub && sub->kind == PILOT_UI_PAGE_LIST) {
             sub_count = sub->component_count;
-            if (sub_count > PILOT_LIST_ITEMS_MAX)
-                sub_count = PILOT_LIST_ITEMS_MAX;
+            if (sub_count > PILOT_SUBITEM_MAX)
+                sub_count = PILOT_SUBITEM_MAX;
             for (size_t j = 0; j < sub_count; ++j) {
                 const PilotUiComponent *sc = &sub->components[j];
                 g_subitem_strings[j] = sc->label ? sc->label : "";
@@ -1748,7 +2116,7 @@ static void bind_list_page_to_layout(const PilotUiPage *page)
 
 #include "pilot_lv_ui.inc"
 
-#define PILOT_RID_OVERRIDES_MAX 16u
+#define PILOT_RID_OVERRIDES_MAX 32u
 
 typedef struct {
     uint32_t rid;
@@ -1835,7 +2203,12 @@ static void pilot_set_string_rid_hook(void *sprite, uint32_t rid)
             return;
         }
         if (rid == PILOT_RID_MENU_LABEL) {
-            g_orig_set_string_cstr(sprite, g_menu_title);
+            const char *t =
+                (g_in_pilot_293 && g_active_page == &g_pilot_root_page &&
+                 g_root_page_count > 1u)
+                    ? g_menu_title_paged
+                    : g_menu_title;
+            g_orig_set_string_cstr(sprite, t);
             return;
         }
         if (rid == PILOT_RID_PAGE_TITLE) {
@@ -1888,7 +2261,7 @@ static void pilot_set_string_rid_hook(void *sprite, uint32_t rid)
             return;
         }
         if (rid >= PILOT_RID_SUBITEM_BASE &&
-            rid < PILOT_RID_SUBITEM_BASE + PILOT_LIST_ITEMS_MAX) {
+            rid < PILOT_RID_SUBITEM_BASE + PILOT_SUBITEM_MAX) {
             const char *s = g_subitem_strings[rid - PILOT_RID_SUBITEM_BASE];
             g_orig_set_string_cstr(sprite, s ? s : "");
             return;
@@ -1955,11 +2328,18 @@ static const PilotUiPage *resolve_detail_page_from_menu(int *is_pilot_ctx)
         const PilotUiComponent *c = &active->components[idx];
         if (c->target_page)
             return resolve_page(c->target_page);
-        if (active == &g_pilot_root_page) {
-            if (idx == 0)
+        if (active == &g_pilot_root_page && idx < PILOT_LIST_ITEMS_MAX) {
+            if (g_root_row_kinds[idx] == PILOT_ROOT_ROW_VERSION)
                 return &g_pilot_version_page;
-            if (idx - 1 < g_mod_count)
-                return &g_modules_detail_pages[idx - 1];
+            if (g_root_row_kinds[idx] == PILOT_ROOT_ROW_ERROR)
+                return &g_manifest_error_page;
+            if (g_root_row_kinds[idx] == PILOT_ROOT_ROW_DEBUG_DUMMY)
+                return &g_debug_dummy_page;
+            if (g_root_row_kinds[idx] == PILOT_ROOT_ROW_MODULE) {
+                int mi = g_root_row_mod_idx[idx];
+                if (mi >= 0 && (size_t)mi < g_mod_count)
+                    return &g_modules_detail_pages[mi];
+            }
         }
     }
     return &g_pilot_version_page;
@@ -2310,6 +2690,7 @@ static void reset_pilot_293_state(void)
     pilot_clear_list_return();
     g_page_stack_depth = 0;
     g_opt_sub_depth = 0;
+    g_root_page_index = 0u;
     g_active_page = &g_pilot_root_page;
     g_pending_list_page = NULL;
     g_active_293_view = NULL;
@@ -2333,7 +2714,7 @@ static int is_pilot_item_id(uint32_t id)
     return (id >= PILOT_ITEM_ID_BASE &&
             id < PILOT_ITEM_ID_BASE + PILOT_LIST_ITEMS_MAX) ||
            (id >= PILOT_SUBITEM_ID_BASE &&
-            id < PILOT_SUBITEM_ID_BASE + PILOT_LIST_ITEMS_MAX);
+            id < PILOT_SUBITEM_ID_BASE + PILOT_SUBITEM_MAX);
 }
 
 /* Component-owned ENTER: the native confirm decides branch-vs-leaf purely via
@@ -2368,7 +2749,7 @@ static int pilot_reopen_opt_page(void *ctrl, size_t mod_idx, uint32_t focus_item
     return 1;
 }
 
-static int pilot_pop_to_root_list(void *ctrl)
+static int pilot_reopen_root_page(void *ctrl, uint32_t focus_item)
 {
     if (!ctrl || !g_appfw_base)
         return 0;
@@ -2381,15 +2762,20 @@ static int pilot_pop_to_root_list(void *ctrl)
     g_pending_list_page = &g_pilot_root_page;
     g_page_stack_depth = 0;
     g_return_list_page = &g_pilot_root_page;
-    g_return_list_item = g_saved_root_item;
+    g_return_list_item = focus_item;
     g_return_list_pending = 1;
 
     uint32_t a[4] = { PILOT_LIST_SCREEN_ID, 0u, 0u, 0u };
     uint32_t b[4] = { PILOT_GENERIC_OPEN_SKIP, 0u, 0u, 0u };
     uint32_t c[4] = { PILOT_GENERIC_OPEN_SKIP, 0u, 0u, 0u };
-    ui_log("PILOT_UI_DBG pop_to_root sid=0x293");
     go(ctrl, a, b, c);
     return 1;
+}
+
+static int pilot_pop_to_root_list(void *ctrl)
+{
+    ui_log("PILOT_UI_DBG pop_to_root sid=0x293");
+    return pilot_reopen_root_page(ctrl, g_saved_root_item);
 }
 
 static void pilot_2a7_apply_selection(uint32_t choice_index)
@@ -2412,11 +2798,13 @@ static void pilot_2a7_apply_selection(uint32_t choice_index)
     if (opt->on_change)
         opt->on_change(opt, opt->user);
     PilotOptionText text = pilot_resolve_option_text(mod_idx, row_idx, opt);
-    format_option_list_value(g_mod_opt_values[mod_idx][row_idx],
-                             sizeof(g_mod_opt_values[mod_idx][row_idx]),
-                             mod_idx, row_idx,
-                             opt);
-    g_list_val_strings[row_idx] = g_mod_opt_values[mod_idx][row_idx];
+    if (row_idx < PILOT_SUBITEM_MAX) {
+        format_option_list_value(g_active_opt_values[row_idx],
+                                 sizeof(g_active_opt_values[row_idx]),
+                                 mod_idx, row_idx,
+                                 opt);
+        g_list_val_strings[row_idx] = g_active_opt_values[row_idx];
+    }
     char msg[160];
     snprintf(msg, sizeof(msg), "PILOT_UI_2A7_SET mod=%s opt=%s val=%d",
              g_mod_names[mod_idx],
@@ -2525,11 +2913,13 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
             pilot_293_view_update_hook(g_active_293_view, 1u);
         return 1;
     }
-    format_option_list_value(g_mod_opt_values[mod_idx][row_idx],
-                             sizeof(g_mod_opt_values[mod_idx][row_idx]),
-                             mod_idx, row_idx,
-                             opt);
-    g_list_val_strings[row_idx] = g_mod_opt_values[mod_idx][row_idx];
+    if (row_idx < PILOT_SUBITEM_MAX) {
+        format_option_list_value(g_active_opt_values[row_idx],
+                                 sizeof(g_active_opt_values[row_idx]),
+                                 mod_idx, row_idx,
+                                 opt);
+        g_list_val_strings[row_idx] = g_active_opt_values[row_idx];
+    }
 
     char msg[160];
     snprintf(msg, sizeof(msg), "PILOT_UI_OPT_ACT mod=%s opt=%s val=%d",
@@ -2604,6 +2994,29 @@ static int pilot_open_focused_item(void *ctrl)
             *row_p = item_id;
         if (item_p)
             *item_p = item_id;
+    }
+
+    /* Handle Prev/Next pagination rows on the Pilot root list page. */
+    if ((!g_active_page || g_active_page == &g_pilot_root_page) &&
+        item_id >= PILOT_ITEM_ID_BASE &&
+        item_id < PILOT_ITEM_ID_BASE + g_pilot_root_page.component_count) {
+        size_t row = (size_t)(item_id - PILOT_ITEM_ID_BASE);
+        if (g_root_row_kinds[row] == PILOT_ROOT_ROW_NEXT_PAGE &&
+            g_root_page_index + 1u < g_root_page_count) {
+            ++g_root_page_index;
+            snprintf(msg, sizeof(msg), "PILOT_UI_PAGE next=%zu/%zu",
+                     g_root_page_index + 1u, g_root_page_count);
+            ui_log(msg);
+            return pilot_reopen_root_page(ctrl, PILOT_ITEM_ID_BASE);
+        }
+        if (g_root_row_kinds[row] == PILOT_ROOT_ROW_PREV_PAGE &&
+            g_root_page_index > 0u) {
+            --g_root_page_index;
+            snprintf(msg, sizeof(msg), "PILOT_UI_PAGE prev=%zu/%zu",
+                     g_root_page_index + 1u, g_root_page_count);
+            ui_log(msg);
+            return pilot_reopen_root_page(ctrl, PILOT_ITEM_ID_BASE);
+        }
     }
 
     /* In a module's native 0x293 option list, handle inline toggle/enum/action
@@ -2715,6 +3128,28 @@ static uint32_t pilot_1c3_confirm_hook(void *ctrl, void *ev)
             if (g_detail_module_index >= 0 &&
                 (size_t)g_detail_module_index < g_mod_count) {
                 size_t idx = (size_t)g_detail_module_index;
+                if (!g_mod_enabled[idx]) {
+                    size_t enabled_count = 0u;
+                    for (size_t k = 0; k < g_mod_count; ++k) {
+                        if (g_mod_enabled[k])
+                            ++enabled_count;
+                    }
+                    const char *error = NULL;
+                    if (enabled_count >= PILOT_MODULE_ACTIVE_MAX) {
+                        ui_log("PILOT_UI_ERR active module limit (32) reached; toggle blocked");
+                        error = ui_str()->active_limit_msg;
+                    } else if (!module_budget_allows_enable(idx)) {
+                        error = ui_str()->size_error_msg;
+                    }
+                    if (error) {
+                        g_slot_strings[0] = error;
+                        if (g_orig_set_string_cstr && g_status_text_sprite)
+                            g_orig_set_string_cstr(g_status_text_sprite, error);
+                        if (g_active_1c3_view && g_orig_view_update_1c3)
+                            g_orig_view_update_1c3(g_active_1c3_view, 1u);
+                        return 1u;
+                    }
+                }
                 g_mod_enabled[idx] = !g_mod_enabled[idx];
                 int saved = write_modules_json_fsys();
                 if (!saved) {
@@ -2728,16 +3163,22 @@ static uint32_t pilot_1c3_confirm_hook(void *ctrl, void *ev)
                 const char *en_val = g_mod_enabled[idx]
                                          ? ui_str()->toggle_on
                                          : ui_str()->toggle_off;
-                if (idx + 1u < PILOT_LIST_ITEMS_MAX) {
-                    g_root_components[idx + 1u].value = en_val;
-                    if (g_active_page == &g_pilot_root_page)
-                        g_list_val_strings[idx + 1u] = en_val;
+                for (size_t r = 0; r < g_pilot_root_page.component_count && r < PILOT_LIST_ITEMS_MAX; ++r) {
+                    if (g_root_row_kinds[r] == PILOT_ROOT_ROW_MODULE &&
+                        g_root_row_mod_idx[r] == (int)idx) {
+                        g_root_components[r].value = en_val;
+                        if (g_active_page == &g_pilot_root_page)
+                            g_list_val_strings[r] = en_val;
+                        break;
+                    }
                 }
                 if (g_active_page == &g_mod_opt_pages[idx] &&
                     g_mod_opt_pages[idx].component_count > 0u) {
                     size_t last = g_mod_opt_pages[idx].component_count - 1u;
-                    g_mod_opt_comps[idx][last].value = en_val;
-                    g_list_val_strings[last] = en_val;
+                    if (last < PILOT_SUBITEM_MAX) {
+                        g_active_opt_comps[last].value = en_val;
+                        g_list_val_strings[last] = en_val;
+                    }
                 }
                 if (g_orig_set_string_cstr) {
                     if (g_toggle_text_sprite)
@@ -3099,6 +3540,8 @@ static PilotStatus install_pilot_menu_ui(void)
         g_item_tree_entries[i].desc_ptr = (uintptr_t)g_item_nonsetting_descs[i];
         tree_insert((void *)got_tree_val, &g_item_tree_entries[i],
                     &g_item_tree_entries[i] + 1);
+    }
+    for (uint32_t i = 0; i < PILOT_SUBITEM_MAX; ++i) {
         g_subitem_tree_entries[i].group_id = PILOT_SUBITEM_ID_BASE + i;
         g_subitem_tree_entries[i].desc_ptr =
             (uintptr_t)g_subitem_nonsetting_descs[i];
