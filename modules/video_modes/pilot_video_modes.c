@@ -56,7 +56,7 @@
 
 static const char *const kModeNames[VMODE_COUNT] = {
     "Stock",
-    "2K OpenGate (24-120p)",
+    "2K OpenGate (24-100p)",
     "6K 420 (24/50p)",
     "1080p (6K OS)",
     "4K OpenGate (24/25/50p)",
@@ -119,6 +119,8 @@ static const char *const kModeNames[VMODE_COUNT] = {
 #define RID_XAVC_SI_4K              0x020086B8u
 #define RID_XAVC_S_HD               0x02008455u
 #define RID_XAVC_SI_HD              0x0200898Au
+#define RID_HD_100M_420_8B          0x0200809Au /* "100M 4:2:0 8bit" */
+#define RID_HD_100M_420_8B_DESC     0x020089F2u /* description for 100M 4:2:0 8bit */
 
 static pthread_mutex_t g_init_lock  = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -131,6 +133,9 @@ static int g_started       = 0;
 static int g_cp_ready      = 0;
 static int g_desired_mode  = VMODE_STOCK;
 static int g_applied_mode  = VMODE_STOCK;
+static int g_og2k_320m_desired = 0;
+static int g_og2k_320m_applied = 0;
+static int g_og2k_320m_toast = 0;
 static int g_lcd_refresh_running = 0;
 static int g_active_og_lcd = 0;
 static u32 g_yuv_layout_events = 0;
@@ -276,7 +281,9 @@ static void wait_appfw_settle(const PilotApi *api, u32 settle_ms) {
         find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
         void *mgr = get_mgr();
         if (mgr) {
-            for (u32 w = 0; w < 60u && find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT); ++w)
+            for (u32 w = 0; w < 60u &&
+                 (find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS) ||
+                  find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT)); ++w)
                 usleep(50000);
         }
     }
@@ -998,6 +1005,115 @@ static const char *apply_og2k_ap(int enable) {
     return "APPLY_OK";
 }
 
+/* Optional 2K 100p PAL 320 Mbps 4:2:2 10-bit encoder patch (libmpr.so + AV-CAM).
+ * Upgrades the XAVC S HD 100p 100M 4:2:0 8-bit slot to 320M 4:2:2 10-bit
+ * (H.264 High 4:2:2 Profile 122, Level 5.1) while leaving 60M 4:2:0 8-bit and Stock untouched. */
+static const char *apply_og2k_320m_avcam(int enable, u32 *applied) {
+    static const struct { u32 off; u8 len; u8 stock[24]; u8 patch[24]; } kOg2k320mAvcam[] = {
+        /* 4x stream format descriptors (+2 past 1080->1280 u16): 8-bit 4:2:0 -> 10-bit 4:2:2 */
+        { 0x393D9Au, 6u, {0x00,0x01,0x01,0x02,0x01,0x05}, {0x01,0x02,0x01,0x03,0x00,0x04} },
+        { 0x393EBAu, 6u, {0x00,0x01,0x01,0x02,0x01,0x05}, {0x01,0x02,0x01,0x03,0x00,0x04} },
+        { 0x396CDAu, 6u, {0x00,0x01,0x01,0x02,0x01,0x05}, {0x01,0x02,0x01,0x03,0x00,0x04} },
+        { 0x396DFAu, 6u, {0x00,0x01,0x01,0x02,0x01,0x05}, {0x01,0x02,0x01,0x03,0x00,0x04} },
+        /* 4x H.264 encoder blocks (0x3AC490, 0x3AC690, 0x3B1890, 0x3B1A90): Profile 122 + 320M RC
+         * Skip +0x8F (level_idc), which apply_og2k_avcam already sets to 52 (0x34). */
+        { 0x3AC490u, 5u, {0x00,0x00,0x00,0x00,0x00}, {0x01,0x00,0x00,0x00,0x01} },
+        { 0x3AC50Au, 10u, {0x00,0x01,0x01,0x02,0x01,0x05,0x01,0x00,0x00,0x02}, {0x01,0x02,0x01,0x03,0x00,0x04,0x01,0x00,0x00,0x03} },
+        { 0x3AC51Eu, 1u, {0x64}, {0x7A} },
+        { 0x3AC520u, 2u, {0x01,0x00}, {0x02,0x01} },
+        { 0x3AC528u, 23u, {0x00,0x00,0x00,0x00,0x68,0x20,0x17,0x00,0x07,0x00,0x00,0x00,0xAE,0x2F,0x00,0x00,0x05,0x00,0x00,0x00,0x74,0x19,0x03},
+                          {0x09,0x00,0x00,0x00,0x24,0x26,0x00,0x00,0x09,0x00,0x00,0x00,0xF5,0x29,0x00,0x00,0x07,0x00,0x00,0x00,0x62,0x9F,0x02} },
+        { 0x3AC690u, 5u, {0x00,0x00,0x00,0x00,0x00}, {0x01,0x00,0x00,0x00,0x01} },
+        { 0x3AC70Au, 10u, {0x00,0x01,0x01,0x02,0x01,0x05,0x01,0x00,0x00,0x02}, {0x01,0x02,0x01,0x03,0x00,0x04,0x01,0x00,0x00,0x03} },
+        { 0x3AC71Eu, 1u, {0x64}, {0x7A} },
+        { 0x3AC720u, 2u, {0x01,0x00}, {0x02,0x01} },
+        { 0x3AC728u, 23u, {0x00,0x00,0x00,0x00,0x00,0x97,0x0D,0x00,0x06,0x00,0x00,0x00,0x37,0x39,0x00,0x00,0x04,0x00,0x00,0x00,0x8F,0xD0,0x03},
+                          {0x09,0x00,0x00,0x00,0x24,0x26,0x00,0x00,0x09,0x00,0x00,0x00,0xF5,0x29,0x00,0x00,0x07,0x00,0x00,0x00,0x62,0x9F,0x02} },
+        { 0x3B1890u, 5u, {0x00,0x00,0x00,0x00,0x00}, {0x01,0x00,0x00,0x00,0x01} },
+        { 0x3B190Au, 10u, {0x00,0x01,0x01,0x02,0x01,0x05,0x01,0x00,0x00,0x02}, {0x01,0x02,0x01,0x03,0x00,0x04,0x01,0x00,0x00,0x03} },
+        { 0x3B191Eu, 1u, {0x64}, {0x7A} },
+        { 0x3B1920u, 2u, {0x01,0x00}, {0x02,0x01} },
+        { 0x3B1928u, 23u, {0x00,0x00,0x00,0x00,0x68,0x20,0x17,0x00,0x07,0x00,0x00,0x00,0xAE,0x2F,0x00,0x00,0x05,0x00,0x00,0x00,0x74,0x19,0x03},
+                          {0x09,0x00,0x00,0x00,0x24,0x26,0x00,0x00,0x09,0x00,0x00,0x00,0xF5,0x29,0x00,0x00,0x07,0x00,0x00,0x00,0x62,0x9F,0x02} },
+        { 0x3B1A90u, 5u, {0x00,0x00,0x00,0x00,0x00}, {0x01,0x00,0x00,0x00,0x01} },
+        { 0x3B1B0Au, 10u, {0x00,0x01,0x01,0x02,0x01,0x05,0x01,0x00,0x00,0x02}, {0x01,0x02,0x01,0x03,0x00,0x04,0x01,0x00,0x00,0x03} },
+        { 0x3B1B1Eu, 1u, {0x64}, {0x7A} },
+        { 0x3B1B20u, 2u, {0x01,0x00}, {0x02,0x01} },
+        { 0x3B1B28u, 23u, {0x00,0x00,0x00,0x00,0x00,0x97,0x0D,0x00,0x06,0x00,0x00,0x00,0x37,0x39,0x00,0x00,0x04,0x00,0x00,0x00,0x8F,0xD0,0x03},
+                          {0x09,0x00,0x00,0x00,0x24,0x26,0x00,0x00,0x09,0x00,0x00,0x00,0xF5,0x29,0x00,0x00,0x07,0x00,0x00,0x00,0x62,0x9F,0x02} },
+    };
+    int fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (fd < 0) return "DEVMEM_OPEN_FAIL";
+    const u64 map_off = 0x393000ULL;
+    const size_t map_len = 0x20000u;
+    void *m = mmap(0, map_len, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   fd, (off_t)(AVCAM_BASE_PHYS + map_off));
+    if (m == MAP_FAILED) { close(fd); return "MMAP_FAIL"; }
+    u8 *base = (u8 *)m;
+    const char *rc = "APPLY_OK";
+    for (size_t i = 0; i < sizeof(kOg2k320mAvcam) / sizeof(kOg2k320mAvcam[0]); ++i) {
+        size_t rel = (size_t)(kOg2k320mAvcam[i].off - map_off);
+        const u8 *exp = enable ? kOg2k320mAvcam[i].stock : kOg2k320mAvcam[i].patch;
+        const u8 *rep = enable ? kOg2k320mAvcam[i].patch : kOg2k320mAvcam[i].stock;
+        u8 *dst = base + rel;
+        if (memcmp(dst, rep, kOg2k320mAvcam[i].len) == 0)
+            continue;
+        if (memcmp(dst, exp, kOg2k320mAvcam[i].len) != 0) {
+            rc = "AVCAM_320M_MISMATCH";
+            break;
+        }
+        if (!vmod_patch_avcam(fd, AVCAM_BASE_PHYS + kOg2k320mAvcam[i].off, rep, kOg2k320mAvcam[i].len)) {
+            rc = "AVCAM_320M_WRITE_FAIL";
+            break;
+        }
+        if (applied) ++(*applied);
+    }
+    munmap(m, map_len);
+    close(fd);
+    return rc;
+}
+
+static const char *apply_og2k_320m_raw(int enable, u32 *applied) {
+    u64 base = pm_find_so_base("libmpr.so");
+    if (!base) return "LIBMPR_NOT_FOUND";
+    static const struct { u64 off; u32 stock; u32 patch; } kOg2k320mMpr[] = {
+        { 0x27E654ULL, 0x04380780u, 0x05000780u }, /* 4:2:2 10-bit HD height 1080 -> 1280 */
+        { 0x1EC178ULL, 0x52800103u, 0x52800143u }, /* mov w3, #8 -> #10 (10-bit) */
+        { 0x1EC17CULL, 0x52800024u, 0x52800044u }, /* mov w4, #1 -> #2 (4:2:2) */
+        { 0x1EC180ULL, 0x52808705u, 0x5280A005u }, /* mov w5, #1080 -> #1280 */
+        { 0x2850C0ULL, 0x000186A0u, 0x0004E200u }, /* 100,000 kbps -> 320,000 kbps */
+        { 0x1EBDA4ULL, 0x7110E01Fu, 0x7114001Fu }, /* cmp w0, #1080 -> #1280 */
+        { 0x1EF534ULL, 0x54FFFC80u, 0x54FFFDC1u }, /* AVC Level 5.1 (0x33) validation */
+        { 0x1EF538ULL, 0x529C29E3u, 0xB9401820u },
+        { 0x1EF53CULL, 0x72A00EE3u, 0x7100081Fu },
+        { 0x1EF540ULL, 0x6B03001Fu, 0x54FFFC21u },
+        { 0x1EF544ULL, 0x54FFFC00u, 0x52800660u },
+        { 0x1EF548ULL, 0x17FFFFE9u, 0x1400000Du },
+    };
+    for (size_t i = 0; i < sizeof(kOg2k320mMpr) / sizeof(kOg2k320mMpr[0]); ++i) {
+        u32 exp_u = enable ? kOg2k320mMpr[i].stock : kOg2k320mMpr[i].patch;
+        u32 rep_u = enable ? kOg2k320mMpr[i].patch : kOg2k320mMpr[i].stock;
+        u8 exp[4], rep[4];
+        memcpy(exp, &exp_u, 4u);
+        memcpy(rep, &rep_u, 4u);
+        u32 sk = 0;
+        const char *rc = apply_libmpr_item(base + kOg2k320mMpr[i].off,
+                                           kOg2k320mMpr[i].off, exp, rep, 4u, &sk);
+        if (strcmp(rc, "APPLY_OK") != 0)
+            return rc;
+        if (!sk && applied)
+            ++(*applied);
+    }
+    return apply_og2k_320m_avcam(enable, applied);
+}
+
+static void update_og2k_320m_rids(int enabled) {
+    (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B,
+                                    enabled ? "320M 4:2:2 10bit" : 0);
+    (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B_DESC,
+                                    enabled ? "Open Gate: 320Mbps, 4:2:2, 10bit." : 0);
+}
+
 static const char *apply_og2k_avcam(const PilotApi *api, int enable) {
     (void)api;
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -1092,8 +1208,8 @@ row_write_failed:
 /* Always-on in-camera playback patches & 50p/60p DMM/pool fix live in og_playback.c
  * (vmod_pb_init / vmod_pb_reapply). */
 
-static u8  g_og2k_dma_saved[sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0])][40];
-static u8  g_og2k_dma_has_saved[sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0])];
+static u8  g_og2k_dma_saved[sizeof(CP_2K_DMA_PAL) / sizeof(CP_2K_DMA_PAL[0])][40];
+static u8  g_og2k_dma_has_saved[sizeof(CP_2K_DMA_PAL) / sizeof(CP_2K_DMA_PAL[0])];
 
 static const char *apply_cp_dma_table_ex(const PilotApi *api,
                                          const struct cp_2k_patch *tbl, size_t n_dma,
@@ -1160,8 +1276,13 @@ static const char *apply_cp_uipc_table(const PilotApi *api,
 static int detect_timing_pal(const PilotApi *api);
 
 static const char *apply_og2k_cp_dma(const PilotApi *api, int enable, u32 *applied, u32 *skipped) {
-    const struct cp_2k_patch *tbl = detect_timing_pal(api) ? CP_2K_DMA_PAL : CP_2K_DMA;
-    return apply_cp_dma_table_ex(api, tbl, sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0]),
+    const int pal = detect_timing_pal(api);
+    if (g_timing_pal < 0)
+        return "CP_TIMING_UNKNOWN";
+    const struct cp_2k_patch *tbl = pal ? CP_2K_DMA_PAL : CP_2K_DMA;
+    const size_t count = pal ? (sizeof(CP_2K_DMA_PAL) / sizeof(CP_2K_DMA_PAL[0]))
+                             : (sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0]));
+    return apply_cp_dma_table_ex(api, tbl, count,
                                  enable, g_og2k_dma_saved, g_og2k_dma_has_saved, applied, skipped);
 }
 
@@ -1204,6 +1325,11 @@ static const char *apply_og2k_cp_idx5(const PilotApi *api, int enable, u32 *appl
 
 static int run_og2k(const PilotApi *api, int enable) {
     u32 w = 0, sk = 0;
+    if (!enable && __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE)) {
+        (void)apply_og2k_320m_raw(0, NULL);
+        __atomic_store_n(&g_og2k_320m_applied, 0, __ATOMIC_RELEASE);
+        update_og2k_320m_rids(0);
+    }
     const char *ap = apply_og2k_ap(enable);
     const char *av = strcmp(ap, "APPLY_OK") == 0 ? apply_og2k_avcam(api, enable) : "SKIP";
     const char *cp = "SKIP";
@@ -1957,32 +2083,37 @@ static void update_format_labels(int mode) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, 0);
-        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S 2K OG (24-120p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S 2K OG (24-100p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, "S-I 2K OG (24-60p)");
+        update_og2k_320m_rids(__atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE));
     } else if (mode == VMODE_1080OS) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S HD 6KOS (24-60p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, "S-I HD 6KOS (24-60p)");
+        update_og2k_320m_rids(0);
     } else if (mode == VMODE_OG4K) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 4K OG (24/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 4K OG (24/25/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 4K OG (24/25/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
+        update_og2k_320m_rids(0);
     } else if (mode == VMODE_OG57K) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 5.76K OG (24p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
+        update_og2k_320m_rids(0);
     } else {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
+        update_og2k_320m_rids(0);
     }
 }
 
@@ -2340,6 +2471,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     int from_al = from_mode == VMODE_OG4K || from_mode == VMODE_OG57K;
     int to_al = to_mode == VMODE_OG4K || to_mode == VMODE_OG57K;
     int direct_swap = from_al && to_al;
+    int needs_pb = (from_al != to_al) || (from_mode == VMODE_OG2K) || (to_mode == VMODE_OG2K);
     u32 original_sysmode = suspend_for_still ? VMOD_CAPTURE_STILL : read_appfw_sysmode(api);
     int did_ps = !is_boot && original_sysmode == 3u &&
                  (direct_swap ||
@@ -2353,7 +2485,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
 
     vmod_acquire_switch_lock();
     vmod_patch_begin(api);
-    if (from_al != to_al && !suspend_for_still)
+    if (needs_pb && !suspend_for_still)
         ok = prepare_al_dmm(api, original_sysmode, &in_playback);
     if (did_ps && !run_appfw_seq(api, APPFW_SEQ_ID_PS_START)) {
         vmod_patch_end();
@@ -2366,7 +2498,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         ok = swap_al_og(api, from_mode == VMODE_OG4K, to_mode == VMODE_OG4K);
     } else if (ok) {
         ok = apply_video_mode(api, from_mode, 0);
-        if (ok && in_playback && !to_al) {
+        if (ok && in_playback && !to_al && to_mode != VMODE_OG2K) {
             playback_writes = vmod_patch_checkpoint();
             ok = run_mode_transition(api, original_sysmode);
             if (ok) {
@@ -2409,7 +2541,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
                          __ATOMIC_RELEASE);
     }
     int movie_ready = 1;
-    if (in_playback || (from_al != to_al && original_sysmode == 3u &&
+    if (in_playback || (needs_pb && original_sysmode == 3u &&
                         read_appfw_sysmode(api) != original_sysmode))
         movie_ready = run_mode_transition(api, original_sysmode);
     int reload_ok = 0;
@@ -2635,6 +2767,65 @@ static void on_spatial_changed(PilotUiOption *opt, void *user) {
     set_nr_option(opt, NR_SPACE);
 }
 
+static const char *const kOg2k100pChoices[] = {"100M 4:2:0 8b", "320M 4:2:2 10b"};
+
+static void on_og2k_320m_changed(PilotUiOption *opt, void *user) {
+    (void)user;
+    if (!opt) return;
+    pthread_mutex_lock(&g_state_lock);
+    g_og2k_320m_desired = opt->value ? 1 : 0;
+    g_og2k_320m_toast = 1;
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
+}
+
+static void service_og2k_320m(const PilotApi *api) {
+    pthread_mutex_lock(&g_state_lock);
+    int cur_mode = g_applied_mode;
+    int desired = g_og2k_320m_desired;
+    int applied = __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE);
+    int want = (cur_mode == VMODE_OG2K) && desired;
+    int do_toast = g_og2k_320m_toast;
+    g_og2k_320m_toast = 0;
+    pthread_mutex_unlock(&g_state_lock);
+
+    if (want == applied) {
+        if (do_toast && cur_mode != VMODE_OG2K && desired)
+            show_toast("2K 100p 320M: active in 2K OG", 3000u);
+        return;
+    }
+
+    vmod_acquire_switch_lock();
+    vmod_patch_begin(api);
+    u32 writes = 0;
+    const char *rc = apply_og2k_320m_raw(want, &writes);
+    int ok = strcmp(rc, "APPLY_OK") == 0;
+    if (!ok)
+        (void)vmod_patch_rollback(0);
+    vmod_patch_end();
+    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
+
+    char line[96];
+    snprintf(line, sizeof(line), "VMOD_OG2K_320M en=%d rc=%s w=%u", want, rc, writes);
+    pm_emit_log(api, line);
+
+    if (ok) {
+        __atomic_store_n(&g_og2k_320m_applied, want, __ATOMIC_RELEASE);
+        update_og2k_320m_rids(want);
+        if (do_toast && read_appfw_sysmode(api) == 3u)
+            (void)run_appfw_seq(api, APPFW_SEQ_ID_MOVIE_FMT);
+        if (do_toast)
+            show_toast(want ? "2K 100p: 320M 4:2:2 10bit" : "2K 100p: 100M 4:2:0 8bit", 3500u);
+    } else {
+        pthread_mutex_lock(&g_state_lock);
+        g_og2k_320m_desired = applied;
+        g_vmode_options[1].value = applied;
+        pthread_mutex_unlock(&g_state_lock);
+        if (do_toast)
+            show_toast("2K 100p 320M: patch failed", 3000u);
+    }
+}
+
 static PilotUiOption g_vmode_options[] = {
     {
         .label = "Video Mode",
@@ -2643,6 +2834,14 @@ static PilotUiOption g_vmode_options[] = {
         .choices = kModeNames,
         .choice_count = VMODE_COUNT,
         .on_change = on_vmode_changed,
+    },
+    {
+        .label = "2K 100p Bitrate",
+        .kind = PILOT_UI_OPT_ENUM,
+        .value = 0,
+        .choices = kOg2k100pChoices,
+        .choice_count = 2,
+        .on_change = on_og2k_320m_changed,
     },
     {
         .label = "Temporal NR",
@@ -2810,7 +3009,8 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     u32 original_sysmode = read_appfw_sysmode(api);
     int in_playback = 0;
     int uses_al = cur == VMODE_OG4K || cur == VMODE_OG57K;
-    int ok = (!uses_al || prepare_al_dmm(api, original_sysmode, &in_playback)) &&
+    int uses_pb = uses_al || cur == VMODE_OG2K;
+    int ok = (!uses_pb || prepare_al_dmm(api, original_sysmode, &in_playback)) &&
              apply_video_mode(api, cur, 1);
     int settings_restore_ok = 1;
     if (ok)
@@ -2820,7 +3020,7 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     vmod_patch_end();
     __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
     int restore_mode = in_playback ||
-                       (uses_al && original_sysmode == 3u && read_appfw_sysmode(api) != original_sysmode);
+                       (uses_pb && original_sysmode == 3u && read_appfw_sysmode(api) != original_sysmode);
     if (ok) {
         update_format_labels(cur);
         set_lv_spec_mode(api, cur);
@@ -3112,6 +3312,7 @@ static void *vmode_worker(void *unused) {
     struct vmod_dial_setup dial = {0};
     while (!__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE)) {
         service_nr(api, 0);
+        service_og2k_320m(api);
         if (__atomic_exchange_n(&g_refresh_menu_filter, 0, __ATOMIC_ACQ_REL)) {
             u64 appfw = pm_find_so_base("appFw.so");
             if (appfw) {
@@ -3151,6 +3352,9 @@ static void *vmode_worker(void *unused) {
         }
         while (g_desired_mode == g_applied_mode &&
                !__atomic_load_n(&g_refresh_menu_filter, __ATOMIC_ACQUIRE) &&
+               ((g_applied_mode == VMODE_OG2K && g_og2k_320m_desired) ==
+                __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE)) &&
+               !g_og2k_320m_toast &&
                (VMOD_STOCK_BOOT_DIAGNOSTIC ||
                 !vmod_lcd_pending(&lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE)))) {
             if (nr_requested != nr_applied) {

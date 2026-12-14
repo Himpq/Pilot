@@ -82,7 +82,7 @@ static const VmodMenuItem kMovieMenuItems[] = {
     { 0x4C3CC58u, 0x2351268u, VMOD_M_OG57K, 0 }, /* 50p */
     { 0x4C3CCF8u, 0x2351558u, VMOD_M_4K_OG, 0 }, /* 30p */
     /* XAVC S HD frame rates */
-    { 0x4C31F98u, 0x2351560u, VMOD_M_ALL & ~(1u << VMODE_OG2K), 0 }, /* 120p */
+    { 0x4C31F98u, 0x2351560u, VMOD_M_ALL, 0 }, /* 120p */
     { 0x4C32038u, 0x235126Cu, VMOD_M_ALL & ~(1u << VMODE_OG2K), 0 }, /* 100p */
 
     /* XAVC HS 4K Record Setting, the 4:2:2 rows and low-bitrate rows in 5760w modes */
@@ -117,7 +117,7 @@ static uint32_t movie_target_rate(int mode, int pal, uint32_t format, uint32_t r
         return rate;
     if (mode == VMODE_OG2K) {
         if ((pal && (rate == VMOD_RATE_50P || rate == VMOD_RATE_100P)) ||
-            (!pal && (rate == VMOD_RATE_30P || rate == VMOD_RATE_60P || rate == VMOD_RATE_120P)))
+            (!pal && (rate == VMOD_RATE_30P || rate == VMOD_RATE_60P)))
             return rate;
     } else if (mode == VMODE_1080OS) {
         if ((pal && rate == VMOD_RATE_50P) ||
@@ -159,7 +159,9 @@ static uint32_t movie_clamp_rate(int mode, int pal, uint32_t format, uint32_t ra
     uint32_t fallback = format == VMOD_FMT_HS_4K
         ? (pal ? VMOD_RATE_50P : VMOD_RATE_24P)
         : (pal ? VMOD_RATE_25P : VMOD_RATE_24P);
-    if (rate == VMOD_RATE_120P || rate == VMOD_RATE_100P)
+    if (rate == VMOD_RATE_120P)
+        return fallback;
+    if (rate == VMOD_RATE_100P)
         return mode == VMODE_OG2K ? rate : fallback;
     if (format == VMOD_FMT_S_HD || format == VMOD_FMT_SI_HD)
         return rate;
