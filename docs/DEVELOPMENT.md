@@ -32,7 +32,7 @@ PILOT_SYSROOT=/path/to/target/sysroot bash patch/tests/run_pilot_runtime_smoke.s
 
 相机菜单显示的是 `PilotApi.version_string`，也就是 `pilot.so` 里的字符串常量，与 SD 卡上的模块无关。`build_pilot_dso.sh` 按以下优先级决定这个值：
 
-1. 环境变量 `PILOT_VERSION`（自助构建、测试用）；
+1. 环境变量 `PILOT_VERSION`（自助构建、测试用，原样写入，例如 `PILOT_VERSION="Pilot v0.2.3"`）；
 2. 仓库里最近的核心 tag（形如 `v0.2.2`）→ 生成 `Pilot v0.2.2`；
 3. 否则用 `patch/pilot.h` 里的字面量。模块 tag（如 `menu-ui-v0.4.0`）不算核心版本，会退回第 3 条。
 

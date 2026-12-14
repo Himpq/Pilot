@@ -30,13 +30,20 @@ if [ "${PILOT_VERSION:-}" != "" ]; then
     pilot_version_string=$PILOT_VERSION
     pilot_version_source="PILOT_VERSION"
 elif git -C "$pilot_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    pilot_tag=$(git -C "$pilot_root" describe --tags --abbrev=0 2>/dev/null || true)
+    pilot_tag=$(git -C "$pilot_root" tag --points-at HEAD --sort=-v:refname 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed -n '1p' || true)
+    if [ -z "$pilot_tag" ]; then
+        pilot_tag=$(git -C "$pilot_root" describe --tags --abbrev=0 2>/dev/null || true)
+    fi
     if [[ "$pilot_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         pilot_version_string="Pilot $pilot_tag"
         pilot_version_source="tag $pilot_tag"
     elif [ "$pilot_tag" != "" ]; then
         echo "Pilot version: latest tag $pilot_tag is not a core vN.N.N release; keeping the pilot.h literal" >&2
     fi
+fi
+if [ -z "$pilot_version_string" ]; then
+    echo "Pilot version: failed to determine PILOT_VERSION_STRING" >&2
+    exit 1
 fi
 pilot_version_define="-DPILOT_VERSION_STRING=\"$pilot_version_string\""
 

@@ -2,6 +2,7 @@ import io
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = ROOT / "patch" / "build_pilot_dso.sh"
 HEADER = ROOT / "patch" / "pilot.h"
-BASH = "/bin/bash" if Path("/bin/bash").exists() else "/usr/bin/env bash"
+def _find_bash():
+    if Path("/bin/bash").exists():
+        return "/bin/bash"
+    git = shutil.which("git")
+    if git:
+        git_bash = Path(git).resolve().parents[1] / "bin" / "bash.exe"
+        if git_bash.exists():
+            return str(git_bash)
+    return shutil.which("bash") or "bash"
+
+
+BASH = _find_bash()
 
 # The real build needs a camera sysroot and a cross compiler, so the version
 # prologue is lifted out of build_pilot_dso.sh and run on its own.  The git
@@ -21,6 +33,8 @@ BASH = "/bin/bash" if Path("/bin/bash").exists() else "/usr/bin/env bash"
 GIT_PROBES = (
     ('git -C "$pilot_root" rev-parse --is-inside-work-tree >/dev/null 2>&1',
      '[ "$DSH_IN_GIT" = "1" ]'),
+    ('git -C "$pilot_root" tag --points-at HEAD --sort=-v:refname \'v[0-9]*.[0-9]*.[0-9]*\' 2>/dev/null | sed -n \'1p\' || true',
+     'printf "%s" "$DSH_HEAD_TAG"'),
     ('git -C "$pilot_root" describe --tags --abbrev=0 2>/dev/null || true',
      'printf "%s" "$DSH_TAG"'),
 )
@@ -38,12 +52,13 @@ def prologue_source():
     return block
 
 
-def run_prologue(tag="", version=None, in_git=True):
+def run_prologue(tag="", head_tag="", version=None, in_git=True):
     script = ('pilot_root=' + shlex.quote(str(ROOT)) + '\n'
               + prologue_source() + '\nprintf "%s\\n" "$pilot_version_define"\n')
     env = dict(os.environ)
     env.pop("PILOT_VERSION", None)
     env["DSH_TAG"] = tag
+    env["DSH_HEAD_TAG"] = head_tag
     env["DSH_IN_GIT"] = "1" if in_git else "0"
     if version is not None:
         env["PILOT_VERSION"] = version
@@ -77,6 +92,12 @@ class VersionStampTests(unittest.TestCase):
         self.assertIn('-DPILOT_VERSION_STRING="Pilot v9.9.9"', done.stdout)
         self.assertNotIn(self.literal, done.stdout)
 
+    def test_head_core_tag_wins_over_module_describe_tag(self):
+        done = run_prologue(tag="menu-ui-v0.4.0", head_tag="v9.9.9")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('-DPILOT_VERSION_STRING="Pilot v9.9.9"', done.stdout)
+        self.assertNotIn(self.literal, done.stdout)
+
     def test_module_tag_keeps_the_literal(self):
         done = run_prologue(tag="menu-ui-v0.4.0")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -100,6 +121,9 @@ class VersionStampTests(unittest.TestCase):
 
     def test_stamped_define_compiles_into_the_api_string(self):
         """The value must survive the compiler, not just the shell."""
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if not cc:
+            self.skipTest("no host C compiler")
         source = tempfile.NamedTemporaryFile("w", suffix=".c", delete=False,
                                              encoding="utf-8")
         source.write('#include <stdio.h>\n'
@@ -109,7 +133,7 @@ class VersionStampTests(unittest.TestCase):
         binary = source.name + ".exe"
         try:
             done = subprocess.run(
-                ["cc", "-I", str(ROOT), "-DPILOT_VERSION_STRING=\"Pilot stamped\"",
+                [cc, "-I", str(ROOT), "-DPILOT_VERSION_STRING=\"Pilot stamped\"",
                  source.name, "-o", binary],
                 capture_output=True, text=True, encoding="utf-8", errors="replace")
             if done.returncode != 0:
