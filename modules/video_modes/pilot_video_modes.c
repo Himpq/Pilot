@@ -56,7 +56,7 @@
 
 static const char *const kModeNames[VMODE_COUNT] = {
     "Stock",
-    "2K OpenGate",
+    "2K OpenGate (24-120p)",
     "6K 420 (24/50p)",
     "1080p (6K OS)",
     "4K OpenGate (24/25/50p)",
@@ -139,7 +139,7 @@ static int g_stock_saved_for_restart = 0;
 static volatile int g_in_vmod_switch = 0;
 static volatile int g_hook_unpatching = 0;
 static int g_native_fmt_ext_ready = 0;
-static int g_native_menu_enabled = 1;
+static int g_native_menu_enabled = 0;
 static int g_refresh_menu_filter = 0;
 static u32 g_pending_stock_format = 0;
 static u64 g_appfw_base = 0;
@@ -1957,7 +1957,7 @@ static void update_format_labels(int mode) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, 0);
-        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S 2K OG (24-60p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S 2K OG (24-120p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, "S-I 2K OG (24-60p)");
     } else if (mode == VMODE_1080OS) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
@@ -2523,6 +2523,7 @@ static void on_vmode_changed(PilotUiOption *opt, void *user) {
     vmod_request_mode(opt->value, opt);
 }
 
+#if 0
 static const char *const kNativeMenuChoices[] = {"Off", "On"};
 
 static void on_native_menu_changed(PilotUiOption *opt, void *user) {
@@ -2604,6 +2605,7 @@ static int vmod_native_fmt_on_apply(uint32_t item_key, int is_extra,
     vmod_request_mode(VMODE_STOCK, NULL);
     return 1; /* Intercepted: switch back to Stock first, then apply stock_fmt */
 }
+#endif
 
 #include "video_nr.h"
 
@@ -2656,6 +2658,7 @@ static PilotUiOption g_vmode_options[] = {
         .choice_count = 2,
         .on_change = on_spatial_changed,
     },
+#if 0
     {
         .label = "Native Format Menu",
         .kind = PILOT_UI_OPT_ENUM,
@@ -2664,6 +2667,7 @@ static PilotUiOption g_vmode_options[] = {
         .choice_count = 2,
         .on_change = on_native_menu_changed,
     },
+#endif
 };
 
 /* Only the Video Modes worker accesses CP. Off expires on leaving Movie. */
@@ -3304,8 +3308,7 @@ PilotStatus pilot_module_init(const PilotApi *api) {
     int boot_mode = vmod_boot_target(saved, VMOD_STOCK_BOOT_DIAGNOSTIC);
     g_desired_mode = boot_mode;
     g_vmode_options[0].value = boot_mode;
-    __atomic_store_n(&g_native_menu_enabled, cfg.native_menu ? 1 : 0, __ATOMIC_RELEASE);
-    g_vmode_options[3].value = cfg.native_menu ? 1 : 0;
+    __atomic_store_n(&g_native_menu_enabled, 0, __ATOMIC_RELEASE);
     if (VMOD_STOCK_BOOT_DIAGNOSTIC) {
         char msg[128];
         snprintf(msg, sizeof(msg),
@@ -3329,6 +3332,7 @@ PilotStatus pilot_module_init(const PilotApi *api) {
         pm_emit_log(api, msg);
     }
 
+#if 0
     const PilotUiNativeOptionExt fmt_ext = {
         .struct_size = sizeof(PilotUiNativeOptionExt),
         .group_id = VMOD_NATIVE_FMT_GROUP_ID,
@@ -3345,6 +3349,7 @@ PilotStatus pilot_module_init(const PilotApi *api) {
         update_format_labels(VMODE_STOCK);
         pm_emit_log(api, "VMOD_NATIVE_FMT_EXT ok=1 group=0x22 extra=5");
     }
+#endif
     pthread_mutex_unlock(&g_init_lock);
 
     pthread_t tid;

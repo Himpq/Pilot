@@ -37,7 +37,7 @@ static inline enum vmod_og_action vmod_og_observe(struct vmod_og_lifecycle *stat
     if (state->stable < VMOD_OG_MOVIE_SAMPLES)
         ++state->stable;
     if (capture == VMOD_CAPTURE_STILL && applied_og && state->stable >= VMOD_OG_STILL_SAMPLES)
-        return VMOD_OG_SUSPEND;
+        return VMOD_OG_WAIT; /* Keep OG resident across Stills; avoid dial-turn teardown races */
     if (capture == VMOD_CAPTURE_MOVIE && state->stable >= VMOD_OG_MOVIE_SAMPLES &&
         !same_mode && (applied_og || selected_og))
         return VMOD_OG_APPLY;

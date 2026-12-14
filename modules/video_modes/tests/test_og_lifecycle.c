@@ -11,12 +11,12 @@ int main(void) {
     assert(vmod_og_observe(&s, VMOD_CAPTURE_MOVIE, 0, 1, 0) == VMOD_OG_APPLY);
     assert(vmod_og_observe(&s, VMOD_CAPTURE_MOVIE, 1, 1, 1) == VMOD_OG_WAIT);
 
-    /* Busy native transition breaks stability; never act on playback or unknown. */
+    /* Busy native transition breaks stability; Stills keeps OG resident (no suspend). */
     assert(vmod_og_observe(&s, 0, 1, 1, 1) == VMOD_OG_WAIT);
     assert(vmod_og_observe(&s, VMOD_CAPTURE_STILL, 1, 1, 1) == VMOD_OG_WAIT);
     assert(vmod_og_observe(&s, 4, 1, 1, 1) == VMOD_OG_WAIT);
     assert(vmod_og_observe(&s, VMOD_CAPTURE_STILL, 1, 1, 1) == VMOD_OG_WAIT);
-    assert(vmod_og_observe(&s, VMOD_CAPTURE_STILL, 1, 1, 1) == VMOD_OG_SUSPEND);
+    assert(vmod_og_observe(&s, VMOD_CAPTURE_STILL, 1, 1, 1) == VMOD_OG_WAIT);
     assert(vmod_og_observe(&s, VMOD_CAPTURE_STILL, 0, 1, 0) == VMOD_OG_WAIT);
 
     /* Photo exit/re-entry in Stock must not act until Movie has settled again. */
