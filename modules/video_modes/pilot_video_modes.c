@@ -2879,6 +2879,36 @@ static PilotUiOption g_vmode_options[] = {
 #endif
 };
 
+static const char *const kModeNamesZh[VMODE_COUNT] = {
+    "原厂模式",
+    "2K 片门全开 (24-100p)",
+    "6K 420 (24/50p)",
+    "1080p (6K 超采)",
+    "4K 片门全开 (24/25/50p)",
+    "5.76K 片门全开 (24/25p)",
+};
+static const char *const kOg2k100pChoicesZh[] = {"100M 4:2:0 8位", "320M 4:2:2 10位"};
+static const char *const kNrChoicesZh[] = {"原厂", "关闭"};
+
+static const PilotUiOptionText kVmodeMenuEn[4] = {
+    { .label = "Video Mode",      .choices = kModeNames },
+    { .label = "2K 100p Bitrate", .choices = kOg2k100pChoices },
+    { .label = "Temporal NR",     .choices = nr_choices },
+    { .label = "Spatial NR",      .choices = nr_choices },
+};
+
+static const PilotUiOptionText kVmodeMenuZh[4] = {
+    { .label = "视频模式",      .choices = kModeNamesZh },
+    { .label = "2K 100p 码率", .choices = kOg2k100pChoicesZh },
+    { .label = "时域降噪",      .choices = kNrChoicesZh },
+    { .label = "空域降噪",      .choices = kNrChoicesZh },
+};
+
+static const PilotUiLangTexts kVmodeLangs[2] = {
+    { .language = "en", .items = kVmodeMenuEn, .item_count = 4u },
+    { .language = "zh", .items = kVmodeMenuZh, .item_count = 4u },
+};
+
 /* Only the Video Modes worker accesses CP. Off expires on leaving Movie. */
 static void service_nr(const PilotApi *api, int stopping) {
     static struct nr_state state;
@@ -3532,10 +3562,16 @@ PilotStatus pilot_module_init(const PilotApi *api) {
     update_format_labels(VMODE_STOCK);
     set_lv_spec_mode(api, VMODE_STOCK);
 
-    PilotStatus ust = pilot_ui_register_options(
-        MODULE_SO_NAME,
-        g_vmode_options,
-        sizeof(g_vmode_options) / sizeof(g_vmode_options[0]));
+    const PilotUiMenuSpec menu_spec = {
+        .struct_size = sizeof(PilotUiMenuSpec),
+        .options = g_vmode_options,
+        .option_count = sizeof(g_vmode_options) / sizeof(g_vmode_options[0]),
+        .langs = kVmodeLangs,
+        .lang_count = sizeof(kVmodeLangs) / sizeof(kVmodeLangs[0]),
+        .on_lang_change = NULL,
+        .lang_user = NULL,
+    };
+    PilotStatus ust = pilot_ui_register_menu(MODULE_SO_NAME, &menu_spec);
     if (ust != PILOT_STATUS_OK) {
         char msg[96];
         snprintf(msg, sizeof(msg), "VMOD_MENU_REG_FAIL status=%d", (int)ust);
