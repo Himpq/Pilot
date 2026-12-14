@@ -62,3 +62,18 @@ Bind a target config with `pilot_sdk_bind_cp(&sdk_storage, api, &kPilotCpTarget_
 - `sdk->cpmem->malloc(cpmem, tag, size, &blk)`: on first use, bootstraps a 256 KiB CP `malloc` arena mapped as `RO/X` (`0x62E`) into `L1[0x37]` (`0x037xxxxx`) while keeping the original `0x036xxxxx` heap `XN=1`; subsequent calls carve blocks from the arena and return both `blk.rw_va` (`0x036xxxxx`) and `blk.exec_va` (`0x037xxxxx`).
 - `sdk->cpmem->write_code(cpmem, &blk, offset, code, len)`: writes via `blk.rw_va` and flushes CP I-cache/BP (`ICIALLUIS`/`BPIALLIS`).
 - `sdk->cpmem->hook_far(cpmem, hook_site_va, orig, with_link, blk.exec_va, tag)`: places an 8-byte `ldr.w pc, [pc, #0]` veneer in a static cave and patches `hook_site_va` to jump to `blk.exec_va`.
+
+# AP Code Patch & Shared Trampoline Pool
+
+Header-only AArch64 AP-side runtime patching and shared near-RX trampoline allocator (`pilot_ap_hook.h`), with zero `PilotApi` ABI changes:
+
+- Process-wide singleton hub via `PILOT_AP_HOOK_HUB_V1` environment pointer so independent `RTLD_LOCAL` modules share one trampoline pool without extra daemon `.so` modules.
+- `/proc/self/maps` parser & shared-library base lookup, plus a 3-pass near-RX allocator within +-128 MB branch range (`mmap` hint -> `MAP_FIXED_NOREPLACE` -> ELF `PROT_NONE` alignment gap).
+- AArch64 `B`/`BL`/`ADRP` encode/decode, I/D-cache flush, atomic u32 code patch, and RO-data patch helpers.
+
+Run the standalone host test from the repository root:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_ap_hook.c -o /tmp/pilot-ap-hook-test -pthread
+/tmp/pilot-ap-hook-test
+```
