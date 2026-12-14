@@ -2541,7 +2541,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
                          __ATOMIC_RELEASE);
     }
     int movie_ready = 1;
-    if (in_playback || (needs_pb && original_sysmode == 3u &&
+    if (in_playback || (!left_playback && needs_pb && original_sysmode == 3u &&
                         read_appfw_sysmode(api) != original_sysmode))
         movie_ready = run_mode_transition(api, original_sysmode);
     int reload_ok = 0;
