@@ -2881,13 +2881,12 @@ static PilotUiOption g_vmode_options[] = {
 
 static const char *const kModeNamesZh[VMODE_COUNT] = {
     "原厂模式",
-    "2K 片门全开 (24-100p)",
+    "2K OpenGate (24-100p)",
     "6K 420 (24/50p)",
     "1080p (6K 超采)",
-    "4K 片门全开 (24/25/50p)",
-    "5.76K 片门全开 (24/25p)",
+    "4K OpenGate (24/25/50p)",
+    "5.76K OpenGate (24/25p)",
 };
-static const char *const kOg2k100pChoicesZh[] = {"100M 4:2:0 8位", "320M 4:2:2 10位"};
 static const char *const kNrChoicesZh[] = {"原厂", "关闭"};
 
 static const PilotUiOptionText kVmodeMenuEn[4] = {
@@ -2899,7 +2898,7 @@ static const PilotUiOptionText kVmodeMenuEn[4] = {
 
 static const PilotUiOptionText kVmodeMenuZh[4] = {
     { .label = "视频模式",      .choices = kModeNamesZh },
-    { .label = "2K 100p 码率", .choices = kOg2k100pChoicesZh },
+    { .label = "2K 100p 码率", .choices = kOg2k100pChoices },
     { .label = "时域降噪",      .choices = kNrChoicesZh },
     { .label = "空域降噪",      .choices = kNrChoicesZh },
 };
