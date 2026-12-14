@@ -65,8 +65,14 @@ for pilot_input in \
         -c "$pilot_input" -o "$pilot_object"
 done
 
+# Keep the A7 C II DSO within the 64 KiB staging limit on cross-linkers
+# that otherwise pad load segments to 64 KiB boundaries.
+link_flags=()
+if [ "$pilot_model" = a7c2 ]; then
+    link_flags+=(-Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096)
+fi
 mkdir -p "$(dirname "$pilot_output")"
-"$pilot_cc" --sysroot="$pilot_sysroot" -shared -nostdlib \
+"$pilot_cc" --sysroot="$pilot_sysroot" -shared -nostdlib "${link_flags[@]}" \
     -Wl,-soname,"$pilot_soname" -Wl,--no-undefined -Wl,--no-as-needed \
     -L"$pilot_sysroot/lib" -o "$pilot_output" "$pilot_build"/*.o \
     -lgcc -l:libdl.so.2 -l:libpthread.so.0 -l:libc.so.6
