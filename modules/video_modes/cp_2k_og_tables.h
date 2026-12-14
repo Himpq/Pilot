@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Proven Stable 2K OpenGate (XAVC S HD 24p/25p/30p: col 7 2064x1374 -> 1920x1280 3:2, verbatim C2F4+CEAC) */
 /* Leaves 4K Movie (idx 2/4/5/6/7, GL/GR, idx3) and Photo mode 100% untouched. */
 #pragma once

@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Native Processing Dialog (scr7187_0004) integration.
  * Included by pilot_menu_ui.c after pilot_ui_option_2a7.inc.
  * Per-model offsets live in targets/<model>.h. */

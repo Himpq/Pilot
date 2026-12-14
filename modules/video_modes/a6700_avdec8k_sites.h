@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Auto-generated: Universal 24-60p 4K & 2K Open Gate In-Camera Playback Fix (ILCE-6700 FW 2.00) */
 #ifndef A6700_AVDEC8K_SITES_H
 #define A6700_AVDEC8K_SITES_H

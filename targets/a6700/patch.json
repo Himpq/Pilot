@@ -1,4 +1,5 @@
 {
+  "attribution": {"copyright": "2026 Himpq and Pilot contributors", "license": "GPL-3.0-only", "project": "https://github.com/Himpq/Pilot", "research": "https://github.com/Himpq/FireHydrant"},
   "schema": "pilot.patch-map.v1",
   "title": "A6700 DT_INIT Pilot startup hook",
   "purpose": "Load the persistent Pilot bootstrap at appFw DT_INIT return and record the loader result.",

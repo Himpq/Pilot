@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Clean 6K->1080p Oversampling CP patch table (ILCE-6700 FW 2.00) */
 /* Redirects all HD 24p/25p/30p/50p/60p sensor mode selectors (including  */
 /* bit0=1 fast-resume/S1 variants 0x0BC1/0x0B21) directly to native col 1 */

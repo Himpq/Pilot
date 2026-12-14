@@ -1,4 +1,10 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
+/*
  * FX30 appFw DT_INIT return hook body.
  * Linked at 0x3d13930 with link.ld.
  * Replaces appFw+0x1591ccc: ldp x29, x30, [sp], #16.

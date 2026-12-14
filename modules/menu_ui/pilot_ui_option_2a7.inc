@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Native option picker (scr7001_1005) integration.
  * Included by pilot_menu_ui.c after ui_log() and helper declarations.
  * Per-model offsets live in targets/<model>.h. */

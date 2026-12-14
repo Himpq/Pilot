@@ -7,6 +7,8 @@ English · [中文](README.zh-CN.md)
 
 Pilot is a modular extension framework for Sony cameras. It supports runtime access to AP / CP memory, writing to code regions, and loading feature modules from the SD card.
 
+**[Usage](docs/USAGE.md) · [Development](docs/DEVELOPMENT.md) · [Research Credits](NOTICE.md)**
+
 <table>
   <tr>
     <td width="50%"><img width="100%" alt="Pilot Manager GUI" src="gui/assets/market.png" /></td>
@@ -48,8 +50,6 @@ Feel free to open an issue to report bugs, suggest new ideas, or share your succ
 - **RAM-only patching**: Modules patch AP/CP memory at runtime instead of baking feature changes into persistent firmware binaries, keeping installs clean and reversible.
 - **Wireless debugging (`sdb`)**: Run shell commands, push/pull SD card files, inspect logs, and access CP memory over Wi-Fi via `pilot_sdb` without repeated card swaps and cold reboots.  
 ---
-- [Installation & usage (Pilot Manager / CLI)](docs/USAGE.md)
-- [Module development & builds](docs/DEVELOPMENT.md) (中文)
 - [Porting to a new camera / firmware](docs/PORTING.md) (中文)
 - [General patch tools](tools/README.md) (中文)
 - [Download modules, Pilot Manager & framework](https://github.com/Himpq/Pilot/releases)

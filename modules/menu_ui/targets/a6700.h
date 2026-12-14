@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Sony ILCE-6700 (Ver. 2.00) appFw.so offsets for pilot_menu_ui.
  * Included by pilot_menu_ui.c before all .inc components. */
 #ifndef PILOT_MENU_UI_TARGET_A6700_H

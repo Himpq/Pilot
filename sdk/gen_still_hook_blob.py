@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+# SPDX-License-Identifier: GPL-3.0-only
+# Pilot: https://github.com/Himpq/Pilot
+# Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
 """Assemble pilot/sdk/cp_still_hook.S into a header-only byte array."""
 import os
 import subprocess
@@ -33,6 +37,7 @@ def main() -> int:
         state_off = syms["pilot_still_state_addr"] & ~1
 
         lines = [
+            '/*\n * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors\n * SPDX-License-Identifier: GPL-3.0-only\n * Pilot: https://github.com/Himpq/Pilot\n * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)\n */',
             "/* Auto-generated from cp_still_hook.S by gen_still_hook_blob.py - DO NOT EDIT BY HAND */",
             "#ifndef PILOT_GENERAL_HOOK_BLOB_A6700_FW200_H",
             "#define PILOT_GENERAL_HOOK_BLOB_A6700_FW200_H",

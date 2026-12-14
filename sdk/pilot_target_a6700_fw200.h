@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Auto-generated from targets/a6700_fw200.json by gen_target.py - DO NOT EDIT BY HAND */
 #ifndef PILOT_TARGET_A6700_FW200_H
 #define PILOT_TARGET_A6700_FW200_H

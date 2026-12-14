@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Auto-generated: CP DMM div#67 (mem_id 0x369, key 0x04ab) 21 x 14.50 MB YC Pool for 4K OG 24-60p Playback */
 #ifndef A6700_DMMYC_SITES_H
 #define A6700_DMMYC_SITES_H

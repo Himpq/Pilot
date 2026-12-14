@@ -7,6 +7,8 @@
 
 Pilot 是索尼相机的模块化扩展框架，支持运行时访问 AP / CP 内存、写入代码区，并从 SD 卡加载功能模块。
 
+**[使用指南](docs/USAGE.zh-CN.md) · [开发文档](docs/DEVELOPMENT.md) · [研究来源与致谢](NOTICE.md)**
+
 <table>
   <tr>
     <td width="50%"><img width="100%" alt="Pilot Manager GUI" src="gui/assets/market.png" /></td>
@@ -48,8 +50,6 @@ ABI 2 · A6700 FW 2.00 — 加载顺序与构建说明见 [modules/README.md](mo
 - **纯内存热补丁（RAM-only）**：各功能由模块在运行时向 AP / CP 内存打补丁，不改写固化固件里的业务二进制，开关与卸载干净可逆。
 - **SDB 无线调试**：通过 `pilot_sdb` 在 Wi-Fi 下直接执行命令、推拉 SD 卡文件、查看日志与访问 CP 内存，无需反复插拔卡和冷启动。
 
-- [安装与使用（Pilot Manager / 命令行）](docs/USAGE.zh-CN.md)
-- [模块开发与构建](docs/DEVELOPMENT.md)
 - [新机型 / 固件移植指南](docs/PORTING.md)
 - [通用补丁工具](tools/README.md)
 - [下载模块、Pilot Manager 与框架](https://github.com/Himpq/Pilot/releases)

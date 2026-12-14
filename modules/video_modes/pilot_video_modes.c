@@ -1,3 +1,11 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ * 4K / 5.76K OpenGate research: https://github.com/ArcaneLantern/a6700-open-gate-test
+ * Initial A6700 port: @resaviewsgit (Instagram @resaviews)
+ */
 /* A6700 Unified Video Modes Pilot Module
  *   (Stock / 2K OpenGate / 6K HS / 1080p 6K OS / 4K OpenGate / 5.76K OpenGate)
  *
@@ -5,8 +13,8 @@
  *   - 2K OpenGate (1920x1280 3:2 on HD 24-60p)
  *   - 6K HS (5760x3240 on XAVC HS 24p NTSC / 50p PAL)
  *   - 1080p 6K OS (5952x3348 full readout on HD 24-60p)
- *   - 4K OpenGate (3840x2560 3:2 on 24p/25p/50p PAL, HS/S/S-I) — Credits: GitHub @resaviewsgit, Instagram @resaviews
- *   - 5.76K OpenGate (5760x3840 3:2 on 24p/25p) — Credits: GitHub @resaviewsgit, Instagram @resaviews
+ *   - 4K OpenGate (3840x2560 3:2 on 24p/25p/50p PAL, HS/S/S-I)
+ *   - 5.76K OpenGate (5760x3840 3:2 on 24p/25p)
  * into a single mutually-exclusive module:
  *   - Video Mode and session-only Temporal and Spatial NR menu options
  *   - Natural 100% mutual exclusion (never collides on CP idx3/idx10 or 3:2 VDF)
@@ -1439,7 +1447,8 @@ static int run_6k(const PilotApi *api, int enable) {
 
 /* =========================================================================
  *  PART 4: 4K OpenGate (3840x2560) & 5.76K OpenGate (5760x3840)
- *          Credits: GitHub @resaviewsgit, Instagram @resaviews
+ *          OpenGate research: @ArcaneLantern
+ *          Initial A6700 port: @resaviewsgit (Instagram @resaviews)
  * ========================================================================= */
 #define AL6K_DMM_WS_PTR_VA    0x019D8058ULL
 #define AL6K_DMM_UNITS_PTR_VA 0x019D7BACULL

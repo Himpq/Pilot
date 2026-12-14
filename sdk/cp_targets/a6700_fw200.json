@@ -1,4 +1,5 @@
 {
+  "attribution": {"copyright": "2026 Himpq and Pilot contributors", "license": "GPL-3.0-only", "project": "https://github.com/Himpq/Pilot", "research": "https://github.com/Himpq/FireHydrant"},
   "schema": "pilot.cp-target.v1",
   "target_id": "a6700_fw200",
   "model": "Sony ILCE-6700",

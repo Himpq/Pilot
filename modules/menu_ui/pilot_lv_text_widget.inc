@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Live View text widget overlay (scr0132_0001/0002_presenter).
  * Each presenter has a seven-slot vtable; slot 2 is the update method.
  * Per-model offsets live in targets/<model>.h. */

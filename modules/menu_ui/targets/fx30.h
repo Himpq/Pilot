@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Sony ILME-FX30 (Ver. 6.01) appFw.so offsets for pilot_menu_ui.
  * Included by pilot_menu_ui.c before all .inc components. */
 #ifndef PILOT_MENU_UI_TARGET_FX30_H

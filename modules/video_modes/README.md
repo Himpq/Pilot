@@ -16,6 +16,12 @@
   </tr>
 </table>
 
+## 研究来源
+
+4K 与 5.76K OpenGate 的设计参考了 [ArcaneLantern 的 A6700 OpenGate 项目](https://github.com/ArcaneLantern/a6700-open-gate-test)。[resaviewsgit](https://github.com/resaviewsgit)（Instagram @resaviews）分享了最初的 A6700 移植。Pilot 将这些模式整合到 VideoModes 中。
+
+更多研究来源见 [NOTICE.md](../../NOTICE.md)。
+
 ## 依赖
 
 - [Pilot v0.2.0](https://github.com/Himpq/Pilot/releases/tag/v0.2.0)（A6700）

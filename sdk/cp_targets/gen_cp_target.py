@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+# SPDX-License-Identifier: GPL-3.0-only
+# Pilot: https://github.com/Himpq/Pilot
+# Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
 """Generate a camera-specific C macro/config header from a Pilot CP target JSON."""
 
 from __future__ import annotations
@@ -161,6 +165,7 @@ def generate_header(json_path: Path, out_path: Path) -> None:
     exp_after = [parse_u32(x) for x in ro.get("expected_after", [])]
 
     lines = [
+        '/*\n * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors\n * SPDX-License-Identifier: GPL-3.0-only\n * Pilot: https://github.com/Himpq/Pilot\n * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)\n */',
         f"/* Auto-generated from {json_path.name} by gen_cp_target.py - DO NOT EDIT BY HAND */",
         f"#ifndef PILOT_CP_TARGET_{tid_upper}_H",
         f"#define PILOT_CP_TARGET_{tid_upper}_H",

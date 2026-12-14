@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Pilot Module SDK — Header-Only Safe Sony sidb + mpr::Delete Media DB Helper
  *
  * Uses active target definitions from `pilot_target_select.h` with instruction
