@@ -3,7 +3,7 @@
 为 ILCE-6700（固件 2.00）提供统一的视频模式扩展模块，模块文件为 `pilot_video_modes.so`，通过单个互斥选项在以下 6 种模式间冷/热切换：
 
 - **Stock**：原厂默认模式
-- **2K OpenGate**：在 HD 24–100p 档位输出 `1920×1280` 3:2 OpenGate（NTSC 24/30/60p，PAL 25/50/100p）
+- **2K OpenGate**：在 HD 24–100p 档位输出 `1920×1280` 3:2 OpenGate（NTSC 24/30/60p，PAL 25/50/100p；PAL 100p 可在 Pilot 菜单开启 `2K 100p Bitrate: 320M 4:2:2 10b`）
 - **6K 420 (24/50p)**：在 XAVC HS 4K 4:2:0 10-bit 档位输出 `5760×3240`，NTSC 为 24p，PAL 为 50p
 - **1080p (6K OS)**：在 HD 24–60p 档位启用 `5952×3348` 全读出超采至 1080p
 - **4K OpenGate**：输出 `3840×2560`。NTSC 为 HS / S / S-I 4K 24p，PAL 为 HS 4K 50p 或 S / S-I 4K 25p、50p
@@ -11,8 +11,8 @@
 
 <table>
   <tr>
-    <td><img src="assets/videoMode_menu.png" alt="Video Mode 菜单" width="100%"></td>
-    <td><img src="assets/videoMode_lv_spec.png" alt="Live View 规格指示" width="100%"></td>
+    <td><img src="assets/menu.png" alt="Video Mode 菜单" width="100%"></td>
+    <td><img src="assets/2kog_100p_320m.png" alt="2K 100p 320M 4:2:2 10bit" width="100%"></td>
   </tr>
 </table>
 
