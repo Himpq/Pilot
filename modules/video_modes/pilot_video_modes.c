@@ -2341,6 +2341,16 @@ static void block_mode_switches(const PilotApi *api) {
                                         : "Video Mode: disable module and restart", 6000u);
 }
 
+static int leave_playback_mode(const PilotApi *api, u32 target_sysmode) {
+    int ok = 0;
+    for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+        if (attempt > 0)
+            wait_appfw_settle(api, 350u);
+        ok = run_mode_transition(api, target_sysmode);
+    }
+    return ok;
+}
+
 /* DMM-backed modes must release the movie buffers before editing their tables. */
 static int prepare_al_dmm(const PilotApi *api, u32 original_sysmode, int *in_playback) {
     u32 busy_key = 0;
@@ -2500,7 +2510,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         ok = apply_video_mode(api, from_mode, 0);
         if (ok && in_playback && !to_al && to_mode != VMODE_OG2K) {
             playback_writes = vmod_patch_checkpoint();
-            ok = run_mode_transition(api, original_sysmode);
+            ok = leave_playback_mode(api, original_sysmode);
             if (ok) {
                 in_playback = 0;
                 left_playback = 1;
@@ -2543,7 +2553,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     int movie_ready = 1;
     if (in_playback || (!left_playback && needs_pb && original_sysmode == 3u &&
                         read_appfw_sysmode(api) != original_sysmode))
-        movie_ready = run_mode_transition(api, original_sysmode);
+        movie_ready = leave_playback_mode(api, original_sysmode);
     int reload_ok = 0;
     if (ok) {
         u32 sm_now = 0, em_now = 0;
@@ -3027,7 +3037,7 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
         __atomic_store_n(&g_active_og_lcd, uses_al ? 1 : 0, __ATOMIC_RELEASE);
     }
     vmod_pb_reapply(api, "wake");
-    int movie_ready = !restore_mode || run_mode_transition(api, original_sysmode);
+    int movie_ready = !restore_mode || leave_playback_mode(api, original_sysmode);
     int reload_ok = 0;
     if (ok && movie_ready)
         reload_ok = reload_movie_pipeline(api, cur, 1);
