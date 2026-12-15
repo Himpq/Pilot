@@ -12,6 +12,7 @@ Pilot 与 [FireHydrant](https://github.com/Himpq/FireHydrant) 分仓维护，许
 | ma1co | [fwtool.py](https://github.com/ma1co/fwtool.py) for firmware extraction and [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) for USB/PTP research. 固件解包、USB/PTP 会话与鉴权研究。 |
 | YuuLuo | [a7c2-service-preload](https://github.com/YuuLuo/a7c2-service-preload) (CC BY-SA 4.0). Jiritsu and the `libJit.so` loading path. Jiritsu 通道与 `libJit.so` 加载入口。 |
 | MDHan | [a7c2-fl23-macos](https://github.com/MDHan/a7c2-fl23-macos). A7C II FL2/FL3 tooling and workflow documentation, referenced by [Pilot Utils](modules/utils/README.md) FL2/FL3 RAM & color filter support. A7C II FL2/FL3 工具链前端与流程记录，为 Pilot Utils 的 FL2/FL3 RAM 与滤镜热替换提供参考。 |
+| xyzhangxin | [Powerful6700](https://github.com/xyzhangxin/sony-a6700-powerful). [Pilot Utils](modules/utils/util_shutter_off.c) draws on Powerful6700's research into how Silent Mode interacts with Shutter Close on Power Off on the A6700. Pilot Utils 的 A6700 关机快门帘功能及其与静音模式的联动参考了 Powerful6700 的研究。 |
 | Mehanna98 | [Project-Wildcard-a6700](https://github.com/Mehanna98/Project-Wildcard-a6700). A6700 Shutter Close on Off research referenced by [Pilot Utils](modules/utils/README.md), and film simulation filter binary presets in [filters/](filters/catalog.json) (GPL-3.0). A6700 关机快门帘研究参考，以及 [filters/](filters/catalog.json) 中的胶片模拟滤镜预设二进制权重来源（GPL-3.0）。 |
 
 ### Missing a reference?

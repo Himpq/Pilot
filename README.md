@@ -25,6 +25,7 @@ Pilot is a modular extension framework for Sony cameras. It supports runtime acc
 - **Video** — [2K / 4K / 5.76K OpenGate, 6K recording and oversampled 1080p](modules/video_modes/) · [Shutter angle control](modules/shutter_angle/)
 - **Monitoring** — [Anamorphic de-squeeze](modules/desqueeze/) · [Live waveform](modules/pilot_canvas/) · [Handheld stability indicator](modules/handheld_assist/)
 - **Photography** — [Picture Profile LUTs (PPLUT1–4) for stills](modules/pplut_still/)
+- **Pilot Utils** — [FL2 / FL3 Creative Looks, SD card speed check bypass and shutter closing at power-off](modules/utils/) · [Browse and contribute filters](filters/)
 - **Extensions** — [Manage modules in the camera menu](modules/menu_ui/) · [Wireless debugging](modules/sdb/)
 
 [All modules](modules/README.md) · [Community modules](community.json) · [Downloads](https://github.com/Himpq/Pilot/releases)
