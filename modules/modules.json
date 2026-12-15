@@ -276,6 +276,34 @@
           "description": "通过 XAVC HS 4K 24p 档位实现 5760×3240 23.976p 机内录制"
         }
       }
+    },
+    {
+      "id": "utils",
+      "name": "Pilot Utils",
+      "version": "0.1.0",
+      "release_tag": "utils-v0.1.0",
+      "abi": 2,
+      "devices": [
+        "a6700"
+      ],
+      "modules": [
+        "pilot_utils.so"
+      ],
+      "requires": [
+        "pilot_menu_ui.so"
+      ],
+      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/utils",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/utils-v0.1.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/utils-v0.1.0/pilot_utils.so",
+      "size_bytes": 71504,
+      "sha256": "0593acbecc9ab8ed2beccee83a79cb724e29caee7301b13fbbadb35ca6038692",
+      "description": "Unified runtime utility patches: SD Speed Bypass, Shutter Close on Off & Silent Linkage, and Custom 5+ST / Custom 6+ST Creative Look & SD .bin hot-swap (FL2/FL3 + filters.json)",
+      "i18n": {
+        "zh-CN": {
+          "name": "实用工具集 (Pilot Utils)",
+          "description": "集成实用运行时补丁：绕过 SD 卡速限制、关机快门帘与静音联动，以及 Custom 5+ST / Custom 6+ST 创意外观与 SD 卡 .bin 滤镜热替换（内置 FL2/FL3 + filters.json）"
+        }
+      }
     }
   ]
 }
