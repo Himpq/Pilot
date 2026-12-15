@@ -3,6 +3,16 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const FILTERS_RAW_BASE: &str = "https://raw.githubusercontent.com/Himpq/Pilot/main/filters";
+const FILTERS_CATALOG_URL: &str = "https://raw.githubusercontent.com/Himpq/Pilot/main/filters/catalog.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,15 +134,80 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn load_preview_data_url(dir: &Path, rel: &str) -> String {
-    if rel.trim().is_empty() {
+fn curl_get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "6",
+        "--max-time",
+        "20",
+        url,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| format!("curl 启动失败: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("HTTP 请求失败 ({})", out.status)
+        } else {
+            err
+        });
+    }
+    Ok(out.stdout)
+}
+
+fn filter_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("pilot-gui-filters-cache")
+}
+
+fn load_preview_data_url(local_dir: Option<&Path>, rel: &str, remote_mode: bool) -> String {
+    let clean = rel.trim().trim_start_matches('/');
+    if clean.is_empty() {
         return String::new();
     }
-    let path = dir.join(rel);
-    let Ok(bytes) = fs::read(&path) else {
-        return String::new();
+    let bytes = if let Some(dir) = local_dir {
+        let path = dir.join(clean);
+        if let Ok(b) = fs::read(&path) {
+            Some(b)
+        } else if remote_mode {
+            None
+        } else {
+            return String::new();
+        }
+    } else {
+        None
     };
-    let mime = match path
+
+    let bytes = match bytes {
+        Some(b) => b,
+        None => {
+            if !remote_mode {
+                return String::new();
+            }
+            let cache_path = filter_cache_dir().join(clean.replace(['/', '\\'], "_"));
+            if let Ok(cached) = fs::read(&cache_path) {
+                cached
+            } else {
+                let url = format!("{FILTERS_RAW_BASE}/{clean}");
+                let Ok(fetched) = curl_get_bytes(&url) else {
+                    return String::new();
+                };
+                if let Some(parent) = cache_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&cache_path, &fetched);
+                fetched
+            }
+        }
+    };
+
+    let mime = match Path::new(clean)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
@@ -165,44 +240,86 @@ fn sd_utils_dir(drive: &str) -> Result<PathBuf, String> {
 }
 
 pub fn fetch_filter_catalog() -> FilterCatalog {
-    let Some(dir) = find_local_filters_dir() else {
-        return FilterCatalog {
-            source: String::new(),
-            base_preview_data_url: String::new(),
-            filters: Vec::new(),
-            error: "未找到本地 filters/catalog.json".into(),
-        };
-    };
-    let catalog_path = dir.join("catalog.json");
-    let source = catalog_path.to_string_lossy().to_string();
-    match fs::read_to_string(&catalog_path) {
-        Ok(raw) => match serde_json::from_str::<FilterCatalogDoc>(&raw) {
-            Ok(mut doc) => {
-                let base_preview_data_url = load_preview_data_url(&dir, &doc.base_preview);
-                for entry in &mut doc.filters {
-                    if entry.preview_data_url.is_empty() && !entry.preview.is_empty() {
-                        entry.preview_data_url = load_preview_data_url(&dir, &entry.preview);
-                    }
+    let local_dir = find_local_filters_dir();
+    let (raw_res, source, remote_err) = match curl_get_bytes(FILTERS_CATALOG_URL) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(s) => (Ok(s), "remote".to_string(), None),
+            Err(e) => (Err(format!("UTF-8 解码失败: {e}")), "none".to_string(), None),
+        },
+        Err(rerr) => {
+            if let Some(ref dir) = local_dir {
+                match fs::read_to_string(dir.join("catalog.json")) {
+                    Ok(s) => (Ok(s), "local".to_string(), Some(rerr)),
+                    Err(e) => (
+                        Err(format!("远端拉取失败 ({rerr})，且读取本地 catalog.json 失败: {e}")),
+                        "none".to_string(),
+                        None,
+                    ),
                 }
-                FilterCatalog {
-                    source,
-                    base_preview_data_url,
-                    filters: doc.filters,
-                    error: String::new(),
-                }
+            } else {
+                (
+                    Err(format!("远端拉取失败 ({rerr})，且未找到本地 filters/catalog.json")),
+                    "none".to_string(),
+                    None,
+                )
             }
-            Err(e) => FilterCatalog {
+        }
+    };
+
+    let raw = match raw_res {
+        Ok(s) => s,
+        Err(err) => {
+            return FilterCatalog {
                 source,
                 base_preview_data_url: String::new(),
                 filters: Vec::new(),
-                error: format!("解析 filters/catalog.json 失败: {e}"),
-            },
-        },
+                error: err,
+            };
+        }
+    };
+
+    match serde_json::from_str::<FilterCatalogDoc>(raw.trim_start_matches('\u{feff}')) {
+        Ok(mut doc) => {
+            let remote_mode = source == "remote";
+            let local_ref = local_dir.as_deref();
+            let base_rel = doc.base_preview.clone();
+            let mut base_preview_data_url = String::new();
+            std::thread::scope(|s| {
+                let base_h = s.spawn(|| load_preview_data_url(local_ref, &base_rel, remote_mode));
+                let entry_handles: Vec<_> = doc
+                    .filters
+                    .iter()
+                    .map(|e| {
+                        let need = e.preview_data_url.is_empty() && !e.preview.is_empty();
+                        let rel = e.preview.clone();
+                        s.spawn(move || {
+                            if need {
+                                load_preview_data_url(local_ref, &rel, remote_mode)
+                            } else {
+                                String::new()
+                            }
+                        })
+                    })
+                    .collect();
+                base_preview_data_url = base_h.join().unwrap_or_default();
+                for (entry, h) in doc.filters.iter_mut().zip(entry_handles) {
+                    if entry.preview_data_url.is_empty() {
+                        entry.preview_data_url = h.join().unwrap_or_default();
+                    }
+                }
+            });
+            FilterCatalog {
+                source,
+                base_preview_data_url,
+                filters: doc.filters,
+                error: remote_err.map(|e| format!("远端拉取失败，已回退本地 ({e})")).unwrap_or_default(),
+            }
+        }
         Err(e) => FilterCatalog {
             source,
             base_preview_data_url: String::new(),
             filters: Vec::new(),
-            error: format!("读取 filters/catalog.json 失败: {e}"),
+            error: format!("解析 filters/catalog.json 失败: {e}"),
         },
     }
 }
@@ -219,32 +336,58 @@ pub fn list_sd_filters(drive: &str) -> Result<Vec<InstalledFilterItem>, String> 
     Ok(doc.filters)
 }
 
-fn copy_filter_asset(
-    src_root: &Path,
+fn sha256_matches(bytes: &[u8], expected_sha: Option<&String>) -> bool {
+    let Some(exp) = expected_sha else {
+        return true;
+    };
+    let exp_norm = exp.trim().to_ascii_lowercase();
+    exp_norm.is_empty() || sha256_hex(bytes) == exp_norm
+}
+
+fn install_filter_asset(
+    local_root: Option<&Path>,
     rel_src: &str,
     expected_sha: Option<&String>,
     utils_dir: &Path,
     filter_id: &str,
 ) -> Result<String, String> {
-    if rel_src.trim().is_empty() {
+    let clean = rel_src.trim().trim_start_matches('/');
+    if clean.is_empty() {
         return Ok(String::new());
     }
-    let src_path = src_root.join(rel_src);
-    let bytes = fs::read(&src_path)
-        .map_err(|e| format!("读取本地滤镜文件失败 ({}): {e}", src_path.display()))?;
-    if let Some(exp) = expected_sha {
-        let exp_norm = exp.trim().to_ascii_lowercase();
-        if !exp_norm.is_empty() {
-            let actual = sha256_hex(&bytes);
-            if actual != exp_norm {
-                return Err(format!("SHA-256 校验失败 ({rel_src}): 期望 {exp_norm}，实际 {actual}"));
-            }
+    let local_bytes = local_root.and_then(|root| {
+        let p = root.join(clean);
+        let b = fs::read(&p).ok()?;
+        if sha256_matches(&b, expected_sha) {
+            Some(b)
+        } else {
+            None
         }
-    }
-    let fname = src_path
+    });
+
+    let bytes = match local_bytes {
+        Some(b) => b,
+        None => {
+            let url = format!("{FILTERS_RAW_BASE}/{clean}");
+            let b = curl_get_bytes(&url)
+                .map_err(|e| format!("下载滤镜文件失败 ({clean}): {e}"))?;
+            if let Some(exp) = expected_sha {
+                let exp_norm = exp.trim().to_ascii_lowercase();
+                if !exp_norm.is_empty() {
+                    let actual = sha256_hex(&b);
+                    if actual != exp_norm {
+                        return Err(format!("SHA-256 校验失败 ({clean}): 期望 {exp_norm}，实际 {actual}"));
+                    }
+                }
+            }
+            b
+        }
+    };
+
+    let fname = Path::new(clean)
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("无效文件名: {rel_src}"))?;
+        .ok_or_else(|| format!("无效文件名: {clean}"))?;
     // Pilot FileAPI valid_file_name() only allows [A-Za-z0-9_.-] (no '/' subdirs).
     let flat_name = format!("{filter_id}_{fname}");
     let dst_path = utils_dir.join(&flat_name);
@@ -253,9 +396,9 @@ fn copy_filter_asset(
 }
 
 pub fn install_filter(drive: &str, filter_id: &str) -> Result<Vec<InstalledFilterItem>, String> {
-    let src_root = find_local_filters_dir().ok_or("未找到本地 filters/catalog.json")?;
+    let local_root = find_local_filters_dir();
     let cat = fetch_filter_catalog();
-    if !cat.error.is_empty() {
+    if cat.filters.is_empty() && !cat.error.is_empty() {
         return Err(cat.error);
     }
     let entry = cat
@@ -267,22 +410,22 @@ pub fn install_filter(drive: &str, filter_id: &str) -> Result<Vec<InstalledFilte
     let utils_dir = sd_utils_dir(drive)?;
     fs::create_dir_all(&utils_dir).map_err(|e| format!("创建 pilot_utils 目录失败: {e}"))?;
 
-    let u01_rel = copy_filter_asset(
-        &src_root,
+    let u01_rel = install_filter_asset(
+        local_root.as_deref(),
         &entry.files.unit01,
         entry.sha256.get("unit01"),
         &utils_dir,
         &entry.id,
     )?;
-    let u0d_rel = copy_filter_asset(
-        &src_root,
+    let u0d_rel = install_filter_asset(
+        local_root.as_deref(),
         &entry.files.unit0d,
         entry.sha256.get("unit0d"),
         &utils_dir,
         &entry.id,
     )?;
-    let gamma_rel = copy_filter_asset(
-        &src_root,
+    let gamma_rel = install_filter_asset(
+        local_root.as_deref(),
         &entry.files.gamma,
         entry.sha256.get("gamma"),
         &utils_dir,
