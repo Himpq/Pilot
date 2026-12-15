@@ -1,3 +1,4 @@
+import { modulePreviews } from "./modulePreviews";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type ApAction,
@@ -8,10 +9,13 @@ import {
   checkServiceDriver,
   downloadAndInstallModule,
   fetchCommunityCatalog,
+  fetchFilterCatalog,
   getPatchOverview,
+  installFilter,
   installModule,
   installWinusbDriver,
   isTauriRuntime,
+  listSdFilters,
   listSdModules,
   onFileDrop,
   onPatchLog,
@@ -19,6 +23,7 @@ import {
   openInExplorer,
   pickSoFile,
   readLogTail,
+  removeFilter,
   removeModule,
   runApAction,
   runUipcAction,
@@ -31,7 +36,10 @@ import { type Lang, MESSAGES, loadInitialLang } from "./i18n";
 import type {
   CameraDevice,
   CommunityCatalog,
+  FilterCatalog,
+  FilterCatalogEntry,
   GuiUpdateInfo,
+  InstalledFilterItem,
   PatchOverview,
   PatchRunResult,
   PilotModuleItem,
@@ -43,6 +51,7 @@ type PageId =
   | "devices"
   | "modules"
   | "community"
+  | "filters"
   | "logs"
   | "ap_patch"
   | "pilot_dso"
@@ -74,6 +83,110 @@ function fmtSize(bytes: number): string {
   return `${v.toFixed(i >= 2 ? 1 : 0)} ${u[i]}`;
 }
 
+function FilterCompare({
+  beforeSrc,
+  afterSrc,
+  alt,
+  labelRight,
+  showLabels = false,
+  onZoom,
+}: {
+  beforeSrc?: string;
+  afterSrc?: string;
+  alt: string;
+  labelRight: string;
+  showLabels?: boolean;
+  onZoom?: () => void;
+}) {
+  const [pct, setPct] = useState(50);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+  const movedRef = useRef(false);
+  const startXRef = useRef(0);
+
+  const updatePct = (clientX: number) => {
+    const el = boxRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const next = Math.max(4, Math.min(96, ((clientX - rect.left) / rect.width) * 100));
+    setPct(next);
+  };
+
+  if (!beforeSrc || !afterSrc) {
+    return afterSrc ? (
+      <img
+        className="filter-preview-img"
+        src={afterSrc}
+        alt={alt}
+        style={onZoom ? { cursor: "zoom-in" } : undefined}
+        onClick={onZoom}
+      />
+    ) : (
+      <div className="filter-preview-placeholder">{alt}</div>
+    );
+  }
+
+  return (
+    <div
+      ref={boxRef}
+      className={`compare-box ${onZoom ? "zoomable" : ""}`}
+      onPointerDown={(e) => {
+        const target = e.target as HTMLElement;
+        const onHandle = target.closest(".compare-handle") !== null;
+        draggingRef.current = onHandle || !onZoom;
+        movedRef.current = false;
+        startXRef.current = e.clientX;
+        if (draggingRef.current) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updatePct(e.clientX);
+        }
+      }}
+      onPointerMove={(e) => {
+        if (!draggingRef.current) return;
+        if (Math.abs(e.clientX - startXRef.current) > 3) {
+          movedRef.current = true;
+        }
+        updatePct(e.clientX);
+      }}
+      onPointerUp={(e) => {
+        if (draggingRef.current) {
+          draggingRef.current = false;
+          try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          if (!movedRef.current && onZoom) {
+            onZoom();
+          }
+        } else if (onZoom && !movedRef.current) {
+          onZoom();
+        }
+      }}
+    >
+      <img className="compare-img" src={beforeSrc} alt={`${alt} (Stock)`} />
+      <img
+        className="compare-img"
+        src={afterSrc}
+        alt={alt}
+        style={{ clipPath: `inset(0 0 0 ${pct}%)` }}
+      />
+      <div className="compare-divider" style={{ left: `${pct}%` }}>
+        <div className="compare-handle" title="Drag to compare">
+          ↔
+        </div>
+      </div>
+      {showLabels && (
+        <>
+          <span className="compare-label left">Stock</span>
+          <span className="compare-label right">{labelRight}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const inTauri = isTauriRuntime();
   const [lang, setLang] = useState<Lang>(loadInitialLang);
@@ -98,6 +211,25 @@ export function App() {
   const [logFilter, setLogFilter] = useState("");
   const [logText, setLogText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [filterCatalog, setFilterCatalog] = useState<FilterCatalog | null>(null);
+  const [filterLoading, setFilterLoading] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
+  const [installedFilters, setInstalledFilters] = useState<InstalledFilterItem[]>([]);
+  const [filterBusyId, setFilterBusyId] = useState<string | null>(null);
+  const [zoomedFilter, setZoomedFilter] = useState<FilterCatalogEntry | null>(null);
+  const [zoomedImg, setZoomedImg] = useState<{ title: string; url: string } | null>(null);
+
+  useEffect(() => {
+    if (!zoomedFilter && !zoomedImg) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setZoomedFilter(null);
+        setZoomedImg(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomedFilter, zoomedImg]);
   const [statusMsg, setStatusMsg] = useState<{ err?: boolean; text: string }>({
     text: MESSAGES[loadInitialLang()].ready,
   });
@@ -255,6 +387,69 @@ export function App() {
       void loadCommunity();
     }
   }, [page, catalog, commLoading, loadCommunity]);
+
+  const loadFilters = useCallback(async () => {
+    if (!inTauri) return;
+    setFilterLoading(true);
+    try {
+      const data = await fetchFilterCatalog();
+      setFilterCatalog(data);
+      if (activeSd?.drive) {
+        const inst = await listSdFilters(activeSd.drive);
+        setInstalledFilters(inst);
+      } else {
+        setInstalledFilters([]);
+      }
+    } catch (e) {
+      setStatusMsg({ err: true, text: String(e) });
+    } finally {
+      setFilterLoading(false);
+    }
+  }, [inTauri, activeSd?.drive]);
+
+  useEffect(() => {
+    if (page === "filters" && !filterCatalog && !filterLoading) {
+      void loadFilters();
+    }
+  }, [page, filterCatalog, filterLoading, loadFilters]);
+
+  useEffect(() => {
+    if (page === "filters" && inTauri && activeSd?.drive) {
+      listSdFilters(activeSd.drive)
+        .then(setInstalledFilters)
+        .catch(() => setInstalledFilters([]));
+    } else if (!activeSd?.drive) {
+      setInstalledFilters([]);
+    }
+  }, [page, inTauri, activeSd?.drive]);
+
+  const handleInstallFilter = async (entry: FilterCatalogEntry) => {
+    if (!activeSd?.drive) return;
+    setFilterBusyId(entry.id);
+    try {
+      const next = await installFilter(activeSd.drive, entry.id);
+      setInstalledFilters(next);
+      setStatusMsg({ text: t.filterInstalledToast(entry.name, activeSd.drive) });
+    } catch (e) {
+      setStatusMsg({ err: true, text: String(e) });
+    } finally {
+      setFilterBusyId(null);
+    }
+  };
+
+  const handleRemoveFilter = async (entry: FilterCatalogEntry) => {
+    if (!activeSd?.drive) return;
+    setFilterBusyId(entry.id);
+    try {
+      const next = await removeFilter(activeSd.drive, entry.name);
+      setInstalledFilters(next);
+      setStatusMsg({ text: t.filterRemovedToast(entry.name) });
+    } catch (e) {
+      setStatusMsg({ err: true, text: String(e) });
+    } finally {
+      setFilterBusyId(null);
+    }
+  };
 
   const activeDriveRef = useRef<string>("");
   const pageRef = useRef<PageId>(page);
@@ -781,6 +976,15 @@ export function App() {
           <span>{t.navCommunity}</span>
         </button>
         <button
+          className={`nav-item ${page === "filters" ? "active" : ""}`}
+          onClick={() => setPage("filters")}
+        >
+          <span>{t.navFilters}</span>
+          {filterCatalog && (
+            <span className="nav-pill">{filterCatalog.filters.length}</span>
+          )}
+        </button>
+        <button
           className={`nav-item ${page === "logs" ? "active" : ""}`}
           onClick={() => setPage("logs")}
         >
@@ -1190,10 +1394,52 @@ export function App() {
                         localSha === m.sha256.toLowerCase();
                       const loc = lang === "zh-CN" ? m.i18n?.["zh-CN"] : undefined;
                       const displayName = loc?.name || m.name;
+                      const preview = m.previewUrl || modulePreviews[m.id];
                       const displayDesc = loc?.description || m.description;
                       return (
                         <div className="comm-row" key={m.id}>
-                          <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", gap: 12, minWidth: 0, alignItems: "flex-start" }}>
+                            {preview ? (
+                              <img
+                                src={preview}
+                                alt={displayName}
+                                onClick={() =>
+                                  setZoomedImg({ title: displayName, url: preview })
+                                }
+                                style={{
+                                  width: 112,
+                                  height: 63,
+                                  objectFit: "cover",
+                                  borderRadius: 6,
+                                  border: "1px solid var(--border)",
+                                  flexShrink: 0,
+                                  cursor: "zoom-in",
+                                  background: "#141518",
+                                }}
+                              />
+                            ) : (
+                              <div
+                                style={{
+                                  width: 112,
+                                  height: 63,
+                                  borderRadius: 6,
+                                  border: "1px solid var(--border)",
+                                  flexShrink: 0,
+                                  background: "#181a1e",
+                                  color: "var(--muted)",
+                                  fontSize: 11,
+                                  fontFamily: "var(--mono)",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  letterSpacing: "0.4px",
+                                  opacity: 0.7,
+                                }}
+                              >
+                                {m.id.toUpperCase()}
+                              </div>
+                            )}
+                            <div style={{ minWidth: 0 }}>
                             <div className="comm-title">
                               <strong>{displayName}</strong>
                               <span className="tag muted mono">v{m.version}</span>
@@ -1219,6 +1465,7 @@ export function App() {
                                   {t.labelDeps}: {m.requires.join(", ")}
                                 </span>
                               )}
+                            </div>
                             </div>
                           </div>
                           <div className="action-btns">
@@ -1415,6 +1662,204 @@ export function App() {
               )}
             </div>
           </>
+        )}
+
+        {page === "filters" && (
+          <>
+            <header className="page-header">
+              <div className="page-title">{t.navFilters}</div>
+              <div className="header-actions">
+                <button
+                  className="btn"
+                  disabled={filterLoading || !inTauri}
+                  onClick={loadFilters}
+                >
+                  {filterLoading ? t.refreshing : t.refresh}
+                </button>
+              </div>
+            </header>
+            <div className="page-body">
+              <div className="log-controls" style={{ alignItems: "center", marginBottom: 14 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  placeholder={t.filterSearchPlaceholder}
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                />
+              </div>
+              {filterCatalog?.error && (
+                <div className="banner danger" style={{ marginBottom: 12 }}>
+                  {filterCatalog.error}
+                </div>
+              )}
+              {filterLoading && !filterCatalog ? (
+                <div className="placeholder">
+                  <h3>{t.loadingFilterCatalog}</h3>
+                </div>
+              ) : (() => {
+                const q = filterQuery.trim().toLowerCase();
+                const list = (filterCatalog?.filters ?? []).filter((f) => {
+                  const zh = f.i18n?.["zh-CN"];
+                  const hay = [
+                    f.name,
+                    f.id,
+                    f.author,
+                    f.description,
+                    zh?.name ?? "",
+                    zh?.description ?? "",
+                    ...f.tags,
+                  ]
+                    .join(" ")
+                    .toLowerCase();
+                  return !q || hay.includes(q);
+                });
+                if (list.length === 0) {
+                  return (
+                    <div className="group-box">
+                      <div className="info-row muted">{t.noFilterMatch}</div>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="filter-grid">
+                    {list.map((f) => {
+                      const loc = lang === "zh-CN" ? f.i18n?.["zh-CN"] : undefined;
+                      const displayName = loc?.name || f.name;
+                      const displayDesc = loc?.description || f.description;
+                      const isInstalled = installedFilters.some((x) => x.name === f.name);
+                      const isBusy = filterBusyId === f.id;
+                      return (
+                        <div className="filter-card" key={f.id}>
+                          <div className="filter-preview-wrap">
+                            <FilterCompare
+                              beforeSrc={filterCatalog?.basePreviewDataUrl}
+                              afterSrc={f.previewDataUrl}
+                              alt={displayName}
+                              labelRight={f.name}
+                              onZoom={
+                                f.previewDataUrl
+                                  ? () => setZoomedFilter(f)
+                                  : undefined
+                              }
+                            />
+                            {isInstalled && (
+                              <span className="filter-preview-badge">
+                                {t.filterInstalledBadge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="filter-card-body">
+                            <div className="filter-card-head">
+                              <span className="filter-card-title">{displayName}</span>
+                              {f.author && (
+                                <span className="filter-card-author">@{f.author}</span>
+                              )}
+                            </div>
+                            <div className="filter-card-desc">{displayDesc}</div>
+                          </div>
+                          <div className="filter-card-foot">
+                            <div className="filter-card-tags">
+                              {f.tags.slice(0, 2).map((tg) => (
+                                <span className="tag muted" key={tg}>
+                                  {tg}
+                                </span>
+                              ))}
+                            </div>
+                            {isInstalled ? (
+                              <button
+                                className="btn danger"
+                                disabled={!activeSd?.drive || isBusy}
+                                onClick={() => void handleRemoveFilter(f)}
+                              >
+                                {t.filterRemove}
+                              </button>
+                            ) : (
+                              <button
+                                className="btn primary"
+                                disabled={!activeSd?.drive || isBusy}
+                                onClick={() => void handleInstallFilter(f)}
+                              >
+                                {isBusy ? t.btnInstalling : t.filterInstall}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+          </>
+        )}
+
+        {zoomedFilter && (
+          <div
+            className="lightbox-backdrop"
+            onClick={() => setZoomedFilter(null)}
+          >
+            <div
+              className="lightbox-card"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="lightbox-head">
+                <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                  <strong>
+                    {(lang === "zh-CN"
+                      ? zoomedFilter.i18n?.["zh-CN"]?.name
+                      : undefined) || zoomedFilter.name}
+                  </strong>
+                  {zoomedFilter.author && (
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      @{zoomedFilter.author}
+                    </span>
+                  )}
+                </div>
+                <button
+                  className="btn"
+                  onClick={() => setZoomedFilter(null)}
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="lightbox-stage">
+                <FilterCompare
+                  beforeSrc={filterCatalog?.basePreviewDataUrl}
+                  afterSrc={zoomedFilter.previewDataUrl}
+                  alt={zoomedFilter.name}
+                  labelRight={zoomedFilter.name}
+                  showLabels
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {zoomedImg && (
+          <div
+            className="lightbox-backdrop"
+            onClick={() => setZoomedImg(null)}
+          >
+            <div
+              className="lightbox-card"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="lightbox-head">
+                <strong>{zoomedImg.title}</strong>
+                <button className="btn" onClick={() => setZoomedImg(null)}>
+                  ✕
+                </button>
+              </div>
+              <div className="lightbox-stage">
+                <img
+                  src={zoomedImg.url}
+                  alt={zoomedImg.title}
+                  style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
+                />
+              </div>
+            </div>
+          </div>
         )}
 
         {page === "logs" && (

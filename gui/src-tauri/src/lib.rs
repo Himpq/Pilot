@@ -1,6 +1,7 @@
 mod camera;
 mod community;
 mod driver;
+mod filters;
 mod patcher;
 mod sdcard;
 mod updater;
@@ -8,6 +9,7 @@ mod updater;
 use camera::{CameraDevice, SdCardInfo};
 use community::CommunityCatalog;
 use driver::ServiceDriverStatus;
+use filters::{FilterCatalog, InstalledFilterItem};
 use patcher::{PatchOverview, PatchRunResult};
 use sdcard::PilotModuleItem;
 use std::process::Command;
@@ -130,6 +132,34 @@ async fn fetch_community_catalog() -> CommunityCatalog {
 }
 
 #[tauri::command]
+async fn fetch_filter_catalog() -> FilterCatalog {
+    tauri::async_runtime::spawn_blocking(filters::fetch_filter_catalog)
+        .await
+        .expect("filter catalog task failed")
+}
+
+#[tauri::command]
+async fn list_sd_filters(drive: String) -> Result<Vec<InstalledFilterItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || filters::list_sd_filters(&drive))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_filter(drive: String, filter_id: String) -> Result<Vec<InstalledFilterItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || filters::install_filter(&drive, &filter_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn remove_filter(drive: String, name: String) -> Result<Vec<InstalledFilterItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || filters::remove_filter(&drive, &name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     community::open_external_url(&url)
 }
@@ -207,6 +237,10 @@ pub fn run() {
             run_uipc_action,
             sync_latest_pilot_dso,
             fetch_community_catalog,
+            fetch_filter_catalog,
+            list_sd_filters,
+            install_filter,
+            remove_filter,
             open_external_url,
             download_and_install_module,
             check_service_driver,

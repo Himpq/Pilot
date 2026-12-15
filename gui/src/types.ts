@@ -124,6 +124,7 @@ export interface OfficialModuleEntry {
   sizeBytes?: number;
   sha256?: string;
   description: string;
+  previewUrl?: string;
   i18n?: Record<string, ModuleI18nText>;
 }
 
@@ -192,4 +193,37 @@ export interface GuiUpdateInfo {
   sizeBytes: number;
   notes: string;
   canSelfUpdate: boolean;
+}
+
+export interface FilterCatalogEntry {
+  id: string;
+  name: string;
+  author: string;
+  devices: string[];
+  tags: string[];
+  preview?: string;
+  previewDataUrl?: string;
+  files: {
+    unit01?: string;
+    unit0d?: string;
+    gamma?: string;
+  };
+  sha256: Record<string, string>;
+  description: string;
+  previewUrl?: string;
+  i18n?: Record<string, ModuleI18nText>;
+}
+
+export interface FilterCatalog {
+  source: string;
+  basePreviewDataUrl?: string;
+  filters: FilterCatalogEntry[];
+  error: string;
+}
+
+export interface InstalledFilterItem {
+  name: string;
+  unit01?: string;
+  unit0d?: string;
+  gamma?: string;
 }

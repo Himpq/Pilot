@@ -59,6 +59,8 @@ pub struct OfficialModuleEntry {
     pub sha256: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, alias = "preview_url")]
+    pub preview_url: String,
     #[serde(default)]
     pub i18n: HashMap<String, ModuleI18nText>,
 }

@@ -5,7 +5,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   CameraDevice,
   CommunityCatalog,
+  FilterCatalog,
   GuiUpdateInfo,
+  InstalledFilterItem,
   PatchLogEvent,
   PatchOverview,
   PatchRunResult,
@@ -125,6 +127,28 @@ export async function onPatchLog(
 
 export async function fetchCommunityCatalog(): Promise<CommunityCatalog> {
   return invoke<CommunityCatalog>("fetch_community_catalog");
+}
+
+export async function fetchFilterCatalog(): Promise<FilterCatalog> {
+  return invoke<FilterCatalog>("fetch_filter_catalog");
+}
+
+export async function listSdFilters(drive: string): Promise<InstalledFilterItem[]> {
+  return invoke<InstalledFilterItem[]>("list_sd_filters", { drive });
+}
+
+export async function installFilter(
+  drive: string,
+  filterId: string
+): Promise<InstalledFilterItem[]> {
+  return invoke<InstalledFilterItem[]>("install_filter", { drive, filterId });
+}
+
+export async function removeFilter(
+  drive: string,
+  name: string
+): Promise<InstalledFilterItem[]> {
+  return invoke<InstalledFilterItem[]>("remove_filter", { drive, name });
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
