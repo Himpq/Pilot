@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "pilot_compat.h"
+#include "pilot_ap_hook.h"
+#include "pilot_mod_util.h"
 #include "pilot_ui.h"
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -9,6 +11,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -402,6 +405,106 @@ static void handle_cpmem(int fd, char *args)
     send_err(fd, "usage: CPMEM READ|WRITE|PATCH <hex-address> ...");
 }
 
+static void handle_apmem(int fd, char *args)
+{
+    if (strncmp(args, "BASE ", 5) == 0) {
+        const char *soname = args + 5;
+        if (!soname[0]) {
+            send_err(fd, "usage: APMEM BASE <soname>");
+            return;
+        }
+        PilotApProcMaps maps;
+        if (!pilot_ap_load_maps(&maps)) {
+            send_err(fd, "maps load failed");
+            return;
+        }
+        uint64_t base = pm_find_so_base(soname);
+        if (!base) {
+            send_err(fd, "so not found");
+            return;
+        }
+        char out[64];
+        int n = snprintf(out, sizeof(out), "OK 0x%llx\n", (unsigned long long)base);
+        if (n > 0) send_all(fd, out, (size_t)n);
+        return;
+    }
+
+    if (strncmp(args, "READ ", 5) == 0) {
+        char *p = args + 5;
+        char *sp = strchr(p, ' ');
+        unsigned long long address = 0, length = 0;
+        if (!sp) { send_err(fd, "usage: APMEM READ <hex-address> <length>"); return; }
+        *sp = 0;
+        if (!parse_u64(p, &address) || !parse_u64(sp + 1, &length) ||
+            length == 0 || length > 512) {
+            send_err(fd, "usage: APMEM READ <hex-address> <length> (1..512)");
+            return;
+        }
+        PilotApProcMaps maps;
+        if (!pilot_ap_load_maps(&maps) ||
+            pilot_ap_find_region(&maps, (uint64_t)address, (size_t)length) < 0) {
+            send_err(fd, "address not mapped/readable");
+            return;
+        }
+        unsigned char buf[512];
+        memcpy(buf, (const void *)(uintptr_t)address, (size_t)length);
+        char hdr[64];
+        int hn = snprintf(hdr, sizeof(hdr), "OK %llu\n", length);
+        if (hn <= 0 || send_all(fd, hdr, (size_t)hn) != 0) return;
+        send_all(fd, buf, (size_t)length);
+        return;
+    }
+
+    if (strncmp(args, "WRITE ", 6) == 0) {
+        char *p = args + 6;
+        char *sp = strchr(p, ' ');
+        unsigned long long address = 0, length = 0;
+        unsigned char buf[512];
+        if (!sp) { send_err(fd, "usage: APMEM WRITE <hex-address> <length>"); return; }
+        *sp = 0;
+        if (!parse_u64(p, &address) || !parse_u64(sp + 1, &length) ||
+            length == 0 || length > sizeof(buf)) {
+            send_err(fd, "usage: APMEM WRITE <hex-address> <length> (1..512)");
+            return;
+        }
+        if (recv_exact(fd, buf, (size_t)length) != 0) {
+            send_err(fd, "short payload");
+            return;
+        }
+        PilotApProcMaps maps;
+        int idx = pilot_ap_load_maps(&maps)
+            ? pilot_ap_find_region(&maps, (uint64_t)address, (size_t)length)
+            : -1;
+        if (idx < 0) {
+            send_err(fd, "address not mapped");
+            return;
+        }
+        uint64_t p_start = (uint64_t)address & ~(PILOT_AP_PAGE_SIZE - 1ULL);
+        uint64_t p_end = ((uint64_t)address + (uint64_t)length + PILOT_AP_PAGE_SIZE - 1ULL) & ~(PILOT_AP_PAGE_SIZE - 1ULL);
+        size_t p_len = (size_t)(p_end - p_start);
+        uint8_t orig_prot = maps.entries[idx].prot;
+        int orig_posix = ((orig_prot & 1u) ? PROT_READ : 0)
+                       | ((orig_prot & 2u) ? PROT_WRITE : 0)
+                       | ((orig_prot & 4u) ? PROT_EXEC : 0);
+        if (!(orig_prot & 2u)) {
+            if (mprotect((void *)(uintptr_t)p_start, p_len,
+                         orig_posix | PROT_WRITE) != 0) {
+                send_err(fd, "mprotect rw failed");
+                return;
+            }
+        }
+        memcpy((void *)(uintptr_t)address, buf, (size_t)length);
+        if (orig_prot & 4u)
+            pilot_ap_flush_icache((uint64_t)address, (size_t)length);
+        if (!(orig_prot & 2u))
+            (void)mprotect((void *)(uintptr_t)p_start, p_len, orig_posix);
+        send_all(fd, "OK\n", 3);
+        return;
+    }
+
+    send_err(fd, "usage: APMEM BASE|READ|WRITE ...");
+}
+
 static void wlan_address(char *text, size_t capacity)
 {
     struct ifaddrs *interfaces;
@@ -426,15 +529,155 @@ static void wlan_address(char *text, size_t capacity)
     freeifaddrs(interfaces);
 }
 
+static const PilotApi *g_api = NULL;
+static volatile int g_shutting_down = 0;
+static volatile int g_wifi_started = 0;
+static volatile int g_tried_bringup = 0;
+static volatile int g_started_dhcp = 0;
+static volatile int g_resume_pending = 0;
+static int g_sus_hooked = 0;
+static int g_res_hooked = 0;
+
+static void sdb_logf(const char *fmt, ...)
+{
+    if (!g_api)
+        return;
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    pm_emit_log(g_api, buf);
+}
+
+static void sdb_on_suspend(void)
+{
+    int was_started = __atomic_load_n(&g_wifi_started, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&g_shutting_down, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_resume_pending, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_tried_bringup, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_started_dhcp, 0, __ATOMIC_RELEASE);
+    sdb_logf("SDB_SUSPEND wifi=%d", was_started);
+    if (!was_started)
+        return;
+    char reply[128];
+    (void)request("TERMINATE", reply, sizeof(reply));
+    if (system("killall -q wpa_supplicant dhcpcd >/dev/null 2>&1; ip link set wlan0 down >/dev/null 2>&1") != 0) {}
+    __atomic_store_n(&g_wifi_started, 0, __ATOMIC_RELEASE);
+}
+
+static void sdb_on_resume(void)
+{
+    __atomic_store_n(&g_tried_bringup, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_started_dhcp, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_resume_pending, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_shutting_down, 0, __ATOMIC_RELEASE);
+    sdb_logf("SDB_RESUME");
+}
+
+static int install_wlan_hook(void *wlan_handle,
+                             const char *sym_name,
+                             uint32_t exp0,
+                             uint32_t exp1,
+                             uint32_t exp2,
+                             uint64_t ne_target_off,
+                             void (*cb)(void))
+{
+    if (!wlan_handle)
+        return 0;
+    void *sym = dlsym(wlan_handle, sym_name);
+    if (!sym)
+        return 0;
+    uint64_t site_va = (uint64_t)(uintptr_t)sym;
+    uint32_t orig0 = 0u, orig1 = 0u, orig2 = 0u;
+    memcpy(&orig0, (const void *)(uintptr_t)(site_va + 0u), 4u);
+    memcpy(&orig1, (const void *)(uintptr_t)(site_va + 4u), 4u);
+    memcpy(&orig2, (const void *)(uintptr_t)(site_va + 8u), 4u);
+    if (orig0 != exp0 || orig1 != exp1 || orig2 != exp2)
+        return 0;
+
+    PilotApHookHub *hub = pilot_ap_hub_acquire();
+    PilotApProcMaps maps;
+    if (!hub || !pilot_ap_load_maps(&maps))
+        return 0;
+    uint64_t first = (site_va > 0x07000000ULL) ? (site_va - 0x07000000ULL) : 0x10000ULL;
+    uint64_t last  = site_va + 0x07000000ULL;
+    uint64_t tramp = 0u;
+    if (!pilot_ap_pool_alloc(hub, &maps, first, last, 16u * 4u, 16u, NULL, NULL, &tramp, NULL))
+        return 0;
+
+    uint64_t fn = (uint64_t)(uintptr_t)cb;
+    uint32_t code[16];
+    size_t n = 0u;
+    code[n++] = 0xa9bf7bfdu; /* stp x29, x30, [sp, #-16]! */
+    code[n++] = 0x910003fdu; /* mov x29, sp */
+    code[n++] = 0xa9bf07e0u; /* stp x0, x1, [sp, #-16]! */
+    code[n++] = 0xd2800009u | (((uint32_t)((fn >>  0) & 0xffffu)) << 5);
+    code[n++] = 0xf2a00009u | (((uint32_t)((fn >> 16) & 0xffffu)) << 5);
+    code[n++] = 0xf2c00009u | (((uint32_t)((fn >> 32) & 0xffffu)) << 5);
+    code[n++] = 0xf2e00009u | (((uint32_t)((fn >> 48) & 0xffffu)) << 5);
+    code[n++] = 0xd63f0120u; /* blr x9 */
+    code[n++] = 0xa8c107e0u; /* ldp x0, x1, [sp], #16 */
+    code[n++] = 0xa8c17bfdu; /* ldp x29, x30, [sp], #16 */
+    if (ne_target_off != 0u) {
+        code[n++] = orig0;       /* cmp w0, #0x8 */
+        code[n++] = 0x54000040u; /* b.eq +8 */
+        if (!pilot_ap_encode_branch(tramp + n * 4u, site_va + ne_target_off, 0, &code[n]))
+            return 0;
+        ++n;
+        code[n++] = orig2;       /* stp x29, x30, [sp, #-32]! */
+    } else {
+        code[n++] = orig0;
+        code[n++] = orig1;
+        code[n++] = orig2;
+    }
+    if (!pilot_ap_encode_branch(tramp + n * 4u, site_va + 12u, 0, &code[n]))
+        return 0;
+    ++n;
+
+    if (!pilot_ap_pool_write(hub, tramp, code, n * 4u))
+        return 0;
+    uint32_t b_insn = 0u;
+    if (!pilot_ap_encode_branch(site_va, tramp, 0, &b_insn))
+        return 0;
+    uint64_t p_start = site_va & ~(PILOT_AP_PAGE_SIZE - 1ULL);
+    if (mprotect((void *)(uintptr_t)p_start, PILOT_AP_PAGE_SIZE,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+        return 0;
+    memcpy((void *)(uintptr_t)site_va, &b_insn, sizeof(b_insn));
+    pilot_ap_flush_icache(site_va, sizeof(b_insn));
+    (void)mprotect((void *)(uintptr_t)p_start, PILOT_AP_PAGE_SIZE, PROT_READ | PROT_EXEC);
+    return 1;
+}
+
+static void install_wlan_hooks(void *wlan_handle)
+{
+    if (!g_sus_hooked)
+        g_sus_hooked = install_wlan_hook(wlan_handle, "wlanResource_sus",
+                                         0xa9bc7bfdu, 0x910003fdu, 0xa90153f3u,
+                                         0u, sdb_on_suspend);
+    if (!g_res_hooked)
+        g_res_hooked = install_wlan_hook(wlan_handle, "wlanResource_res",
+                                         0x7100201fu, 0x54000481u, 0xa9be7bfdu,
+                                         0x94u, sdb_on_resume);
+    sdb_logf("SDB_HOOK sus=%d res=%d", g_sus_hooked, g_res_hooked);
+}
+
 static void bring_up_wifi(const PilotApi *api)
 {
+    if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) return;
     if (!load_wifi_conf(api)) return;
     void *h = dlopen("libWlanResource.so", RTLD_NOLOAD | RTLD_NOW);
     if (!h) h = dlopen("libWlanResource.so", RTLD_NOW);
     if (!h) return;
 
+    install_wlan_hooks(h);
+
     int (*start_wlan)(int, int, int) = dlsym(h, "_Z9startWlanbhh");
-    if (!start_wlan || start_wlan(0, 0, 0) != 0) return;
+    int sw_ret = start_wlan ? start_wlan(0, 0, 0) : -999;
+    sdb_logf("SDB_WIFI_UP start_wlan=%d", sw_ret);
+    if (sw_ret != 0) return;
+    __atomic_store_n(&g_wifi_started, 1, __ATOMIC_RELEASE);
 
     if (system("mkdir -p /tmp_network/run") != 0) {}
     FILE *wf = fopen("/tmp_network/sdb_wpa.conf", "w");
@@ -458,11 +701,9 @@ static void describe(char *text, size_t capacity, const PilotApi *api)
         snprintf(text, capacity, "Missing wifi.conf (ssid=/psk=)");
         return;
     }
-    static int tried_bringup = 0;
     char status[4096];
     if (!request("STATUS", status, sizeof(status))) {
-        if (!tried_bringup) {
-            tried_bringup = 1;
+        if (!__atomic_exchange_n(&g_tried_bringup, 1, __ATOMIC_ACQ_REL)) {
             bring_up_wifi(api);
         }
         char address[64];
@@ -483,9 +724,8 @@ static void describe(char *text, size_t capacity, const PilotApi *api)
 
     char address[64];
     wlan_address(address, sizeof(address));
-    static int started_dhcp = 0;
-    if (!started_dhcp && strcmp(address, DEVICE " no IPv4") == 0) {
-        started_dhcp = 1;
+    if (!__atomic_exchange_n(&g_started_dhcp, 1, __ATOMIC_ACQ_REL) &&
+        strcmp(address, DEVICE " no IPv4") == 0) {
         if (system("/usr/sbin/dhcpcd -4 -b wlan0 >/tmp_network/dhcpcd.log 2>&1") != 0) {}
     }
     snprintf(text, capacity, "%.40s | %.40s:%d", g_ssid, address, SDB_PORT);
@@ -497,6 +737,15 @@ static void *monitor(void *arg)
     sleep(5);
     char previous[128] = "", text[128];
     for (;;) {
+        if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) {
+            sleep(2);
+            continue;
+        }
+        if (__atomic_exchange_n(&g_resume_pending, 0, __ATOMIC_ACQ_REL)) {
+            sleep(3);
+            if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE))
+                continue;
+        }
         describe(text, sizeof(text), api);
         if (strcmp(previous, text) != 0 &&
             pilot_ui_set_module_desc("pilot_sdb.so", text) == PILOT_STATUS_OK) {
@@ -766,6 +1015,11 @@ static void handle_sdb_client(int fd)
         return;
     }
 
+    if (strncmp(line, "APMEM ", 6) == 0) {
+        handle_apmem(fd, line + 6);
+        return;
+    }
+
     send_err(fd, "unknown cmd");
 }
 
@@ -793,6 +1047,9 @@ static void *sdb_server(void *arg)
             sleep(1);
             continue;
         }
+        struct timeval io_tv = { .tv_sec = 15, .tv_usec = 0 };
+        setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
+        setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
         handle_sdb_client(cli);
         close(cli);
     }
@@ -812,6 +1069,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
         g_cp_mem = api->cp_mem;
         pthread_mutex_unlock(&g_cp_lock);
     }
+    g_api = api;
     pthread_mutex_lock(&lock);
     if (!started) {
         pthread_t thread, sdb_thread;
