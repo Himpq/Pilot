@@ -76,6 +76,59 @@ def is_valid_aarch64_elf64(data: bytes) -> bool:
     )
 
 
+KNOWN_PILOT_AP_WRITER_SHA256 = frozenset(
+    {
+        # v0.1.1 / v0.1.2 (24,680 B, 2026-12-09)
+        "07046541d91d58f8c0f171e55617ea9deefeb5f1e841943f64a823e0c4f2401f",
+        # v0.1.0 (24,680 B, 2026-12-05)
+        "3e361075bda24623b49b59788a9a106d45f1e7e051c86be93ea445dd7a937c1f",
+        # hardened-v2 initial (24,624 B, 2026-11-27)
+        "cbac58ec42eb61e5120089ab9956d2f84bde257c57e65b5f3bad0c9609144c1e",
+        # WBI2 backup/clear (15,624 B, 2026-11-26)
+        "1ebc1da73f7c7b258cd98534598cb8a6704160465e777d0f52f38b7a9c4c5a0f",
+        # generic data-driven AP writer (11,352 B, 2026-11-24)
+        "b44156141a753a0ff5a384feb87d9d4398609965a892df174746c985d02efebf",
+    }
+)
+KNOWN_PILOT_CP_WRITER_SHA256 = frozenset(
+    {
+        # hardened CP writer (15,408 B, 2026-11-28)
+        "65802b98ec1efdbffdc60aea27eebb1da9e37704e77d5a667ae590cd955193cc",
+    }
+)
+
+
+def is_owned_ap_writer(data: bytes, writer: bytes) -> bool:
+    if writer and data == writer:
+        return True
+    return sha256(data) in KNOWN_PILOT_AP_WRITER_SHA256
+
+
+def is_owned_cp_trigger_writer(data: bytes) -> bool:
+    return sha256(data) in KNOWN_PILOT_CP_WRITER_SHA256
+
+
+def describe_staging_file(data: bytes) -> str:
+    tags: list[str] = [f"{len(data)} bytes", f"sha256={sha256(data)}"]
+    if data.startswith(b"\x7fELF"):
+        if (
+            len(data) >= 20
+            and data[4] == 2
+            and data[5] == 1
+            and int.from_bytes(data[18:20], "little") == 183
+        ):
+            tags.append("ELF64-AArch64")
+        else:
+            tags.append("ELF")
+        if len(data) > 65536:
+            tags.append(">64KiB")
+    elif len(data) == 0:
+        tags.append("empty")
+    else:
+        tags.append("non-ELF")
+    return ", ".join(tags)
+
+
 def is_valid_pilot_plan(data: bytes) -> bool:
     if len(data) < 88 or not data.startswith(b"PILOTAP1"):
         return False
@@ -369,13 +422,13 @@ def remove_device_file(session, path: str) -> None:
     session.jiritsu(18, b"\0\xff", missing=True)
 
 
-def classify_owned_files(
+def _unrecognized_staging_keys(
     files: dict[str, bytes | None],
     writer: bytes,
     pilot: bytes | None = None,
     plan: bytes | None = None,
 ) -> list[str]:
-    problems: list[str] = []
+    unrecognized: list[str] = []
     valid_modes = (
         b"check\n",
         b"write\n",
@@ -389,7 +442,11 @@ def classify_owned_files(
     for key, data in files.items():
         if data is None:
             continue
-        if key in ("trigger", "staged") and data == writer:
+        if key == "staged" and is_owned_ap_writer(data, writer):
+            continue
+        if key == "trigger" and (
+            is_owned_ap_writer(data, writer) or is_owned_cp_trigger_writer(data)
+        ):
             continue
         if key == "pilot" and (
             (pilot is not None and data == pilot) or is_valid_aarch64_elf64(data)
@@ -409,11 +466,86 @@ def classify_owned_files(
             continue
         if key in ("wbi_tmp", "wbi_tmp_staging", "wbi_host") and len(data) == 512 and data[:4] == b"WBI2":
             continue
+        unrecognized.append(key)
+    return unrecognized
+
+
+def classify_owned_files(
+    files: dict[str, bytes | None],
+    writer: bytes,
+    pilot: bytes | None = None,
+    plan: bytes | None = None,
+) -> list[str]:
+    problems: list[str] = []
+    for key in _unrecognized_staging_keys(files, writer, pilot, plan):
+        data = files[key]
+        assert data is not None
         problems.append(
             f"{FLASH_FILES[key]} contains an unrecognized file "
-            f"({len(data)} bytes, sha256={sha256(data)})"
+            f"({describe_staging_file(data)})"
         )
     return problems
+
+
+def backup_foreign_staging_files(
+    files: dict[str, bytes | None],
+    keys: list[str],
+    state_dir: Path,
+    *,
+    subdir: str = "backups",
+    path_map: dict[str, str] | None = None,
+) -> Path:
+    backup_root = state_dir / subdir
+    backup_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup = Path(tempfile.mkdtemp(prefix=f"foreign-staging-{stamp}-", dir=backup_root))
+    mapping = path_map or FLASH_FILES
+    records = {}
+    for key in keys:
+        data = files.get(key)
+        if data is None:
+            continue
+        remote_path = mapping[key]
+        filename = Path(remote_path).name
+        write_bytes_atomic(backup / filename, data)
+        records[remote_path] = {
+            "saved_as": filename,
+            "size_bytes": len(data),
+            "sha256": sha256(data),
+        }
+    write_bytes_atomic(
+        backup / "metadata.json",
+        (json.dumps(records, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+    )
+    return backup
+
+
+def save_wbi_backup_bytes(
+    data: bytes, state_dir: Path | None = None, *, filename: str = "wbi_hdr.bak"
+) -> None:
+    """Atomically save a 512B WBI2 header backup on host without silently discarding conflicts."""
+    if not (data and len(data) == 512 and data[:4] == b"WBI2"):
+        return
+    target_dir = state_dir or STATE_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dst = target_dir / filename
+    if not dst.exists():
+        write_bytes_atomic(dst, data)
+        print(f"WBI header backup saved to {dst} (512 bytes, sha256={sha256(data)})")
+    else:
+        existing = dst.read_bytes()
+        if existing == data:
+            print(f"WBI header backup already preserved at {dst} (verified identical)")
+        else:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+            stem = dst.stem
+            suffix = dst.suffix or ".bak"
+            alt = target_dir / f"{stem}.{stamp}-{uuid4().hex[:8]}{suffix}"
+            write_bytes_atomic(alt, data)
+            print(
+                f"WARNING: existing {dst} differs from camera WBI2 header; "
+                f"saved new copy to {alt} (sha256={sha256(data)})"
+            )
 
 
 def clean_owned_files(
@@ -422,26 +554,58 @@ def clean_owned_files(
     pilot: bytes | None = None,
     plan: bytes | None = None,
     allow_foreign: bool = False,
+    state_dir: Path | None = None,
 ) -> None:
     files = read_flash_files(session)
-    problems = classify_owned_files(files, writer, pilot, plan)
+    present_keys = [key for key, data in files.items() if data is not None]
+    foreign_keys = _unrecognized_staging_keys(files, writer, pilot, plan)
+    problems = [
+        f"{FLASH_FILES[key]} contains an unrecognized file ({describe_staging_file(files[key])})"
+        for key in foreign_keys
+        if files[key] is not None
+    ]
     if problems and not allow_foreign:
         raise RuntimeError(
             "; ".join(problems)
             + " — inspect above SHA-256 first; if confirmed leftover from an earlier probe, "
             "re-run with --clean-foreign --yes"
         )
-    if problems and allow_foreign:
+    if allow_foreign and state_dir is None:
+        raise ValueError("state_dir is required when allow_foreign=True to back up files before deletion")
+    if not present_keys:
+        print("no Pilot staging files present on camera")
+        return
+
+    for wbi_key, backup_name in (
+        ("wbi_tmp", "wbi_hdr.bak"),
+        ("wbi_tmp_staging", "wbi_hdr.tmp-staging.bak"),
+        ("wbi_host", "wbi_hdr.host-staged.bak"),
+    ):
+        wbi_data = files.get(wbi_key)
+        if wbi_data is not None and len(wbi_data) == 512 and wbi_data[:4] == b"WBI2":
+            save_wbi_backup_bytes(wbi_data, state_dir=state_dir, filename=backup_name)
+
+    if allow_foreign:
+        assert state_dir is not None
+        backup_dir = backup_foreign_staging_files(files, present_keys, state_dir)
+        print(f"backed up staging file(s) to {backup_dir}")
         for item in problems:
             print(f"WARNING (--clean-foreign): removing {item}")
-    removed = 0
-    for key, data in files.items():
-        if data is not None:
-            remove_device_file(session, FLASH_FILES[key])
-            print(f"removed staging file: {FLASH_FILES[key]}")
-            removed += 1
-    if removed == 0:
-        print("no Pilot staging files present on camera")
+
+    for key in present_keys:
+        remove_device_file(session, FLASH_FILES[key])
+        print(f"removed staging file: {FLASH_FILES[key]}")
+
+    still_present = [
+        FLASH_FILES[key]
+        for key in present_keys
+        if session.read_path(FLASH_FILES[key], missing=True) is not None
+    ]
+    if still_present:
+        raise RuntimeError(
+            "failed to remove staging file(s); still present on camera: "
+            + ", ".join(still_present)
+        )
 
 
 def ensure_no_flash_files(session) -> None:
@@ -729,28 +893,12 @@ def run_check(session, patch_map: dict) -> int:
     return 0
 
 
-def pull_wbi_backup(session) -> None:
+def pull_wbi_backup(session, state_dir: Path | None = None) -> None:
     """Atomically save the 512B WBI2 header backup on host without silently discarding conflicts."""
     data = session.read_path(WBI_TMP_BACKUP_PATH, missing=True)
     if not (data and len(data) == 512 and data[:4] == b"WBI2"):
         return
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    dst = STATE_DIR / "wbi_hdr.bak"
-    if not dst.exists():
-        write_bytes_atomic(dst, data)
-        print(f"WBI header backup saved to {dst} (512 bytes, sha256={sha256(data)})")
-    else:
-        existing = dst.read_bytes()
-        if existing == data:
-            print(f"WBI header backup already preserved at {dst} (verified identical)")
-        else:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            alt = STATE_DIR / f"wbi_hdr.{stamp}.bak"
-            write_bytes_atomic(alt, data)
-            print(
-                f"WARNING: existing {dst} differs from camera WBI2 header; "
-                f"saved new copy to {alt} (sha256={sha256(data)})"
-            )
+    save_wbi_backup_bytes(data, state_dir=state_dir)
     remove_device_file(session, WBI_TMP_BACKUP_PATH)
 
 
@@ -1396,7 +1544,12 @@ def main() -> int:
                     clean_pilot = None
             clean_plan = plan_from_config(patch_map) if staged["plan"] is not None else None
             clean_owned_files(
-                session, writer, clean_pilot, clean_plan, allow_foreign=bool(args.clean_foreign)
+                session,
+                writer,
+                clean_pilot,
+                clean_plan,
+                allow_foreign=bool(args.clean_foreign),
+                state_dir=STATE_DIR,
             )
             return 0
         if args.update_pilot:

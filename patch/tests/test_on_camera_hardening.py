@@ -261,8 +261,107 @@ class HardenedHostTests(unittest.TestCase):
         sess = FakeSession({oc.FLASH_FILES["trigger"]: foreign})
         with self.assertRaisesRegex(RuntimeError, oc.sha256(foreign)):
             oc.clean_owned_files(sess, writer, allow_foreign=False)
-        oc.clean_owned_files(sess, writer, allow_foreign=True)
+        with self.assertRaises(ValueError):
+            oc.clean_owned_files(sess, writer, allow_foreign=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            oc.clean_owned_files(sess, writer, allow_foreign=True, state_dir=Path(tmp))
         self.assertNotIn(oc.FLASH_FILES["trigger"], sess.files)
+
+    def test_clean_pinning_rejects_tampered_writer_and_accepts_known_release_hashes(self):
+        _, _, _, _, writer = make_synthetic_image()
+        # Tampered writer with valid ELF64 + marker string MUST NOT pass --clean
+        tampered_writer = writer + b"\x00\x01\x02\x03"
+        sess_bad = FakeSession({oc.FLASH_FILES["trigger"]: tampered_writer})
+        with self.assertRaisesRegex(RuntimeError, "unrecognized file"):
+            oc.clean_owned_files(sess_bad, writer, allow_foreign=False)
+
+        # Known release AP writer and CP writer hashes MUST pass --clean
+        real_ap_writer = (PATCH_DIR / "pilot_ap_flash.so").read_bytes()
+        real_cp_writer = (PATCH_DIR / "pilot_cp_flash.so").read_bytes()
+        sess_ap = FakeSession(
+            {
+                oc.FLASH_FILES["trigger"]: real_ap_writer,
+                oc.FLASH_FILES["staged"]: real_ap_writer,
+            }
+        )
+        oc.clean_owned_files(sess_ap, writer, allow_foreign=False)
+        self.assertEqual(sess_ap.files, {})
+
+        sess_cp = FakeSession({oc.FLASH_FILES["trigger"]: real_cp_writer})
+        oc.clean_owned_files(sess_cp, writer, allow_foreign=False)
+        self.assertEqual(sess_cp.files, {})
+
+    def test_clean_foreign_backs_up_all_files_and_preserves_wbi_backup(self):
+        _, _, _, _, writer = make_synthetic_image()
+        foreign_elf = bytearray(74040)
+        foreign_elf[0:6] = b"\x7fELF\x02\x01"
+        foreign_elf[18:20] = (183).to_bytes(2, "little")
+        foreign_bytes = bytes(foreign_elf)
+        wbi_blob = b"WBI2" + bytes(range(1, 255)) * 2
+        sess = FakeSession(
+            {
+                oc.FLASH_FILES["trigger"]: foreign_bytes,
+                oc.FLASH_FILES["wbi_tmp"]: wbi_blob,
+            }
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            oc.clean_owned_files(sess, writer, allow_foreign=False)
+        msg = str(ctx.exception)
+        self.assertIn("74040 bytes", msg)
+        self.assertIn(oc.sha256(foreign_bytes), msg)
+        self.assertIn("ELF64-AArch64", msg)
+        self.assertIn(">64KiB", msg)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            oc.clean_owned_files(sess, writer, allow_foreign=True, state_dir=state_dir)
+            self.assertEqual(sess.files, {})
+            # WBI backup must be preserved at top-level wbi_hdr.bak AND in full staging backup
+            self.assertEqual((state_dir / "wbi_hdr.bak").read_bytes(), wbi_blob)
+            backups = list((state_dir / "backups").glob("foreign-staging-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual((backups[0] / "libJit.so").read_bytes(), foreign_bytes)
+            self.assertEqual((backups[0] / "pilotflash.wbi.bak").read_bytes(), wbi_blob)
+            meta = json.loads((backups[0] / "metadata.json").read_text("utf-8"))
+            self.assertEqual(
+                meta[oc.FLASH_FILES["trigger"]]["sha256"], oc.sha256(foreign_bytes)
+            )
+            self.assertEqual(
+                meta[oc.FLASH_FILES["wbi_tmp"]]["sha256"], oc.sha256(wbi_blob)
+            )
+
+    def test_clean_preserves_all_three_wbi_staging_variants_without_overwriting(self):
+        _, _, _, _, writer = make_synthetic_image()
+        wbi_main = b"WBI2" + b"\x11" * 508
+        wbi_tmp = b"WBI2" + b"\x22" * 508
+        wbi_host = b"WBI2" + b"\x33" * 508
+        sess = FakeSession(
+            {
+                oc.FLASH_FILES["wbi_tmp"]: wbi_main,
+                oc.FLASH_FILES["wbi_tmp_staging"]: wbi_tmp,
+                oc.FLASH_FILES["wbi_host"]: wbi_host,
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            oc.clean_owned_files(sess, writer, allow_foreign=False, state_dir=state_dir)
+            self.assertEqual(sess.files, {})
+            self.assertEqual((state_dir / "wbi_hdr.bak").read_bytes(), wbi_main)
+            self.assertEqual((state_dir / "wbi_hdr.tmp-staging.bak").read_bytes(), wbi_tmp)
+            self.assertEqual((state_dir / "wbi_hdr.host-staged.bak").read_bytes(), wbi_host)
+
+    def test_clean_verifies_removal_and_fails_if_file_remains(self):
+        _, _, _, _, writer = make_synthetic_image()
+
+        class StickyDeleteSession(FakeSession):
+            def jiritsu(self, cmd, data=b"", missing=False):
+                if cmd == 18:
+                    return b""  # silently fails to delete
+                return super().jiritsu(cmd, data, missing=missing)
+
+        sess = StickyDeleteSession({oc.FLASH_FILES["mode"]: b"check\n"})
+        with self.assertRaisesRegex(RuntimeError, "still present on camera"):
+            oc.clean_owned_files(sess, writer, allow_foreign=False)
 
     def test_upstream_writer_rejected_when_hardened_required_h2(self):
         _, _, patch_map, _, writer = make_synthetic_image()

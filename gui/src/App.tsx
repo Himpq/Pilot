@@ -657,6 +657,17 @@ export function App() {
     }
   };
 
+  const extractForeignStagingDetails = (output?: string): string[] => {
+    if (!output) return [];
+    const items: string[] = [];
+    const re = /(\/tmp\/jiritsu\/[^\s;]+)\s+contains an unrecognized file\s*\(([^)]+)\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(output)) !== null) {
+      items.push(`${m[1]} (${m[2]})`);
+    }
+    return items;
+  };
+
   const runApNow = async (action: ApAction) => {
     if (!inTauri || patchBusy) return;
     setPatchBusy(`ap:${action}`);
@@ -666,7 +677,7 @@ export function App() {
       const res = await runApAction(action, selectedModelId);
       setApResult(res);
       setStatusMsg({ err: !res.ok, text: res.summary });
-      if (res.detectedState === "staging_exists") {
+      if (res.detectedState === "staging_exists" || res.detectedState === "foreign_staging") {
         setApAdvOpen(true);
       }
       if (action === "prepare_ap") {
@@ -775,7 +786,11 @@ export function App() {
       const res = await runUipcAction(action, selectedModelId);
       setUipcResult(res);
       setStatusMsg({ err: !res.ok, text: res.summary });
-      if (res.detectedState === "staging_exists" || res.detectedState === "danger") {
+      if (
+        res.detectedState === "staging_exists" ||
+        res.detectedState === "foreign_staging" ||
+        res.detectedState === "danger"
+      ) {
         setUipcAdvOpen(true);
       }
     } catch (e) {
@@ -2009,6 +2024,28 @@ export function App() {
                       >
                         {t.btnClean}
                       </button>
+                      {apResult?.detectedState === "foreign_staging" && (
+                        <button
+                          className="btn danger-outline"
+                          disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                          onClick={() =>
+                            setConfirmModal({
+                              title: t.confirmCleanForeignTitle,
+                              message: t.confirmCleanForeign(
+                                "backups",
+                                extractForeignStagingDetails(apResult?.output)
+                              ),
+                              danger: true,
+                              onConfirm: () => {
+                                setConfirmModal(null);
+                                void runApNow("clean_foreign");
+                              },
+                            })
+                          }
+                        >
+                          {t.btnCleanForeign}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2091,6 +2128,28 @@ export function App() {
                     >
                       {t.btnClean}
                     </button>
+                    {apResult?.detectedState === "foreign_staging" && (
+                      <button
+                        className="btn danger-outline"
+                        disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                        onClick={() =>
+                          setConfirmModal({
+                            title: t.confirmCleanForeignTitle,
+                            message: t.confirmCleanForeign(
+                              "backups",
+                              extractForeignStagingDetails(apResult?.output)
+                            ),
+                            danger: true,
+                            onConfirm: () => {
+                              setConfirmModal(null);
+                              void runApNow("clean_foreign");
+                            },
+                          })
+                        }
+                      >
+                        {t.btnCleanForeign}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2211,6 +2270,28 @@ export function App() {
                       >
                         {t.btnClean}
                       </button>
+                      {uipcResult?.detectedState === "foreign_staging" && (
+                        <button
+                          className="btn danger-outline"
+                          disabled={!patchInfo?.uipc.ready || !!patchBusy || !inTauri}
+                          onClick={() =>
+                            setConfirmModal({
+                              title: t.confirmCleanForeignTitle,
+                              message: t.confirmCleanForeign(
+                                "cp-backups",
+                                extractForeignStagingDetails(uipcResult?.output)
+                              ),
+                              danger: true,
+                              onConfirm: () => {
+                                setConfirmModal(null);
+                                void runUipcNow("cp_clean_foreign");
+                              },
+                            })
+                          }
+                        >
+                          {t.btnCleanForeign}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

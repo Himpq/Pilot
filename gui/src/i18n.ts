@@ -150,6 +150,12 @@ export const MESSAGES = {
     btnUninstallPatch: "卸载补丁",
     btnRepair: "中断修复",
     btnClean: "清理暂存",
+    btnCleanForeign: "备份并强制清理",
+    confirmCleanForeignTitle: "确认备份并清理未知暂存文件",
+    confirmCleanForeign: (backupSubdir: string, files: string[]) =>
+      `检测到相机内存在无法识别来源的暂存文件，可能由其他维护工具遗留。\n\n${
+        files.length ? `涉及文件：\n${files.map((f) => `• ${f}`).join("\n")}\n\n` : ""
+      }Pilot 将先把这些文件备份到本地 data/gui-device-state/${backupSubdir}/，再从相机中移除。此操作仅清理暂存文件，不写入原厂固件。\n\n是否继续？`,
     confirmApTitle: "确认执行 AP 写入操作",
     confirmCpTitle: "确认执行 CP 固件写入",
     confirmApInstallDso: (path: string) =>
@@ -350,6 +356,12 @@ export const MESSAGES = {
     btnUninstallPatch: "Uninstall",
     btnRepair: "Repair",
     btnClean: "Clean Temp",
+    btnCleanForeign: "Backup & Force Clean",
+    confirmCleanForeignTitle: "Confirm Backup & Clean Unknown Staging Files",
+    confirmCleanForeign: (backupSubdir: string, files: string[]) =>
+      `Unrecognized staging file(s) were found on the camera, possibly left by another maintenance tool.\n\n${
+        files.length ? `Detected file(s):\n${files.map((f) => `• ${f}`).join("\n")}\n\n` : ""
+      }Pilot will back up all present staging files locally under data/gui-device-state/${backupSubdir}/ before removing them from the camera. This only cleans temporary staging files and does not modify camera firmware.\n\nContinue?`,
     confirmApTitle: "Confirm AP Flash",
     confirmCpTitle: "Confirm CP Flash",
     confirmApInstallDso: (path: string) =>

@@ -13,7 +13,16 @@ from pathlib import Path
 from uuid import uuid4
 
 
-from on_camera import is_valid_aarch64_elf64, parse_writer_result, sha256, write_bytes_atomic
+from on_camera import (
+    KNOWN_PILOT_CP_WRITER_SHA256,
+    backup_foreign_staging_files,
+    describe_staging_file,
+    is_owned_ap_writer,
+    is_valid_aarch64_elf64,
+    parse_writer_result,
+    sha256,
+    write_bytes_atomic,
+)
 
 PATCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PATCH_DIR.parent
@@ -295,17 +304,19 @@ def remove_device_file(session, path: str) -> None:
 
 
 def is_owned_cp_writer(data: bytes, writer: bytes) -> bool:
-    if data == writer:
+    if writer and data == writer:
         return True
-    return is_valid_aarch64_elf64(data) and b"pilot_cp_hardened_v2\0" in data
+    return sha256(data) in KNOWN_PILOT_CP_WRITER_SHA256
 
 
-def classify_owned_files(files: dict[str, bytes | None], writer: bytes, plan: bytes) -> list[str]:
-    problems: list[str] = []
+def _unrecognized_staging_keys(files: dict[str, bytes | None], writer: bytes, plan: bytes) -> list[str]:
+    unrecognized: list[str] = []
     for key, data in files.items():
         if data is None:
             continue
-        if key in ("trigger", "staged") and is_owned_cp_writer(data, writer):
+        if key == "staged" and is_owned_cp_writer(data, writer):
+            continue
+        if key == "trigger" and (is_owned_cp_writer(data, writer) or is_owned_ap_writer(data, b"")):
             continue
         if key == "plan" and (data == plan or is_valid_cp_plan(data)):
             continue
@@ -317,21 +328,91 @@ def classify_owned_files(files: dict[str, bytes | None], writer: bytes, plan: by
             len(data) == 0 or FLASH_HEADER.startswith(data) or data.startswith(FLASH_HEADER)
         ):
             continue
-        problems.append(f"{FLASH_FILES[key]} contains an unrecognized file")
+        unrecognized.append(key)
+    return unrecognized
+
+
+def classify_owned_files(files: dict[str, bytes | None], writer: bytes, plan: bytes) -> list[str]:
+    problems: list[str] = []
+    for key in _unrecognized_staging_keys(files, writer, plan):
+        data = files[key]
+        assert data is not None
+        problems.append(
+            f"{FLASH_FILES[key]} contains an unrecognized file ({describe_staging_file(data)})"
+        )
     return problems
 
 
-def clean_owned_files(session, writer: bytes, plan: bytes, *, allow_foreign: bool = False) -> None:
+def clean_owned_files(
+    session,
+    writer: bytes,
+    plan: bytes,
+    *,
+    allow_foreign: bool = False,
+    state_dir: Path | None = None,
+    include_legacy: bool = True,
+) -> None:
     files = read_flash_files(session)
-    if not allow_foreign:
-        problems = classify_owned_files(files, writer, plan)
-        if problems:
-            raise RuntimeError("; ".join(problems))
-    for key, data in files.items():
-        if data is not None:
-            remove_device_file(session, FLASH_FILES[key])
+    path_map = dict(FLASH_FILES)
+    legacy_keys: list[str] = []
+    if include_legacy:
+        for i, legacy_path in enumerate(LEGACY_STAGING):
+            k = f"legacy_{i}"
+            path_map[k] = legacy_path
+            data = session.read_path(legacy_path, missing=True)
+            files[k] = data
+            if data is not None:
+                legacy_keys.append(k)
+
+    present_keys = [key for key, data in files.items() if data is not None]
+    foreign_keys = _unrecognized_staging_keys(
+        {k: files[k] for k in FLASH_FILES}, writer, plan
+    ) + legacy_keys
+    problems = [
+        f"{path_map[key]} contains an unrecognized file ({describe_staging_file(files[key])})"
+        for key in foreign_keys
+        if files[key] is not None
+    ]
+    if not allow_foreign and problems:
+        raise RuntimeError(
+            "; ".join(problems)
+            + " — inspect above SHA-256 first; if confirmed leftover from an earlier probe, "
+            "re-run with cp-clean-foreign --yes"
+        )
+    if allow_foreign and state_dir is None:
+        raise ValueError("state_dir is required when allow_foreign=True to back up files before deletion")
+    if not present_keys:
+        print("no CP staging files present on camera")
+        return
+
+    if allow_foreign:
+        assert state_dir is not None
+        backup_dir = backup_foreign_staging_files(
+            files, present_keys, state_dir, subdir="cp-backups", path_map=path_map
+        )
+        print(f"backed up staging file(s) to {backup_dir}")
+        for item in problems:
+            print(f"WARNING (--cp-clean-foreign): removing {item}")
+
+    for key in present_keys:
+        path = path_map[key]
+        remove_device_file(session, path)
+        if key.startswith("legacy_"):
+            print(f"removed legacy CP staging file: {path}")
+        else:
             label = "staging file (foreign-override)" if allow_foreign else "owned staging file"
-            print(f"removed {label}: {FLASH_FILES[key]}")
+            print(f"removed {label}: {path}")
+
+    still_present = [
+        path_map[key]
+        for key in present_keys
+        if session.read_path(path_map[key], missing=True) is not None
+    ]
+    if still_present:
+        raise RuntimeError(
+            "failed to remove CP staging file(s); still present on camera: "
+            + ", ".join(still_present)
+        )
 
 
 def disarm_trigger_files(session, writer: bytes, plan: bytes) -> None:
@@ -683,11 +764,9 @@ def run(session, spec: dict, action: str, state_dir: Path) -> None:
         cmd_check(session, spec)
         return
     if action == "clean-foreign":
-        clean_owned_files(session, b"", b"", allow_foreign=True)
-        for path in LEGACY_STAGING:
-            if session.read_path(path, missing=True) is not None:
-                remove_device_file(session, path)
-                print(f"removed legacy CP staging file: {path}")
+        clean_owned_files(
+            session, b"", b"", allow_foreign=True, state_dir=state_dir, include_legacy=True
+        )
         return
     writer = load_writer()
     plan = build_cp_plan(spec)

@@ -663,7 +663,7 @@ fn parse_common_flash_error(code: i32, out: &str) -> Option<(String, bool, Strin
         return Some((
             "foreign_staging".to_string(),
             false,
-            "检测到非当前版本 Pilot 的残留暂存文件，请核对日志 SHA-256 后使用命令行 clean-foreign --yes 清理".to_string(),
+            "检测到无法识别来源的暂存文件，请核对日志中的大小与 SHA-256 后，在「维护选项」点击「备份并强制清理」（删除前会自动备份到本地）".to_string(),
         ));
     }
     if out.contains("/etc/ld.so.preload exists") {
@@ -804,7 +804,22 @@ fn parse_ap_result(
         );
     }
     if action == "clean" && code == 0 {
-        return ("cleaned".to_string(), false, "已清理残留暂存文件".to_string());
+        let msg = if out.contains("removed ") {
+            "已清理残留暂存文件"
+        } else {
+            "未发现残留暂存文件，无需清理"
+        };
+        return ("cleaned".to_string(), false, msg.to_string());
+    }
+    if action == "clean_foreign" && code == 0 {
+        let msg = if !out.contains("removed ") {
+            "未发现残留暂存文件，无需清理"
+        } else if out.contains("backed up ") {
+            "已备份并强制清理残留暂存文件（备份路径见日志）"
+        } else {
+            "已清理残留暂存文件"
+        };
+        return ("cleaned".to_string(), false, msg.to_string());
     }
     if code == 0 {
         return ("ok".to_string(), false, "操作完成".to_string());
@@ -895,7 +910,22 @@ fn parse_uipc_result(
         );
     }
     if action == "cp_clean" && code == 0 {
-        return ("cleaned".to_string(), false, "已清理 CP 暂存文件".to_string());
+        let msg = if out.contains("removed ") {
+            "已清理 CP 暂存文件"
+        } else {
+            "未发现 CP 残留暂存文件，无需清理"
+        };
+        return ("cleaned".to_string(), false, msg.to_string());
+    }
+    if action == "cp_clean_foreign" && code == 0 {
+        let msg = if !out.contains("removed ") {
+            "未发现 CP 残留暂存文件，无需清理"
+        } else if out.contains("backed up ") {
+            "已备份并强制清理 CP 残留暂存文件（备份路径见日志）"
+        } else {
+            "已清理 CP 暂存文件"
+        };
+        return ("cleaned".to_string(), false, msg.to_string());
     }
     if code == 0 {
         return ("ok".to_string(), false, "操作完成".to_string());
@@ -983,6 +1013,7 @@ pub fn run_ap_action(
             "update_pilot" => ("update-pilot", true),
             "full_uninstall" => ("full-uninstall", true),
             "clean" => ("clean", false),
+            "clean_foreign" => ("clean-foreign", true),
             _ => return Err(format!("不支持的 AP 操作: {}", action)),
         };
 
@@ -1005,7 +1036,7 @@ pub fn run_ap_action(
     }
 
     let (code, output) = spawn_and_stream(app, "ap_patch", action, &cli, &args, &vendor)?;
-    if action == "clean" && code == 0 && !output.contains("removed ") {
+    if (action == "clean" || action == "clean_foreign") && code == 0 && !output.contains("removed ") {
         let _ = app.emit(
             "patch-log",
             PatchLogEvent {
@@ -1049,6 +1080,7 @@ pub fn run_uipc_action(
         "cp_restore" => ("cp-restore", true),
         "cp_repair_restore" => ("cp-repair-restore", true),
         "cp_clean" => ("cp-clean", false),
+        "cp_clean_foreign" => ("cp-clean-foreign", true),
         _ => return Err(format!("不支持的 UIPC 操作: {}", action)),
     };
 
@@ -1068,7 +1100,7 @@ pub fn run_uipc_action(
     }
 
     let (code, output) = spawn_and_stream(app, "uipc", action, &cli, &args, &vendor)?;
-    if action == "cp_clean" && code == 0 && !output.contains("removed ") {
+    if (action == "cp_clean" || action == "cp_clean_foreign") && code == 0 && !output.contains("removed ") {
         let _ = app.emit(
             "patch-log",
             PatchLogEvent {

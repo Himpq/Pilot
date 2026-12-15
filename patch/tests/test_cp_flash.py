@@ -220,10 +220,37 @@ class CpOnCameraTests(unittest.TestCase):
         sess.files[cp.FLASH_FILES["result_tmp"]] = b""
         cp.clean_owned_files(sess, self.writer, self.plan)
         self.assertNotIn(cp.FLASH_FILES["result_tmp"], sess.files)
-        # Foreign file can be cleared via --clean-foreign escape hatch
+        # Normal --cp-clean must detect legacy CP staging and guide to cp-clean-foreign
+        sess_legacy = FakeSession(self.base)
+        sess_legacy.files[cp.LEGACY_STAGING[0]] = b"legacy-only-bytes"
+        with self.assertRaisesRegex(RuntimeError, "cp-clean-foreign --yes"):
+            cp.clean_owned_files(sess_legacy, self.writer, self.plan)
+        self.assertIn(cp.LEGACY_STAGING[0], sess_legacy.files)
+
+        # Foreign file requires state_dir and backs up all files (including legacy staging)
         sess.files[cp.FLASH_FILES["mode"]] = b"foreign-junk"
-        cp.clean_owned_files(sess, self.writer, self.plan, allow_foreign=True)
+        sess.files[cp.LEGACY_STAGING[0]] = b"legacy-staged-bytes"
+        with self.assertRaises(ValueError):
+            cp.clean_owned_files(sess, self.writer, self.plan, allow_foreign=True)
+        cp.run(sess, self.spec, "clean-foreign", self.state_dir)
         self.assertNotIn(cp.FLASH_FILES["mode"], sess.files)
+        self.assertNotIn(cp.LEGACY_STAGING[0], sess.files)
+        backups = list((self.state_dir / "cp-backups").glob("foreign-staging-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / "cpflash.mode").read_bytes(), b"foreign-junk")
+        self.assertEqual((backups[0] / "cpdelta-staged.so").read_bytes(), b"legacy-staged-bytes")
+
+        # Post-delete readback check must fail if deletion did not take effect
+        class StickyDeleteSession(FakeSession):
+            def jiritsu(self, cmd, data=b"", missing=False):
+                if cmd == 18:
+                    return b""
+                return super().jiritsu(cmd, data, missing=missing)
+
+        sticky = StickyDeleteSession(self.base)
+        sticky.files[cp.FLASH_FILES["mode"]] = b"check\n"
+        with self.assertRaisesRegex(RuntimeError, "still present on camera"):
+            cp.clean_owned_files(sticky, self.writer, self.plan)
 
     def test_09_cpload_session_context_manager_compatibility(self):
         # Verify real cpload_run.Session uses context manager (__enter__/__exit__) matching main()

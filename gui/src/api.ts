@@ -91,7 +91,8 @@ export type ApAction =
   | "restore"
   | "update_pilot"
   | "full_uninstall"
-  | "clean";
+  | "clean"
+  | "clean_foreign";
 
 export type UipcAction =
   | "cp_check"
@@ -99,7 +100,8 @@ export type UipcAction =
   | "cp_install"
   | "cp_restore"
   | "cp_repair_restore"
-  | "cp_clean";
+  | "cp_clean"
+  | "cp_clean_foreign";
 
 export async function runApAction(
   action: ApAction,
