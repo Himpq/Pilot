@@ -1755,6 +1755,11 @@ export function App() {
                               {f.author && (
                                 <span className="filter-card-author">@{f.author}</span>
                               )}
+                              {typeof f.downloadCount === "number" && (
+                                <span className="filter-card-author" style={{ marginLeft: "auto" }}>
+                                  {t.filterDownloads(f.downloadCount)}
+                                </span>
+                              )}
                             </div>
                             <div className="filter-card-desc">{displayDesc}</div>
                           </div>

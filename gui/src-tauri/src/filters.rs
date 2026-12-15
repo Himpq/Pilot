@@ -13,6 +13,10 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const FILTERS_RAW_BASE: &str = "https://raw.githubusercontent.com/Himpq/Pilot/main/filters";
 const FILTERS_CATALOG_URL: &str = "https://raw.githubusercontent.com/Himpq/Pilot/main/filters/catalog.json";
+const FILTERS_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/Himpq/Pilot/releases/tags/filters-assets";
+const FILTERS_RELEASE_DL_BASE: &str =
+    "https://github.com/Himpq/Pilot/releases/download/filters-assets";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +60,8 @@ pub struct FilterCatalogEntry {
     pub description: String,
     #[serde(default)]
     pub i18n: HashMap<String, FilterI18nText>,
+    #[serde(default)]
+    pub download_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -164,6 +170,86 @@ fn curl_get_bytes(url: &str) -> Result<Vec<u8>, String> {
 
 fn filter_cache_dir() -> PathBuf {
     std::env::temp_dir().join("pilot-gui-filters-cache")
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseAssetStat {
+    name: String,
+    #[serde(default)]
+    download_count: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseStatsDoc {
+    #[serde(default)]
+    assets: Vec<ReleaseAssetStat>,
+}
+
+fn parse_release_counts(raw: &str) -> HashMap<String, u64> {
+    let mut map = HashMap::new();
+    if let Ok(doc) = serde_json::from_str::<ReleaseStatsDoc>(raw) {
+        for a in doc.assets {
+            if let Some(id) = a.name.strip_suffix(".zip") {
+                map.insert(id.to_string(), a.download_count);
+            }
+        }
+    }
+    map
+}
+
+fn fetch_filter_download_counts() -> HashMap<String, u64> {
+    let cache_path = filter_cache_dir().join("release_stats.json");
+    if let Ok(meta) = fs::metadata(&cache_path) {
+        if let Ok(modified) = meta.modified() {
+            if let Ok(age) = std::time::SystemTime::now().duration_since(modified) {
+                if age.as_secs() < 180 {
+                    if let Ok(raw) = fs::read_to_string(&cache_path) {
+                        let parsed = parse_release_counts(&raw);
+                        if !parsed.is_empty() {
+                            return parsed;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "10",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: PilotManager",
+        FILTERS_RELEASE_API_URL,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            if let Ok(raw) = String::from_utf8(out.stdout) {
+                let parsed = parse_release_counts(&raw);
+                if !parsed.is_empty() {
+                    let _ = fs::create_dir_all(filter_cache_dir());
+                    let _ = fs::write(&cache_path, &raw);
+                    return parsed;
+                }
+            }
+        }
+    }
+
+    if let Ok(raw) = fs::read_to_string(&cache_path) {
+        return parse_release_counts(&raw);
+    }
+    HashMap::new()
 }
 
 fn load_preview_data_url(local_dir: Option<&Path>, rel: &str, remote_mode: bool) -> String {
@@ -284,8 +370,10 @@ pub fn fetch_filter_catalog() -> FilterCatalog {
             let local_ref = local_dir.as_deref();
             let base_rel = doc.base_preview.clone();
             let mut base_preview_data_url = String::new();
+            let mut counts: HashMap<String, u64> = HashMap::new();
             std::thread::scope(|s| {
                 let base_h = s.spawn(|| load_preview_data_url(local_ref, &base_rel, remote_mode));
+                let stats_h = s.spawn(fetch_filter_download_counts);
                 let entry_handles: Vec<_> = doc
                     .filters
                     .iter()
@@ -302,9 +390,13 @@ pub fn fetch_filter_catalog() -> FilterCatalog {
                     })
                     .collect();
                 base_preview_data_url = base_h.join().unwrap_or_default();
+                counts = stats_h.join().unwrap_or_default();
                 for (entry, h) in doc.filters.iter_mut().zip(entry_handles) {
                     if entry.preview_data_url.is_empty() {
                         entry.preview_data_url = h.join().unwrap_or_default();
+                    }
+                    if let Some(&cnt) = counts.get(&entry.id) {
+                        entry.download_count = Some(cnt);
                     }
                 }
             });
@@ -344,7 +436,39 @@ fn sha256_matches(bytes: &[u8], expected_sha: Option<&String>) -> bool {
     exp_norm.is_empty() || sha256_hex(bytes) == exp_norm
 }
 
+fn try_download_filter_zip(filter_id: &str) -> Option<PathBuf> {
+    let url = format!("{FILTERS_RELEASE_DL_BASE}/{filter_id}.zip");
+    let bytes = curl_get_bytes(&url).ok()?;
+    let tmp_base = std::env::temp_dir().join(format!("pilot-filter-dl-{filter_id}"));
+    let _ = fs::remove_dir_all(&tmp_base);
+    fs::create_dir_all(&tmp_base).ok()?;
+    let zip_path = tmp_base.join(format!("{filter_id}.zip"));
+    fs::write(&zip_path, &bytes).ok()?;
+    let extract_dir = tmp_base.join("extracted");
+    fs::create_dir_all(&extract_dir).ok()?;
+
+    let ps_cmd = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        zip_path.display().to_string().replace('\'', "''"),
+        extract_dir.display().to_string().replace('\'', "''")
+    );
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        let _ = fs::remove_dir_all(&tmp_base);
+        return None;
+    }
+    Some(tmp_base)
+}
+
 fn install_filter_asset(
+    zip_extracted_dir: Option<&Path>,
     local_root: Option<&Path>,
     rel_src: &str,
     expected_sha: Option<&String>,
@@ -355,9 +479,13 @@ fn install_filter_asset(
     if clean.is_empty() {
         return Ok(String::new());
     }
-    let local_bytes = local_root.and_then(|root| {
-        let p = root.join(clean);
-        let b = fs::read(&p).ok()?;
+    let fname = Path::new(clean)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("无效文件名: {clean}"))?;
+
+    let from_zip = zip_extracted_dir.and_then(|dir| {
+        let b = fs::read(dir.join(fname)).ok()?;
         if sha256_matches(&b, expected_sha) {
             Some(b)
         } else {
@@ -365,29 +493,39 @@ fn install_filter_asset(
         }
     });
 
-    let bytes = match local_bytes {
+    let bytes = match from_zip {
         Some(b) => b,
         None => {
-            let url = format!("{FILTERS_RAW_BASE}/{clean}");
-            let b = curl_get_bytes(&url)
-                .map_err(|e| format!("下载滤镜文件失败 ({clean}): {e}"))?;
-            if let Some(exp) = expected_sha {
-                let exp_norm = exp.trim().to_ascii_lowercase();
-                if !exp_norm.is_empty() {
-                    let actual = sha256_hex(&b);
-                    if actual != exp_norm {
-                        return Err(format!("SHA-256 校验失败 ({clean}): 期望 {exp_norm}，实际 {actual}"));
+            let local_bytes = local_root.and_then(|root| {
+                let p = root.join(clean);
+                let b = fs::read(&p).ok()?;
+                if sha256_matches(&b, expected_sha) {
+                    Some(b)
+                } else {
+                    None
+                }
+            });
+            match local_bytes {
+                Some(b) => b,
+                None => {
+                    let url = format!("{FILTERS_RAW_BASE}/{clean}");
+                    let b = curl_get_bytes(&url)
+                        .map_err(|e| format!("下载滤镜文件失败 ({clean}): {e}"))?;
+                    if let Some(exp) = expected_sha {
+                        let exp_norm = exp.trim().to_ascii_lowercase();
+                        if !exp_norm.is_empty() {
+                            let actual = sha256_hex(&b);
+                            if actual != exp_norm {
+                                return Err(format!("SHA-256 校验失败 ({clean}): 期望 {exp_norm}，实际 {actual}"));
+                            }
+                        }
                     }
+                    b
                 }
             }
-            b
         }
     };
 
-    let fname = Path::new(clean)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("无效文件名: {clean}"))?;
     // Pilot FileAPI valid_file_name() only allows [A-Za-z0-9_.-] (no '/' subdirs).
     let flat_name = format!("{filter_id}_{fname}");
     let dst_path = utils_dir.join(&flat_name);
@@ -410,27 +548,45 @@ pub fn install_filter(drive: &str, filter_id: &str) -> Result<Vec<InstalledFilte
     let utils_dir = sd_utils_dir(drive)?;
     fs::create_dir_all(&utils_dir).map_err(|e| format!("创建 pilot_utils 目录失败: {e}"))?;
 
-    let u01_rel = install_filter_asset(
+    let zip_tmp = try_download_filter_zip(&entry.id);
+    let zip_extracted = zip_tmp.as_ref().map(|d| d.join("extracted"));
+
+    let u01_res = install_filter_asset(
+        zip_extracted.as_deref(),
         local_root.as_deref(),
         &entry.files.unit01,
         entry.sha256.get("unit01"),
         &utils_dir,
         &entry.id,
-    )?;
-    let u0d_rel = install_filter_asset(
-        local_root.as_deref(),
-        &entry.files.unit0d,
-        entry.sha256.get("unit0d"),
-        &utils_dir,
-        &entry.id,
-    )?;
-    let gamma_rel = install_filter_asset(
-        local_root.as_deref(),
-        &entry.files.gamma,
-        entry.sha256.get("gamma"),
-        &utils_dir,
-        &entry.id,
-    )?;
+    );
+    let u0d_res = u01_res.as_ref().ok().and_then(|_| {
+        Some(install_filter_asset(
+            zip_extracted.as_deref(),
+            local_root.as_deref(),
+            &entry.files.unit0d,
+            entry.sha256.get("unit0d"),
+            &utils_dir,
+            &entry.id,
+        ))
+    });
+    let gamma_res = u0d_res.as_ref().and_then(|r| r.as_ref().ok()).map(|_| {
+        install_filter_asset(
+            zip_extracted.as_deref(),
+            local_root.as_deref(),
+            &entry.files.gamma,
+            entry.sha256.get("gamma"),
+            &utils_dir,
+            &entry.id,
+        )
+    });
+
+    if let Some(ref tmp) = zip_tmp {
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    let u01_rel = u01_res?;
+    let u0d_rel = u0d_res.unwrap()?;
+    let gamma_rel = gamma_res.unwrap()?;
 
     let mut items = list_sd_filters(drive).unwrap_or_default();
     let new_item = InstalledFilterItem {

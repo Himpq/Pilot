@@ -203,6 +203,7 @@ export const MESSAGES = {
     filterRemovedToast: (name: string) => `已移除滤镜 ${name}`,
     noFilterMatch: "暂无匹配的滤镜",
     loadingFilterCatalog: "正在加载滤镜市场目录...",
+    filterDownloads: (n: number) => `↓ ${n}`,
     filterSdHint: "连接 SD 卡后可直接安装到 pilot_utils/filters.json",
   },
   en: {
@@ -400,6 +401,7 @@ export const MESSAGES = {
     filterRemovedToast: (name: string) => `Removed filter ${name}`,
     noFilterMatch: "No matching filters",
     loadingFilterCatalog: "Loading filter catalog...",
+    filterDownloads: (n: number) => `↓ ${n}`,
     filterSdHint: "Connect an SD card to install directly into pilot_utils/filters.json",
   },
 } as const;

@@ -124,6 +124,7 @@ export interface OfficialModuleEntry {
   sizeBytes?: number;
   sha256?: string;
   description: string;
+  downloadCount?: number;
   previewUrl?: string;
   i18n?: Record<string, ModuleI18nText>;
 }
@@ -210,6 +211,7 @@ export interface FilterCatalogEntry {
   };
   sha256: Record<string, string>;
   description: string;
+  downloadCount?: number;
   previewUrl?: string;
   i18n?: Record<string, ModuleI18nText>;
 }
