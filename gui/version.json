@@ -1,8 +1,8 @@
 {
-  "version": "0.1.1",
-  "release_tag": "gui-v0.1.1",
-  "download_url": "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.1/PilotManager-win64.zip",
-  "sha256": "53dd787f304545f0e4132dc9518e895a22f1deac1959a7a6233fd13969250df0",
-  "size_bytes": 16559035,
-  "notes": "支持模块社区版本检测、modules.json 与 pilot.so v0.2.2 兼容、独立 pilot.so 更新菜单、便携版原地自更新及刷写报错中文提示。"
+  "version": "0.1.2",
+  "release_tag": "gui-v0.1.2",
+  "download_url": "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.2/PilotManager-win64.zip",
+  "sha256": "abbe1aa239fc187e9476338a2f4a16be59782828919b3b483bbb708c616d5372",
+  "size_bytes": 20890013,
+  "notes": "新增滤镜市场（支持远端目录与预设滤镜下载、可拖拽分屏对比与放大预览、一键安装到 SD 卡）及社区模块 Release 附图展示。"
 }
