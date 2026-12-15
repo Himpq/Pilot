@@ -1,9 +1,10 @@
-# Pilot
-
-English · [中文](README.zh-CN.md)
+<img src="docs/assets/pilot-banner.jpg" alt="Pilot" width="100%" />
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-AArch64%20%2F%20BIONZ%20XR-blue)](docs/USAGE.md)
+[![Platform: BIONZ XR](https://img.shields.io/badge/Platform-BIONZ%20XR-blue)](docs/USAGE.md)
+[![Sony α6700](https://img.shields.io/badge/Sony-%CE%B16700-EA5B0C)](docs/USAGE.md)
+[![Firmware 2.00](https://img.shields.io/badge/Firmware-2.00-555555)](docs/USAGE.md)
+[![Downloads](https://img.shields.io/github/downloads/Himpq/Pilot/total)](https://github.com/Himpq/Pilot/releases) &nbsp; · &nbsp; English · [中文](README.zh-CN.md)
 
 Pilot is a modular extension framework for Sony cameras. It supports runtime access to AP / CP memory, writing to code regions, and loading feature modules from the SD card.
 

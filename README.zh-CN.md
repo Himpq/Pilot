@@ -1,9 +1,10 @@
-# Pilot
-
-中文 · [English](README.md)
+<img src="docs/assets/pilot-banner.jpg" alt="Pilot" width="100%" />
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-AArch64%20%2F%20BIONZ%20XR-blue)](docs/USAGE.zh-CN.md)
+[![Platform: BIONZ XR](https://img.shields.io/badge/Platform-BIONZ%20XR-blue)](docs/USAGE.zh-CN.md)
+[![Sony α6700](https://img.shields.io/badge/Sony-%CE%B16700-EA5B0C)](docs/USAGE.zh-CN.md)
+[![Firmware 2.00](https://img.shields.io/badge/Firmware-2.00-555555)](docs/USAGE.zh-CN.md)
+[![Downloads](https://img.shields.io/github/downloads/Himpq/Pilot/total)](https://github.com/Himpq/Pilot/releases) &nbsp; · &nbsp; 中文 · [English](README.md)
 
 Pilot 是索尼相机的模块化扩展框架，支持运行时访问 AP / CP 内存、写入代码区，并从 SD 卡加载功能模块。
 
