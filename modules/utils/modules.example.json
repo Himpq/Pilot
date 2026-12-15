@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "modules": [
+    {
+      "name": "pilot_menu_ui.so",
+      "title": "Pilot Menu",
+      "enabled": true
+    },
+    {
+      "name": "pilot_utils.so",
+      "title": "Pilot: Utils",
+      "description": "Runtime utility patches: SD Card Speed Bypass (MPR-only) and Cine EI RAMPATCH (Step 1-8).",
+      "enabled": true
+    }
+  ]
+}

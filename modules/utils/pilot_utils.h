@@ -1,0 +1,43 @@
+#ifndef PILOT_UTILS_H
+#define PILOT_UTILS_H
+
+#include "pilot.h"
+#include "pilot_ap_hook.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    PILOT_UTIL_STATE_ORIGINAL   = 0,
+    PILOT_UTIL_STATE_APPLIED    = 1,
+    PILOT_UTIL_STATE_PREPATCHED = 2,
+    PILOT_UTIL_STATE_CONFLICT   = 3,
+    PILOT_UTIL_STATE_UNAVAIL    = 4
+} PilotUtilState;
+
+typedef struct PilotUtilTool {
+    const char *id;
+    int (*apply)(const PilotApi *api, char *detail, size_t detail_cap);
+    int (*revert)(const PilotApi *api, char *detail, size_t detail_cap);
+    PilotUtilState (*status)(const PilotApi *api, char *detail, size_t detail_cap);
+} PilotUtilTool;
+
+/* Sub-tool descriptors */
+extern const PilotUtilTool g_util_sd_speed;
+extern const PilotUtilTool g_util_shutter_off;
+extern const PilotUtilTool g_util_fl23;
+
+void fl23_init_presets(const PilotApi *api);
+size_t fl23_get_choice_count(void);
+const char *const *fl23_get_choice_labels(void);
+int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PILOT_UTILS_H */
