@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Pilot Utils sub-tool: SD Card Speed Limit Bypass (MPR-only)
  *
  * Target: Sony ILCE-6700 (FW 2.00) libmpr.so

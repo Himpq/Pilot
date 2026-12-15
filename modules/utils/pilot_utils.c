@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 /* Pilot: Utils — Unified Runtime Utility Patches Module (ILCE-6700 FW 2.00)
  *
  * Integrates standalone runtime RAM utilities behind one Pilot menu entry
@@ -255,6 +261,8 @@ static void handle_menu_looks(int want_c5, int want_c6)
         pthread_mutex_lock(&g_state_lock);
     }
     pthread_mutex_unlock(&g_state_lock);
+    if (ok)
+        fl23_refresh_lv(g_api);
 }
 
 static void handle_menu_toggle(const PilotUtilTool *tool,
@@ -311,6 +319,8 @@ static void *utils_worker(void *arg)
                 g_utils_options[1].value = 0;
             }
             pthread_mutex_unlock(&g_state_lock);
+            if (ok)
+                fl23_refresh_lv(g_api);
         }
         if (boot_cfg.c5_look || boot_cfg.c6_look) {
             int ok = ready ? run_looks_transition(boot_cfg.c5_look, boot_cfg.c6_look, "boot", 0) : 0;
@@ -326,6 +336,8 @@ static void *utils_worker(void *arg)
                 g_utils_options[3].value = 0;
             }
             pthread_mutex_unlock(&g_state_lock);
+            if (ok)
+                fl23_refresh_lv(g_api);
         }
     }
 

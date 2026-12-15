@@ -1,3 +1,10 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ * Shutter Close on Off research: https://github.com/Mehanna98/Project-Wildcard-a6700
+ */
 /* Pilot Utils sub-tool: Shutter Close on Power Off + Silent联动 (ILCE-6700 FW 2.00)
  *
  * Ports Powerful6700's 0x6b2 (Shutter Close on Power Off) & 0x4bb (Silent link)

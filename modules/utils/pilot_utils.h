@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ */
 #ifndef PILOT_UTILS_H
 #define PILOT_UTILS_H
 
@@ -35,6 +41,7 @@ void fl23_init_presets(const PilotApi *api);
 size_t fl23_get_choice_count(void);
 const char *const *fl23_get_choice_labels(void);
 int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, size_t cap);
+void fl23_refresh_lv(const PilotApi *api);
 
 #ifdef __cplusplus
 }

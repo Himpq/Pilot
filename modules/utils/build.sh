@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+# SPDX-License-Identifier: MIT
+# Pilot: https://github.com/Himpq/Pilot
+# Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 MOD="$ROOT/modules/utils"

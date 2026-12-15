@@ -1,3 +1,11 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ * A7C II FL2/FL3 workflow reference: https://github.com/MDHan/a7c2-fl23-macos
+ * ILCE-6700 FW 2.00 port and patch tables: Himpq / FireHydrant (fl2_fl3).
+ */
 /* Pilot Utils sub-tool: FL2 / FL3 + SD Card Color Filter (.bin) Hot-Swap
  *
  * Target: Sony ILCE-6700 (FW 2.00)
@@ -6,9 +14,8 @@
  *   3. Color Units (cp_mem):
  *        - 0x02a40001 -> CP RAM 0x016F1094 (8,192 B)
  *        - 0x02a4000d -> CP RAM 0x016F3594 (28,672 B)
- *      If SD:/pilot/modules/pilot_utils/unit01.bin (8192 B) and/or unit0d.bin
- *      (28672 B) are present, diffs and patches only the changed spans into CP RAM.
- *      Otherwise applies the built-in FL2/FL3 11-span color delta.
+ *      Custom 5+ST and Custom 6+ST independently select Off, FL2, FL3,
+ *      or a filters.json preset with SD color units and optional gamma LUT.
  *      All layers auto-detect pre-flashed (PREPATCHED) state and only revert
  *      spans owned by this module.
  */
@@ -41,7 +48,14 @@
 #define FL23_RID_C5_TITLE  0x02008B89u
 #define FL23_RID_C6_SHORT  0x020006C0u
 #define FL23_RID_C6_TITLE  0x02008BCEu
+#define FL23_RID_C5_VIRT   0x02FF0005u
+#define FL23_RID_C6_VIRT   0x02FF0006u
+#define FL23_AP_LOOK_RID_HOOK_OFF 0x22D0520ULL
+#define FL23_AP_LOOK_RID_TBL_OFF  0x3745588ULL
 #define FL23_MAX_PRESETS   16u
+
+static uint64_t g_title_tramp_va = 0u;
+static int      g_title_hook_on  = 0;
 
 enum {
     FL23_PRESET_OFF         = 0,
@@ -61,12 +75,112 @@ static Fl23Preset  g_presets[FL23_MAX_PRESETS];
 static const char *g_preset_labels[FL23_MAX_PRESETS];
 static size_t      g_preset_count = 0u;
 
-static void apply_title_overrides(const char *c5_name, const char *c6_name)
+static int patch_ap_u32(uint64_t va, uint32_t expected, uint32_t replacement, int is_exec)
+{
+    uint32_t cur = 0u;
+    memcpy(&cur, (const void *)(uintptr_t)va, sizeof(cur));
+    if (cur == replacement)
+        return 1;
+    if (cur != expected)
+        return 0;
+    uint64_t p_start = va & ~(PM_PAGE_SIZE - 1ULL);
+    int prot_after = is_exec ? (PROT_READ | PROT_EXEC) : PROT_READ;
+    if (mprotect((void *)(uintptr_t)p_start, PM_PAGE_SIZE,
+                 is_exec ? (PROT_READ | PROT_WRITE | PROT_EXEC) : (PROT_READ | PROT_WRITE)) != 0)
+        return 0;
+    memcpy((void *)(uintptr_t)va, &replacement, sizeof(replacement));
+    if (is_exec)
+        __builtin___clear_cache((char *)(uintptr_t)va, (char *)(uintptr_t)(va + 4u));
+    (void)mprotect((void *)(uintptr_t)p_start, PM_PAGE_SIZE, prot_after);
+    return 1;
+}
+
+static void update_title_hook(uint64_t ap_base, int c5_on, int c6_on)
+{
+    if (!ap_base)
+        return;
+
+    uint64_t hook_va = ap_base + FL23_AP_LOOK_RID_HOOK_OFF;
+    if (!c5_on && !c6_on) {
+        if (g_title_hook_on) {
+            uint32_t b_insn = 0u;
+            if (g_title_tramp_va && pilot_ap_encode_branch(hook_va, g_title_tramp_va, 0, &b_insn))
+                (void)patch_ap_u32(hook_va, b_insn, 0xa9bf7bfdu, 1);
+            g_title_hook_on = 0;
+        }
+        return;
+    }
+
+    PilotApHookHub *hub = pilot_ap_hub_acquire();
+    PilotApProcMaps maps;
+    if (!hub || !pilot_ap_load_maps(&maps))
+        return;
+
+    if (!g_title_tramp_va) {
+        uint64_t first = (hook_va > 0x07000000ULL) ? (hook_va - 0x07000000ULL) : 0x10000ULL;
+        uint64_t last  = hook_va + 0x07000000ULL;
+        if (!pilot_ap_pool_alloc(hub, &maps, first, last, 32u * 4u, 16u, NULL, NULL,
+                                 &g_title_tramp_va, NULL))
+            return;
+    }
+
+    uint64_t tbl = ap_base + FL23_AP_LOOK_RID_TBL_OFF;
+    uint32_t code[32];
+    size_t n = 0u;
+    code[n++] = 0xa9be7bfdu; /* stp x29, x30, [sp, #-32]! */
+    code[n++] = 0x910003fdu; /* mov x29, sp */
+    code[n++] = 0xf9000bf3u; /* str x19, [sp, #16] (64-bit!) */
+    code[n++] = 0x2a0103f3u; /* mov w19, w1 */
+    code[n++] = 0xf9400002u; /* ldr x2, [x0] */
+    code[n++] = 0xf943c442u; /* ldr x2, [x2, #1928] */
+    code[n++] = 0xd63f0040u; /* blr x2 */
+    code[n++] = 0x350000e0u; /* cbnz w0, +7 -> normal (idx 14) */
+    code[n++] = 0x5280d722u; /* mov w2, #0x6b9 (Custom 5) */
+    code[n++] = 0x6b02027fu; /* cmp w19, w2 */
+    code[n++] = c5_on ? 0x54000180u : 0xd503201fu; /* b.eq +12 -> c5_hit (idx 22) */
+    code[n++] = 0x5280d742u; /* mov w2, #0x6ba (Custom 6) */
+    code[n++] = 0x6b02027fu; /* cmp w19, w2 */
+    code[n++] = c6_on ? 0x540001c0u : 0xd503201fu; /* b.eq +14 -> c6_hit (idx 27) */
+    /* idx 14: normal */
+    code[n++] = 0xf9400bf3u; /* ldr x19, [sp, #16] */
+    code[n++] = 0xa8c27bfdu; /* ldp x29, x30, [sp], #32 */
+    code[n++] = 0xd2800001u | (((uint32_t)((tbl >>  0) & 0xffffu)) << 5);
+    code[n++] = 0xf2a00001u | (((uint32_t)((tbl >> 16) & 0xffffu)) << 5);
+    code[n++] = 0xf2c00001u | (((uint32_t)((tbl >> 32) & 0xffffu)) << 5);
+    code[n++] = 0xf2e00001u | (((uint32_t)((tbl >> 48) & 0xffffu)) << 5);
+    code[n++] = 0xb860d820u; /* ldr w0, [x1, w0, sxtw #2] */
+    code[n++] = 0xd65f03c0u; /* ret */
+    /* idx 22: c5_hit */
+    code[n++] = 0xf9400bf3u; /* ldr x19, [sp, #16] */
+    code[n++] = 0xa8c27bfdu; /* ldp x29, x30, [sp], #32 */
+    code[n++] = 0x528000a0u; /* mov w0, #0x0005 */
+    code[n++] = 0x72a05fe0u; /* movk w0, #0x02ff, lsl #16 */
+    code[n++] = 0xd65f03c0u; /* ret */
+    /* idx 27: c6_hit */
+    code[n++] = 0xf9400bf3u; /* ldr x19, [sp, #16] */
+    code[n++] = 0xa8c27bfdu; /* ldp x29, x30, [sp], #32 */
+    code[n++] = 0x528000c0u; /* mov w0, #0x0006 */
+    code[n++] = 0x72a05fe0u; /* movk w0, #0x02ff, lsl #16 */
+    code[n++] = 0xd65f03c0u; /* ret */
+
+    if (!pilot_ap_pool_write(hub, g_title_tramp_va, code, n * 4u))
+        return;
+
+    uint32_t b_insn = 0u;
+    if (pilot_ap_encode_branch(hook_va, g_title_tramp_va, 0, &b_insn) &&
+        patch_ap_u32(hook_va, 0xa9bf7bfdu, b_insn, 1))
+        g_title_hook_on = 1;
+}
+
+static void apply_title_overrides(uint64_t ap_base, const char *c5_name, const char *c6_name)
 {
     (void)pilot_ui_set_rid_override(FL23_RID_C5_SHORT, c5_name);
     (void)pilot_ui_set_rid_override(FL23_RID_C5_TITLE, c5_name);
+    (void)pilot_ui_set_rid_override(FL23_RID_C5_VIRT,  c5_name);
     (void)pilot_ui_set_rid_override(FL23_RID_C6_SHORT, c6_name);
     (void)pilot_ui_set_rid_override(FL23_RID_C6_TITLE, c6_name);
+    (void)pilot_ui_set_rid_override(FL23_RID_C6_VIRT,  c6_name);
+    update_title_hook(ap_base, c5_name != NULL, c6_name != NULL);
 }
 
 enum {
@@ -190,17 +304,19 @@ static void revert_cp_owned(const PilotCpMemApi *cp)
 
 static void revert_color_owned(const PilotCpMemApi *cp)
 {
+    static uint8_t s_cur[FL23_UNIT0D_SIZE];
     if (g_fl23.sd_has_gamma) {
-        (void)cp_patch_diff(cp, FL23_GAMMA_VA, g_fl23.gamma_target, g_fl23.gamma_saved,
-                            FL23_GAMMA_SIZE, NULL);
+        if (cp_read_buf(cp, FL23_GAMMA_VA, s_cur, FL23_GAMMA_SIZE))
+            (void)cp_patch_diff(cp, FL23_GAMMA_VA, s_cur, g_fl23.gamma_saved,
+                                FL23_GAMMA_SIZE, NULL);
         g_fl23.sd_has_gamma = 0;
     }
     if (g_fl23.color_mode == FL23_COLOR_SD_BIN) {
-        if (g_fl23.sd_has_u0d)
-            (void)cp_patch_diff(cp, FL23_UNIT0D_VA, g_fl23.u0d_target, g_fl23.u0d_saved,
+        if (g_fl23.sd_has_u0d && cp_read_buf(cp, FL23_UNIT0D_VA, s_cur, FL23_UNIT0D_SIZE))
+            (void)cp_patch_diff(cp, FL23_UNIT0D_VA, s_cur, g_fl23.u0d_saved,
                                 FL23_UNIT0D_SIZE, NULL);
-        if (g_fl23.sd_has_u01)
-            (void)cp_patch_diff(cp, FL23_UNIT01_VA, g_fl23.u01_target, g_fl23.u01_saved,
+        if (g_fl23.sd_has_u01 && cp_read_buf(cp, FL23_UNIT01_VA, s_cur, FL23_UNIT01_SIZE))
+            (void)cp_patch_diff(cp, FL23_UNIT01_VA, s_cur, g_fl23.u01_saved,
                                 FL23_UNIT01_SIZE, NULL);
     } else if (g_fl23.color_mode == FL23_COLOR_BUILTIN) {
         for (size_t i = ARRAY_LEN(kFl23ColorSpans); i > 0; --i) {
@@ -595,6 +711,8 @@ static int fl23_apply_slots(const PilotApi *api, int c5_idx, int c6_idx, char *d
             continue;
         }
         if (memcmp(cur_buf, st, sp->len) != 0) {
+            if (sp->va >= FL23_GAMMA_VA && sp->va + sp->len <= FL23_GAMMA_VA + FL23_GAMMA_SIZE)
+                continue;
             revert_cp_owned(cp);
             if (g_fl23.ap_owned) {
                 (void)patch_ap_window(ap_va, kFl23ApPatch, kFl23ApStock);
@@ -739,10 +857,11 @@ static int fl23_apply_slots(const PilotApi *api, int c5_idx, int c6_idx, char *d
     }
     g_fl23.sd_has_u0d = 1;
 
-    snprintf(detail, cap, "c5=%s c6=%s ap=%s cp=%zu/%zu col_bytes=%zu",
+    apply_title_overrides(ap_base, p5 ? p5->name : NULL, p6 ? p6->name : NULL);
+    snprintf(detail, cap, "c5=%s c6=%s ap=%s cp=%zu/%zu col=%zu th=%d",
              p5 ? p5->name : "Off", p6 ? p6->name : "Off",
-             ap_pre ? "perm" : "ram", cp_patched, cp_pre, col_bytes);
-    apply_title_overrides(p5 ? p5->name : NULL, p6 ? p6->name : NULL);
+             ap_pre ? "perm" : "ram", cp_patched, cp_pre, col_bytes,
+             g_title_hook_on);
     g_fl23.active = 1;
     return 1;
 }
@@ -767,6 +886,48 @@ int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, si
     return fl23_apply_slots(api, c5_idx, c6_idx, detail, cap);
 }
 
+static int run_mode_trans_0x25(uint64_t appfw, uint32_t target_sysmode)
+{
+    typedef void *(*get_seq_mgr_fn)(void);
+    typedef void  (*set_req_sysmode_fn)(uint32_t sysmode, uint32_t option);
+    typedef void  (*start_mt_fn)(void *mgr, uint32_t seq_id, const void *done_cond, uint32_t flag);
+    typedef void *(*find_pending_seq_fn)(void *mgr, uint32_t seq_id);
+
+    get_seq_mgr_fn      get_mgr      = (get_seq_mgr_fn)(uintptr_t)(appfw + 0x328B434ULL);
+    set_req_sysmode_fn  set_sysmode  = (set_req_sysmode_fn)(uintptr_t)(appfw + 0x2D89DD4ULL);
+    start_mt_fn         start_mt     = (start_mt_fn)(uintptr_t)(appfw + 0x32E193CULL);
+    find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + 0x328BA30ULL);
+
+    void *mgr = get_mgr();
+    if (!mgr)
+        return 0;
+    set_sysmode(target_sysmode, 0u);
+    uint64_t done_cond = 0u;
+    start_mt(mgr, 0x25u, &done_cond, 1u);
+    pm_sleep_ms(50u);
+    for (uint32_t w = 0u; w < 80u && find_pending(mgr, 0x25u); ++w)
+        pm_sleep_ms(30u);
+    uint32_t cur_sm = 0u;
+    memcpy(&cur_sm, (const void *)(uintptr_t)(appfw + 0x8D2E298ULL), sizeof(cur_sm));
+    return (find_pending(mgr, 0x25u) == NULL && cur_sm == target_sysmode);
+}
+
+void fl23_refresh_lv(const PilotApi *api)
+{
+    uint64_t appfw = pm_find_so_base("appFw.so");
+    if (!appfw)
+        return;
+    uint32_t orig_sm = 0u;
+    memcpy(&orig_sm, (const void *)(uintptr_t)(appfw + 0x8D2E298ULL), sizeof(orig_sm));
+    if (orig_sm != 2u && orig_sm != 3u)
+        return;
+    if (run_mode_trans_0x25(appfw, 4u)) {
+        pm_sleep_ms(40u);
+        (void)run_mode_trans_0x25(appfw, orig_sm);
+    }
+    pm_emit_log(api, "UTILS_fl23 lv_refresh=1");
+}
+
 static int fl23_revert(const PilotApi *api, char *detail, size_t cap)
 {
     if (!g_fl23.active) {
@@ -783,7 +944,7 @@ static int fl23_revert(const PilotApi *api, char *detail, size_t cap)
             (void)patch_ap_window(ap_base + FL23_AP_OFF, kFl23ApPatch, kFl23ApStock);
         g_fl23.ap_owned = 0;
     }
-    apply_title_overrides(NULL, NULL);
+    apply_title_overrides(pm_find_so_base("appFw.so"), NULL, NULL);
     g_fl23.active = 0;
     snprintf(detail, cap, "reverted");
     return 1;

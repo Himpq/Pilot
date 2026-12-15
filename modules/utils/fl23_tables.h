@@ -1,3 +1,11 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
+ * A7C II FL2/FL3 workflow reference: https://github.com/MDHan/a7c2-fl23-macos
+ * ILCE-6700 FW 2.00 port and patch tables: Himpq / FireHydrant (fl2_fl3).
+ */
 #ifndef PILOT_UTILS_FL23_TABLES_H
 #define PILOT_UTILS_FL23_TABLES_H
 
