@@ -2495,6 +2495,7 @@ static void *pilot_292_ctrl_factory_hook(void *buf, void *arg1, void *arg2,
      * invalidates any pending submenu return state so the next 0x293
      * ctrl_factory builds its focus tree for the full Pilot root. */
     pilot_clear_list_return();
+    g_root_page_index = 0u;
     g_pending_list_page = NULL;
     g_pilot_detail_active = 0;
     g_pilot_2a7_active = 0;
@@ -2539,10 +2540,11 @@ static void *pilot_293_ctrl_factory_hook(void *buf, void *arg1, void *arg2,
                 g_active_page = resolve_page(g_return_list_page);
             } else {
                 /* Fresh entry (e.g. from main menu 0x292 or after exiting via
-                 * shutter to LiveView): reset to Pilot root BEFORE
+                 * shutter to LiveView): reset to Pilot root page 0 BEFORE
                  * g_orig_ctrl_factory_293 builds the controller's focus tree,
-                 * otherwise the focus tree keeps the stale submenu item count
-                 * while the view renders the full root list. */
+                 * otherwise the focus tree keeps the stale page/submenu item
+                 * count while the view renders page 0 / the full root list. */
+                g_root_page_index = 0u;
                 g_active_page = resolve_page(&g_pilot_root_page);
             }
             g_page_stack_depth = (g_active_page == &g_pilot_root_page) ? 0 : 1;

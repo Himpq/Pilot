@@ -199,6 +199,17 @@ static void test_on_lang_change(const char *lang_code, int lang_id, void *user)
     test_last_lang_user = user;
 }
 
+static unsigned test_293_ctrl_factories;
+static uint32_t test_293_ctrl_desc_count;
+static void *fake_orig_ctrl_factory_293(void *buf, void *a1, void *a2, void *a3, uint32_t a4)
+{
+    (void)buf; (void)a1; (void)a2; (void)a3; (void)a4;
+    ++test_293_ctrl_factories;
+    test_293_ctrl_desc_count = *(const uint32_t *)(g_desc + 0x50ull);
+    *(uintptr_t **)test_ctrl = test_vtable;
+    return test_ctrl;
+}
+
 static void *detail_factory(void *buf, void *a1, void *a2, void *a3, uint32_t a4)
 {
     (void)buf; (void)a1; (void)a2; (void)a3; (void)a4;
@@ -665,6 +676,26 @@ int main(void)
         assert(lv_path_matches_module_name("/tmp_wbshd/pilot/modules/pilot_a.so", "pilot_a.so") == 1);
         assert(lv_path_matches_module_name("/tmp_wbshd/pilot/modules/pilot_ab.so", "pilot_a.so") == 0);
         assert(lv_path_matches_module_name("/tmp_wbshd/pilot/modules/my_pilot_a.so", "pilot_a.so") == 0);
+
+        /* Re-entering Pilot 0x293 from main menu 0x292 after backing out from
+         * a later page (e.g. 5/5 with 9 items) must reset g_root_page_index
+         * BEFORE g_orig_ctrl_factory_293 builds the controller focus tree, so
+         * controller item count and page-0 view (16 items) stay in sync. */
+        g_root_page_index = 4u;
+        g_pending_list_page = NULL;
+        g_return_list_pending = 0;
+        g_orig_ctrl_factory_293 = fake_orig_ctrl_factory_293;
+        test_293_ctrl_factories = 0u;
+        test_293_ctrl_desc_count = 0u;
+        assert(pilot_293_ctrl_factory_hook(NULL, NULL, NULL, NULL, 0) == test_ctrl);
+        assert(test_293_ctrl_factories == 1u);
+        assert(g_root_page_index == 0u);
+        assert(test_293_ctrl_desc_count == 16u);
+        assert(g_active_page == &g_pilot_root_page && g_active_page->component_count == 16u);
+        source = 0x292u;
+        enter(test_ctrl, &source);
+        assert(g_root_page_index == 0u);
+        assert(g_active_page == &g_pilot_root_page && g_active_page->component_count == 16u);
     }
 
     assert(parse_modules_json("{\"modules\":{\"a.so\":true,\"b.so\":true,\"c.so\":true,\"d.so\":false,\"e.so\":false}}"));
