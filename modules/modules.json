@@ -295,8 +295,8 @@
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/utils",
       "releases": "https://github.com/Himpq/Pilot/releases/tag/utils-v0.1.1",
       "download_url": "https://github.com/Himpq/Pilot/releases/download/utils-v0.1.1/pilot_utils.so",
-      "size_bytes": 89288,
-      "sha256": "a6979fff0c7688150b6717c34014f7c354ce030042bac2e0a5a51cbb41808500",
+      "size_bytes": 94224,
+      "sha256": "5dc390c86050d05aa62ff6e75c6aad026c6d68718a8303cd29b7ce353f56b7d0",
       "description": "Unified runtime utility patches: SD Speed Bypass, Shutter Close on Off & Silent Linkage, and Custom 5+ST / Custom 6+ST Creative Look & SD .bin hot-swap (FL2/FL3 + filters.json)",
       "i18n": {
         "zh-CN": {
