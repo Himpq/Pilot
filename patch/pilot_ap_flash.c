@@ -137,6 +137,10 @@ static u64 pilot_ap_file_size;
 #endif
 
 #ifndef PILOT_FLASH_HOST_TEST
+#ifndef PILOT_FLASH_HEADER
+#define PILOT_FLASH_HEADER "A6700PILOTFLASH\n"
+#endif
+
 #define AT_FDCWD (-100)
 #define O_RDONLY 0
 #define O_WRONLY 1
@@ -689,7 +693,7 @@ static void emit_result(const char *message)
 {
     char output[PILOT_RESULT_CAP];
     usize length = 0;
-    length = append_text(output, sizeof(output), length, "A6700PILOTFLASH\n");
+    length = append_text(output, sizeof(output), length, PILOT_FLASH_HEADER);
     length = append_text(output, sizeof(output), length, message);
     if (usr_was_already_rw)
         length = append_text(output, sizeof(output), length, "\nusr_was_rw=1");
@@ -706,7 +710,7 @@ static void emit_mount_failure(const char *reason, long result)
 {
     char output[PILOT_RESULT_CAP];
     usize length = 0;
-    length = append_text(output, sizeof(output), length, "A6700PILOTFLASH\nRESULT=FAIL\nreason=");
+    length = append_text(output, sizeof(output), length, PILOT_FLASH_HEADER "RESULT=FAIL\nreason=");
     length = append_text(output, sizeof(output), length, reason);
     length = append_text(output, sizeof(output), length, "\noperation_rc=");
     length = append_signed(output, sizeof(output), length, result);
@@ -1406,7 +1410,7 @@ static void run_check(const char *mode)
         char output[PILOT_RESULT_CAP];
         usize length = 0;
         length = append_text(output, sizeof(output), length,
-                             "A6700PILOTFLASH\nRESULT=FAIL\nreason=patch_windows_unknown\nusr_statfs_stage=");
+                             PILOT_FLASH_HEADER "RESULT=FAIL\nreason=patch_windows_unknown\nusr_statfs_stage=");
         length = append_signed(output, sizeof(output), length, usr_statfs_stage);
         length = append_text(output, sizeof(output), length, "\nusr_flags=");
         length = append_hex(output, sizeof(output), length, usr_mount_flags);
@@ -1423,7 +1427,7 @@ static void run_check(const char *mode)
     if (text_is(mode, "check")) {
         char output[PILOT_RESULT_CAP];
         usize length = 0;
-        length = append_text(output, sizeof(output), length, "A6700PILOTFLASH\nRESULT=OK\nmode=check\nstate=");
+        length = append_text(output, sizeof(output), length, PILOT_FLASH_HEADER "RESULT=OK\nmode=check\nstate=");
         length = append_text(output, sizeof(output), length,
                              state == 1 ? "baseline" : (state == 2 ? "patched" : "mixed"));
         length = append_text(output, sizeof(output), length, "\nwindow_mask=");
@@ -1696,7 +1700,7 @@ static void run_write(const char *mode, int target_patched)
     }
     char output[PILOT_RESULT_CAP];
     usize length = 0;
-    length = append_text(output, sizeof(output), length, "A6700PILOTFLASH\nRESULT=OK\nmode=");
+    length = append_text(output, sizeof(output), length, PILOT_FLASH_HEADER "RESULT=OK\nmode=");
     length = append_text(output, sizeof(output), length, target_patched ? "write" : "restore");
     length = append_text(output, sizeof(output), length, "\nstate=");
     length = append_text(output, sizeof(output), length, target_patched ? "patched" : "baseline");

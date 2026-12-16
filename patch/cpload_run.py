@@ -163,10 +163,13 @@ class Session:
                 log("start warning: %r" % (e,))
             auth.authenticate()
             log("round 1 authentication passed")
-            try:
-                auth.stop()
-            except Exception:
-                pass
+            if os.environ.get("PILOT_SKIP_AUTH_STOP") == "1":
+                log("skip senser stop after round 1 (diagnostic)")
+            else:
+                try:
+                    auth.stop()
+                except Exception:
+                    pass
             senser = None
             t0 = time.time()
             while time.time() - t0 < 25:

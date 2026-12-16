@@ -26,6 +26,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -35,6 +36,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from on_camera_config import add_path_arguments, resolve_paths
+from on_camera_profiles import classify, describe, source_profiles
+from on_camera_profiles import validate as validate_profiles
 
 
 PATCH_DIR = Path(__file__).resolve().parent
@@ -62,6 +65,124 @@ FLASH_FILES = {
 FLASH_HEADER = b"A6700PILOTFLASH\n"
 FLASH_RESULT_MAX_BYTES = 512
 FLASH_POLL_SECONDS = 120
+
+# A map without a "runtime" block is the original, camera-verified A6700 2.00
+# description; keep its exact paths and writer header.  Model-specific maps
+# (for example patch.a7c2.json) carry a complete runtime block generated from
+# models.json, so this utility needs no registry file of its own.
+LEGACY_RUNTIME = {
+    "model_id": "a6700",
+    "camera": "Sony ILCE-6700",
+    "firmware": "2.00",
+    "dso_soname": "pilot.so",
+    "dso_path": "/usr/lib/pilot.so",
+    "boot_trace_path": "/tmp_wbshd/pilot-boot.bin",
+    "marker_symbol": "pilot_a6700_v1_marker",
+    "mount_callback_symbol": "pilot_a6700_v1_on_mount",
+    "get_api_symbol": "pilot_a6700_get_api",
+    "module_model_symbol": "pilot_module_model_a6700",
+    "flash_header": "A6700PILOTFLASH\n",
+    "foreign_model_ids": ["a7c2", "fx30"],
+    "foreign_marker_symbols": ["pilot_a7c2_v1_marker", "pilot_fx30_v1_marker"],
+}
+RUNTIME_KEYS = frozenset(LEGACY_RUNTIME)
+MODEL_RUNTIME = LEGACY_RUNTIME
+MODEL_FLASH_HEADER = b"A6700PILOTFLASH\n"
+PILOT_DSO_DISPLAY_PATH = LEGACY_RUNTIME["dso_path"]
+PILOT_JIRITSU_PREFIX = "/tmp/jiritsu/../.."
+
+def nul_strings(data: bytes) -> set[str]:
+    """Printable NUL-terminated strings in an ELF (dynsym names included)."""
+    return {chunk.decode("ascii") for chunk in data.split(b"\0")
+            if 4 <= len(chunk) <= 96 and all(32 <= byte < 127 for byte in chunk)}
+
+
+def resolve_runtime(patch_map: dict) -> dict:
+    """Return the validated model identity carried by the patch map."""
+    runtime = patch_map.get("runtime", LEGACY_RUNTIME)
+    if not isinstance(runtime, dict) or set(runtime) != RUNTIME_KEYS:
+        raise RuntimeError("patch map runtime block is incomplete; copy the full block from the model map")
+    model_id = runtime["model_id"]
+    if not isinstance(model_id, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,15}", model_id):
+        raise RuntimeError("invalid runtime.model_id")
+    dso_path, soname = runtime["dso_path"], runtime["dso_soname"]
+    if not isinstance(dso_path, str) or \
+            not re.fullmatch(r"/usr/lib/[A-Za-z0-9_.-]+\.so", dso_path) or \
+            not isinstance(soname, str) or dso_path.rsplit("/", 1)[1] != soname:
+        raise RuntimeError("invalid runtime.dso_path / dso_soname")
+    for key in ("marker_symbol", "mount_callback_symbol", "get_api_symbol",
+                "module_model_symbol"):
+        symbol = runtime[key]
+        if not isinstance(symbol, str) or \
+                not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", symbol) or \
+                model_id not in symbol:
+            raise RuntimeError(f"runtime.{key} is not a {model_id} symbol")
+    header = runtime["flash_header"]
+    if not isinstance(header, str) or not header.endswith("\n") or len(header) > 32 or \
+            any(ord(char) < 32 and char != "\n" or ord(char) > 126 for char in header):
+        raise RuntimeError("invalid runtime.flash_header")
+    for key in ("foreign_model_ids", "foreign_marker_symbols"):
+        values = runtime[key]
+        if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
+            raise RuntimeError(f"invalid runtime.{key}")
+    return runtime
+
+
+def configure_model(patch_map: dict) -> dict:
+    """Apply the map's model identity to device paths and writer defaults."""
+    global MODEL_RUNTIME, MODEL_FLASH_HEADER, PILOT_DEVICE_PATH, PILOT_DSO_DISPLAY_PATH
+    runtime = resolve_runtime(patch_map)
+    MODEL_RUNTIME = runtime
+    MODEL_FLASH_HEADER = runtime["flash_header"].encode("ascii")
+    PILOT_DSO_DISPLAY_PATH = runtime["dso_path"]
+    PILOT_DEVICE_PATH = PILOT_JIRITSU_PREFIX + runtime["dso_path"]
+    return runtime
+
+
+def validate_pilot_dso(pilot: bytes, patch_map: dict) -> None:
+    """Refuse a DSO built for another body before it reaches the camera.
+
+    Maps without a ``runtime`` block are the historical, camera-verified A6700
+    descriptions; their DSO is accepted as before. Model-specific maps state the
+    identity, so a mismatched or foreign DSO is refused here.
+    """
+    if not patch_map.get("runtime"):
+        return
+    runtime = resolve_runtime(patch_map)
+    names = nul_strings(pilot)
+    required = (runtime["marker_symbol"], runtime["mount_callback_symbol"],
+                runtime["get_api_symbol"])
+    missing = [symbol for symbol in required if symbol not in names]
+    if missing:
+        raise RuntimeError(
+            f"Pilot DSO is not a {runtime['model_id']} build (missing {', '.join(missing)})")
+    foreign = [symbol for symbol in runtime["foreign_marker_symbols"] if symbol in names]
+    if foreign:
+        raise RuntimeError(
+            f"Pilot DSO exports foreign marker(s) {', '.join(foreign)}; "
+            f"refusing to install it on a {runtime['model_id']} body")
+
+
+def configure_flash_header(patch_map: dict) -> None:
+    """Use a model-specific writer result header when --map supplies one.
+
+    The model's runtime block sets the default. An explicit ``flash.header``
+    overrides it, and a legacy A6700 map keeps the historical header.
+    """
+    global FLASH_HEADER
+    flash = patch_map.get("flash")
+    header = (flash.get("header", MODEL_FLASH_HEADER)
+              if isinstance(flash, dict) else MODEL_FLASH_HEADER)
+    if isinstance(header, str):
+        try:
+            header = header.encode("ascii")
+        except UnicodeEncodeError as error:
+            raise RuntimeError("flash.header must be ASCII") from error
+    if (not isinstance(header, bytes) or not header or len(header) > 32 or
+            b"\n" not in header):
+        raise RuntimeError("flash.header must be a short ASCII line (<=32 bytes)")
+    FLASH_HEADER = header
+
 
 
 def sha256(data: bytes) -> str:
@@ -172,6 +293,10 @@ def load_map() -> dict:
     patch_map = json.loads(MAP_PATH.read_text(encoding="utf-8-sig"))
     if patch_map.get("schema") != "pilot.patch-map.v1":
         raise RuntimeError("unsupported patch map")
+    try:
+        validate_profiles(patch_map)
+    except ValueError as error:
+        raise RuntimeError(f"invalid accepted_sources: {error}") from error
     return patch_map
 
 
@@ -285,6 +410,7 @@ def load_pilot(patch_map: dict, allow_custom_pilot: bool = False) -> bytes:
             f"NOTE: using custom pilot.so ({len(pilot)} bytes, sha256={sha256(pilot)}) "
             f"for --update-pilot"
         )
+    validate_pilot_dso(pilot, patch_map)
     return pilot
 
 
@@ -401,6 +527,13 @@ def ap_state(data: bytes, patch_map: dict) -> str:
                 return "unknown"
         return "mixed"
     return "unknown"
+
+
+def camera_profile(data: bytes, patch_map: dict) -> str:
+    try:
+        return classify(data, patch_map)[1]
+    except ValueError:
+        return "unknown"
 
 
 def read_ap(session) -> bytes:
@@ -802,6 +935,7 @@ def record_camera_state(
     after_hash: str,
     result: bytes,
     attempt: dict | None = None,
+    profile: str = "unknown",
 ) -> None:
     applied = mode == "write"
     target = patch_map["target"]
@@ -829,8 +963,10 @@ def record_camera_state(
             "target": target.get("model"),
             "firmware": target.get("firmware"),
             "camera_applied": applied,
+            "source_profiles": [item["profile"] for item in source_profiles(patch_map)],
             "camera_installation": {
                 "last_operation": "install" if applied else "restore",
+                "source_profile": profile,
                 "baseline_sha256": baseline_sha,
                 "patched_sha256": patched_sha,
                 "before_sha256": before_hash,
@@ -846,6 +982,7 @@ def record_camera_state(
 def run_check(session, patch_map: dict) -> int:
     data = read_ap(session)
     state = ap_state(data, patch_map)
+    profile = camera_profile(data, patch_map)
     full_sha = sha256(data)
     print(f"appFw.so: {len(data)} bytes sha256={full_sha}")
     if len(data) == patch_map["target"]["binary_size"] and patch_map.get("patches"):
@@ -860,9 +997,10 @@ def run_check(session, patch_map: dict) -> int:
         return 3
     if state == "unknown":
         print_window_mismatch(data, patch_map)
-        print("state: unknown; no files were written")
+        print(f"accepted sources: {describe(patch_map)}")
+        print(f"state: unknown profile={profile}; no files were written")
         return 3
-    print(f"state: {state}")
+    print(f"state: {state} profile={profile}")
     bootstrap = session.read_path(PILOT_DEVICE_PATH, missing=True)
     wbi_bak = session.read_path(WBI_DEVICE_BACKUP_PATH, missing=True)
     if state == "patched":
@@ -957,7 +1095,9 @@ def run_write(
     before = read_ap(session)
     before_hash = sha256(before)
     state = ap_state(before, patch_map)
-    print(f"before appFw: {len(before)} bytes sha256={before_hash} state={state}")
+    before_profile = camera_profile(before, patch_map)
+    print(f"before appFw: {len(before)} bytes sha256={before_hash} state={state} "
+          f"profile={before_profile}")
     effective_map = patch_map
     if state == "mixed":
         print("WARNING: detected mixed patch window state (likely interrupted two-stage write):")
@@ -965,6 +1105,7 @@ def run_write(
         print(f"Proceeding to converge appFw.so cleanly via mode={mode} (no --force required)")
     elif state == "unknown":
         print_window_mismatch(before, patch_map)
+        print(f"accepted sources: {describe(patch_map)}")
         if len(before) != patch_map["target"]["binary_size"]:
             attempt.update(
                 {"status": "aborted_size_mismatch", "observed_ap_sha256": before_hash}
@@ -1019,7 +1160,8 @@ def run_write(
         after_hash = sha256(after)
         after_state = ap_state(after, effective_map)
 
-    print(f"after appFw:  {len(after)} bytes sha256={after_hash} state={after_state}")
+    print(f"after appFw:  {len(after)} bytes sha256={after_hash} state={after_state} "
+          f"profile={camera_profile(after, patch_map)}")
 
     if fields.get("RESULT") != "OK" or after_state != expected_state:
         reason = fields.get("reason", "")
@@ -1110,7 +1252,7 @@ def run_write(
             f"persistent bootstrap readback OK: {len(pilot)} bytes sha256={sha256(pilot)}"
         )
 
-    record_camera_state(effective_map, mode, before_hash, after_hash, result, attempt)
+    record_camera_state(effective_map, mode, before_hash, after_hash, result, attempt, profile=before_profile)
     remove_result_if_matches(session, result)
     pull_wbi_backup(session)
     if mode == "write":
@@ -1491,6 +1633,10 @@ def main() -> int:
         return 0
 
     patch_map = load_map()
+    runtime = configure_model(patch_map)
+    if args.pilot is None:
+        PILOT_DSO_PATH = REPO_ROOT / "build" / runtime["dso_soname"]
+    configure_flash_header(patch_map)
     # Enforce hardened writer (atomic renameat for pilot.so, 2-stage barrier, WBI clear on restore)
     # on all active flash operations (never allow O_TRUNC upstream writer on --update-pilot / --install / --restore).
     needs_hardened = bool(
@@ -1514,10 +1660,14 @@ def main() -> int:
         f"target: {patch_map['target'].get('model', 'unknown')} "
         f"firmware {patch_map['target'].get('firmware', 'unknown')} /usr/lib/appFw.so"
     )
+    print(f"model: {runtime['model_id']}  DSO: {runtime['dso_path']}  "
+          f"module tag: {runtime['module_model_symbol']}")
     if patch_map.get("patches"):
         windows = iter_patch_windows(patch_map)
         print(f"baseline windows sha256: {sha256(b''.join(orig for _, _, orig, _ in windows))}")
         print(f"patched  windows sha256: {sha256(b''.join(tgt for _, _, _, tgt in windows))}")
+    if patch_map.get("accepted_sources"):
+        print(f"accepted sources: {describe(patch_map)}")
     if writer is not None:
         tag = "hardened-v2" if b"pilot_ap_hardened_v2\0" in writer else "upstream-v1"
         print(f"AP writer ({tag}): {len(writer)} bytes sha256={sha256(writer)}")

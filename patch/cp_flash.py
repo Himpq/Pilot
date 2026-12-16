@@ -70,8 +70,11 @@ def load_config(path):
     elif model_fw == ("Sony ILME-FX30", "6.01"):
         if layout != [(0x359002, 4), (0xA717B0, 624)]:
             raise ValueError("CP patch must use the ILME-FX30 6.01 UIPC v4 hook and handler windows")
+    elif model_fw == ("Sony ILCE-7CM2 (A7C II)", "2.01"):
+        # A7 C II uses the fork's legacy CP delta writer through cp_flash_a7c2.py.
+        return spec
     else:
-        raise ValueError("the hardened CP writer supports Sony ILCE-6700 2.00 and Sony ILME-FX30 6.01 only")
+        raise ValueError("the hardened CP writer supports Sony ILCE-6700 2.00, Sony ILME-FX30 6.01 and Sony ILCE-7CM2 2.01 only")
     return spec
 
 
@@ -760,6 +763,9 @@ def cmd_mutate(session, spec: dict, writer: bytes, plan: bytes, state_dir: Path,
 
 
 def run(session, spec: dict, action: str, state_dir: Path) -> None:
+    if "7CM2" in spec["target"].get("model", ""):
+        import cp_flash_a7c2
+        return cp_flash_a7c2.run(session, spec, action, state_dir)
     if action == "check":
         cmd_check(session, spec)
         return

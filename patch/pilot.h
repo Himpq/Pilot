@@ -21,6 +21,10 @@ extern "C" {
 #define PILOT_MODULE_FILE_TRANSFER_MAX (1024u * 1024u)
 #define PILOT_CP_MEM_TRANSFER_MAX 4096u
 
+/* A7 C II fork additions used by the Live View menu and the a7c2 modules. */
+#define PILOT_MANIFEST_NAME "modules.json"
+#define PILOT_MODULE_CONFIG_NAME "config.txt"
+
 typedef int32_t PilotStatus;
 
 enum {
