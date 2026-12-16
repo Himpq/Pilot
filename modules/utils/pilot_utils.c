@@ -251,10 +251,12 @@ static void handle_menu_looks(int want_c5, int want_c6)
         g_applied.c5_look = want_c5;
         g_applied.c6_look = want_c6;
     } else {
-        g_desired.c5_look = g_applied.c5_look;
-        g_desired.c6_look = g_applied.c6_look;
-        g_utils_options[2].value = g_applied.c5_look;
-        g_utils_options[3].value = g_applied.c6_look;
+        g_applied.c5_look = 0;
+        g_applied.c6_look = 0;
+        g_desired.c5_look = 0;
+        g_desired.c6_look = 0;
+        g_utils_options[2].value = 0;
+        g_utils_options[3].value = 0;
         struct utils_config snap = g_desired;
         pthread_mutex_unlock(&g_state_lock);
         save_config(&snap);
