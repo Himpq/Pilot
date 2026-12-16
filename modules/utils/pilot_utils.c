@@ -56,6 +56,10 @@ static int g_started = 0;
 static struct utils_config g_desired = { 0, 0, 0, 0 };
 static struct utils_config g_applied = { 0, 0, 0, 0 };
 
+static volatile int g_pm_suspending     = 0;
+static volatile int g_pm_ap_parked      = 0;
+static int          g_pm_resume_pending = 0; /* protected by g_state_lock */
+
 static void utils_toast(const char *text, uint32_t duration_ms)
 {
     pm_toast_show("utils_toast", 16, 424, 608, 36, text, duration_ms);
@@ -98,6 +102,8 @@ static int utils_wait_appfw_ready(uint32_t max_tries, uint32_t step_ms)
 {
     PilotApProcMaps maps;
     for (uint32_t t = 0; t < max_tries; ++t) {
+        if (__atomic_load_n(&g_pm_suspending, __ATOMIC_ACQUIRE))
+            return 0;
         if (pilot_ap_load_maps(&maps) && maps.appfw_base) {
             uint64_t base = maps.appfw_base;
             if (pilot_ap_find_region(&maps, base + 0x4F21310ull, 4u) >= 0 &&
@@ -114,6 +120,22 @@ static int utils_wait_appfw_ready(uint32_t max_tries, uint32_t step_ms)
         pm_sleep_ms(step_ms);
     }
     return 0;
+}
+
+static void on_appfw_suspend(void)
+{
+    __atomic_store_n(&g_pm_suspending, 1, __ATOMIC_RELEASE);
+    int parked = fl23_on_suspend_park_ap();
+    __atomic_store_n(&g_pm_ap_parked, parked, __ATOMIC_RELEASE);
+}
+
+static void on_appfw_resume(void)
+{
+    __atomic_store_n(&g_pm_suspending, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_state_lock);
+    g_pm_resume_pending = 1;
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
 }
 
 static void on_shutter_off_change(PilotUiOption *opt, void *user)
@@ -288,6 +310,57 @@ static void handle_menu_toggle(const PilotUtilTool *tool,
     pthread_mutex_unlock(&g_state_lock);
 }
 
+static void handle_resume_reapply(int cur_c5, int cur_c6)
+{
+    int parked = __atomic_exchange_n(&g_pm_ap_parked, 0, __ATOMIC_ACQ_REL);
+    char rmsg[128];
+    snprintf(rmsg, sizeof(rmsg), "UTILS_PM_RESUME ap_parked=%d c5=%d c6=%d",
+             parked, cur_c5, cur_c6);
+    pm_emit_log(g_api, rmsg);
+
+    if (cur_c5 <= 0 && cur_c6 <= 0)
+        return;
+
+    int ready = utils_wait_appfw_ready(150u, 100u);
+    if (__atomic_load_n(&g_pm_suspending, __ATOMIC_ACQUIRE))
+        return;
+
+    char detail[160] = {0};
+    int need_lv = 0;
+    int ok = 0;
+    if (ready) {
+        ok = fl23_resume_reapply(g_api, cur_c5, cur_c6, &need_lv, detail, sizeof(detail));
+    } else {
+        snprintf(detail, sizeof(detail), "engine_not_ready");
+    }
+
+    char lmsg[256];
+    snprintf(lmsg, sizeof(lmsg), "UTILS_fl23 trigger=resume c5=%d c6=%d ok=%d detail=%s",
+             cur_c5, cur_c6, ok, detail);
+    pm_emit_log(g_api, lmsg);
+
+    pthread_mutex_lock(&g_state_lock);
+    if (ok) {
+        g_applied.c5_look = cur_c5;
+        g_applied.c6_look = cur_c6;
+    } else if (!__atomic_load_n(&g_pm_suspending, __ATOMIC_ACQUIRE)) {
+        g_applied.c5_look = 0;
+        g_applied.c6_look = 0;
+        g_desired.c5_look = 0;
+        g_desired.c6_look = 0;
+        g_utils_options[2].value = 0;
+        g_utils_options[3].value = 0;
+        struct utils_config snap = g_desired;
+        pthread_mutex_unlock(&g_state_lock);
+        save_config(&snap);
+        pthread_mutex_lock(&g_state_lock);
+    }
+    pthread_mutex_unlock(&g_state_lock);
+
+    if (ok && need_lv && !__atomic_load_n(&g_pm_suspending, __ATOMIC_ACQUIRE))
+        fl23_refresh_lv(g_api);
+}
+
 static void *utils_worker(void *arg)
 {
     (void)arg;
@@ -343,25 +416,44 @@ static void *utils_worker(void *arg)
         }
     }
 
-    /* 3. Interactive menu event loop. */
+    /* 2b. Install deterministic WBI suspend/resume lifecycle hooks in appFw.so (pure RAM). */
+    for (uint32_t t = 0; t < 50u && !pm_find_so_base("appFw.so"); ++t)
+        pm_sleep_ms(100u);
+    {
+        int sus_ok = 0, res_ok = 0;
+        (void)fl23_install_pm_hooks(on_appfw_suspend, on_appfw_resume, &sus_ok, &res_ok);
+        char hmsg[64];
+        snprintf(hmsg, sizeof(hmsg), "UTILS_PM_HOOK sus=%d res=%d", sus_ok, res_ok);
+        pm_emit_log(g_api, hmsg);
+    }
+
+    /* 3. Interactive menu + resume event loop (single worker serializes all CP ops). */
     for (;;) {
         pthread_mutex_lock(&g_state_lock);
-        while (g_desired.sd_speed == g_applied.sd_speed &&
-               g_desired.shutter_off == g_applied.shutter_off &&
-               g_desired.c5_look == g_applied.c5_look &&
-               g_desired.c6_look == g_applied.c6_look) {
+        while (__atomic_load_n(&g_pm_suspending, __ATOMIC_ACQUIRE) ||
+               (!g_pm_resume_pending &&
+                g_desired.sd_speed == g_applied.sd_speed &&
+                g_desired.shutter_off == g_applied.shutter_off &&
+                g_desired.c5_look == g_applied.c5_look &&
+                g_desired.c6_look == g_applied.c6_look)) {
             pthread_cond_wait(&g_state_cond, &g_state_lock);
         }
+        int do_resume = g_pm_resume_pending;
+        g_pm_resume_pending = 0;
+        int cur_c5 = g_desired.c5_look;
+        int cur_c6 = g_desired.c6_look;
         int do_sd  = (g_desired.sd_speed != g_applied.sd_speed);
         int want_sd = g_desired.sd_speed;
         int do_sh  = (g_desired.shutter_off != g_applied.shutter_off);
         int want_sh = g_desired.shutter_off;
-        int do_fl  = (g_desired.c5_look != g_applied.c5_look ||
-                      g_desired.c6_look != g_applied.c6_look);
+        int do_fl  = (!do_resume) && (g_desired.c5_look != g_applied.c5_look ||
+                                      g_desired.c6_look != g_applied.c6_look);
         int want_c5 = g_desired.c5_look;
         int want_c6 = g_desired.c6_look;
         pthread_mutex_unlock(&g_state_lock);
 
+        if (do_resume)
+            handle_resume_reapply(cur_c5, cur_c6);
         if (do_sd)
             handle_menu_toggle(&g_util_sd_speed, want_sd, &g_desired.sd_speed, &g_applied.sd_speed, &g_utils_options[0]);
         if (do_sh)

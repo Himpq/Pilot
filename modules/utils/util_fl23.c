@@ -53,6 +53,12 @@
 #define FL23_RID_C6_VIRT   0x02FF0006u
 #define FL23_AP_LOOK_RID_HOOK_OFF 0x22D0520ULL
 #define FL23_AP_LOOK_RID_TBL_OFF  0x3745588ULL
+#define FL23_AP_SUSPEND_BL_OFF    0x190CB64ULL
+#define FL23_AP_SUSPEND_ORIG_INSN 0x945513CCu /* bl 0x2e51a94 (model_suspend wrap) */
+#define FL23_AP_SUSPEND_TGT_OFF   0x2E51A94ULL
+#define FL23_AP_RESUME_BL_OFF     0x190CBDCULL
+#define FL23_AP_RESUME_ORIG_INSN  0x94539C2Cu /* bl 0x2df3c8c (model_resume wrap) */
+#define FL23_AP_RESUME_TGT_OFF    0x2DF3C8CULL
 #define FL23_MAX_PRESETS   16u
 #define FL23_CP_DATA_SPAN_START 31u
 #define FL23_CP_L1_IDX_11       0x11u
@@ -227,6 +233,7 @@ enum {
 typedef struct {
     int     active;
     int     ap_owned;
+    int     ap_parked;
     uint8_t cp_owned[ARRAY_LEN(kFl23CpSpans)];
     int     color_mode;
     uint8_t color_owned[ARRAY_LEN(kFl23ColorSpans)];
@@ -242,6 +249,12 @@ typedef struct {
 } Fl23Runtime;
 
 static Fl23Runtime g_fl23;
+static volatile int g_fl23_busy = 0;
+
+static int g_pm_sus_hooked = 0;
+static int g_pm_res_hooked = 0;
+static uint64_t g_pm_sus_tramp = 0u;
+static uint64_t g_pm_res_tramp = 0u;
 
 static int patch_ap_window(uint64_t va, const uint8_t *expected, const uint8_t *replacement)
 {
@@ -1053,10 +1066,83 @@ static int build_gamma_slot(const PilotApi *api, uint8_t *target, unsigned slot,
     return 1;
 }
 
+static int fl23_l2_d9_is_mapped(const PilotApi *api)
+{
+    if (!api || !api->cp_mem || !api->cp_mem->read)
+        return 0;
+    const PilotCpTargetConfig *cfg = &kPilotCpTarget_a6700_fw200;
+    const PilotCpMemApi *cp = api->cp_mem;
+
+    int lock_fd = -1;
+    if (pilot_cpmem_lock_acquire(&lock_fd) != 0)
+        return 0;
+
+    int mapped = 0;
+    uint8_t l1_raw[4];
+    if (cp->read((uint64_t)(cfg->heap_l1_base_va + FL23_CP_L1_IDX_11 * 4u),
+                 l1_raw, sizeof(l1_raw)) == PILOT_STATUS_OK) {
+        uint32_t l1_desc = pilot_cpmem_rd_le32(l1_raw);
+        uint32_t l2_base = l1_desc & 0xFFFFFC00u;
+        if ((l1_desc & 3u) == 1u &&
+            l2_base >= FL23_CP_L2_POOL_MIN && l2_base <= FL23_CP_L2_POOL_MAX) {
+            uint8_t pte_raw[12];
+            uint32_t pte_d8_va = l2_base + FL23_CP_L2_IDX_D8 * 4u;
+            if (cp->read((uint64_t)pte_d8_va, pte_raw, sizeof(pte_raw)) == PILOT_STATUS_OK) {
+                uint32_t pte_d8 = pilot_cpmem_rd_le32(pte_raw + 0u);
+                uint32_t pte_d9 = pilot_cpmem_rd_le32(pte_raw + 4u);
+                uint32_t pte_da = pilot_cpmem_rd_le32(pte_raw + 8u);
+                mapped = (pte_d8 == FL23_CP_PTE_D8_EXP &&
+                          pte_da == FL23_CP_PTE_DA_EXP &&
+                          pte_d9 == FL23_CP_PTE_D9_NEW);
+            }
+        }
+    }
+    pilot_cpmem_lock_release(lock_fd);
+    return mapped;
+}
+
+/* Returns: 1 = stock, 0 = patched, -1 = read failure or mismatch. */
+static int fl23_cp_is_stock(const PilotApi *api)
+{
+    if (!api || !api->cp_mem || !api->cp_mem->read)
+        return -1;
+    const Fl23CpSpan *sp = &kFl23CpSpans[0];
+    uint8_t buf[FL23_CP_CHUNK];
+    if (sp->len > sizeof(buf))
+        return -1;
+    if (api->cp_mem->read(sp->va, buf, sp->len) != PILOT_STATUS_OK)
+        return -1;
+    if (memcmp(buf, kFl23CpStockBlob + sp->offset, sp->len) == 0)
+        return 1;
+    if (memcmp(buf, kFl23CpPatchBlob + sp->offset, sp->len) == 0)
+        return 0;
+    return -1;
+}
+
+static void clear_cp_and_color_tracking(void)
+{
+    memset(g_fl23.cp_owned, 0, sizeof(g_fl23.cp_owned));
+    memset(g_fl23.color_owned, 0, sizeof(g_fl23.color_owned));
+    g_fl23.sd_has_gamma = 0;
+    g_fl23.sd_has_u01 = 0;
+    g_fl23.sd_has_u0d = 0;
+    g_fl23.color_mode = FL23_COLOR_NONE;
+}
+
 static void fl23_revert_cp_and_color(const PilotApi *api)
 {
     if (!api || !api->cp_mem || !api->cp_mem->patch)
         return;
+
+    /* Guard against WBI suspend/resume CP cold-reset: never touch or D-cache flush
+     * 0x011D9000..0x011D9280 if CP wiped back to stock or L2[0xD9] is unmapped. */
+    int st = fl23_cp_is_stock(api);
+    int l2_ok = fl23_l2_d9_is_mapped(api);
+    if (st != 0 || !l2_ok) {
+        clear_cp_and_color_tracking();
+        return;
+    }
+
     const PilotCpMemApi *cp = api->cp_mem;
     int need_dcache_flush = g_fl23.sd_has_gamma;
     for (size_t i = FL23_CP_DATA_SPAN_START; i < ARRAY_LEN(kFl23CpSpans); ++i) {
@@ -1370,6 +1456,7 @@ static int fl23_apply_slots(const PilotApi *api, int c5_idx, int c6_idx, char *d
     const uint8_t *ap_cur = (const uint8_t *)(uintptr_t)ap_va;
     int ap_pre = 0;
     g_fl23.ap_owned = 0;
+    g_fl23.ap_parked = 0;
     if (memcmp(ap_cur, kFl23ApPatch, FL23_AP_LEN) == 0) {
         ap_pre = 1;
     } else if (memcmp(ap_cur, kFl23ApStock, FL23_AP_LEN) != 0) {
@@ -1409,19 +1496,204 @@ static int fl23_apply(const PilotApi *api, char *detail, size_t cap)
     return fl23_apply_slots(api, FL23_PRESET_BUILTIN_FL2, FL23_PRESET_BUILTIN_FL3, detail, cap);
 }
 
-static int fl23_revert(const PilotApi *api, char *detail, size_t cap);
+static int fl23_revert_inner(const PilotApi *api, char *detail, size_t cap);
 
-int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, size_t cap)
+static int fl23_set_slots_inner(const PilotApi *api, int c5_idx, int c6_idx, char *detail, size_t cap)
 {
     if (g_fl23.active) {
         char rbuf[64] = {0};
-        (void)fl23_revert(api, rbuf, sizeof(rbuf));
+        (void)fl23_revert_inner(api, rbuf, sizeof(rbuf));
     }
     if (c5_idx <= 0 && c6_idx <= 0) {
         snprintf(detail, cap, "reverted");
         return 1;
     }
     return fl23_apply_slots(api, c5_idx, c6_idx, detail, cap);
+}
+
+int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, size_t cap)
+{
+    __atomic_store_n(&g_fl23_busy, 1, __ATOMIC_RELEASE);
+    int ok = fl23_set_slots_inner(api, c5_idx, c6_idx, detail, cap);
+    __atomic_store_n(&g_fl23_busy, 0, __ATOMIC_RELEASE);
+    return ok;
+}
+
+static int install_bl_callsite_hook(uint64_t site_va, uint32_t orig_bl,
+                                    uint64_t orig_target, void (*cb)(void),
+                                    int call_cb_after, uint64_t *tramp_out)
+{
+    if (!site_va || !orig_target || !cb)
+        return 0;
+
+    uint32_t cur_insn = 0u;
+    memcpy(&cur_insn, (const void *)(uintptr_t)site_va, sizeof(cur_insn));
+    if (tramp_out && *tramp_out) {
+        uint32_t expected_bl = 0u;
+        if (pilot_ap_encode_branch(site_va, *tramp_out, 1, &expected_bl) &&
+            cur_insn == expected_bl)
+            return 1;
+    }
+    if (cur_insn != orig_bl)
+        return 0;
+
+    PilotApHookHub *hub = pilot_ap_hub_acquire();
+    PilotApProcMaps maps;
+    if (!hub || !pilot_ap_load_maps(&maps))
+        return 0;
+
+    uint64_t first = (site_va > 0x07000000ULL) ? (site_va - 0x07000000ULL) : 0x10000ULL;
+    uint64_t last  = site_va + 0x07000000ULL;
+    uint64_t tramp = 0u;
+    if (!pilot_ap_pool_alloc(hub, &maps, first, last, 16u * 4u, 16u, NULL, NULL, &tramp, NULL))
+        return 0;
+
+    uint64_t cb_va = (uint64_t)(uintptr_t)cb;
+    uint32_t code[16];
+    size_t n = 0u;
+    code[n++] = 0xa9be7bfdu; /* stp x29, x30, [sp, #-32]! */
+    code[n++] = 0x910003fdu; /* mov x29, sp */
+    if (!call_cb_after) {
+        code[n++] = 0xa90107e0u; /* stp x0, x1, [sp, #16] */
+        code[n++] = 0xd2800009u | (((uint32_t)((cb_va >>  0) & 0xffffu)) << 5);
+        code[n++] = 0xf2a00009u | (((uint32_t)((cb_va >> 16) & 0xffffu)) << 5);
+        code[n++] = 0xf2c00009u | (((uint32_t)((cb_va >> 32) & 0xffffu)) << 5);
+        code[n++] = 0xf2e00009u | (((uint32_t)((cb_va >> 48) & 0xffffu)) << 5);
+        code[n++] = 0xd63f0120u; /* blr x9 */
+        code[n++] = 0xa94107e0u; /* ldp x0, x1, [sp, #16] */
+        code[n++] = 0xa8c27bfdu; /* ldp x29, x30, [sp], #32 */
+        code[n++] = 0xd2800010u | (((uint32_t)((orig_target >>  0) & 0xffffu)) << 5);
+        code[n++] = 0xf2a00010u | (((uint32_t)((orig_target >> 16) & 0xffffu)) << 5);
+        code[n++] = 0xf2c00010u | (((uint32_t)((orig_target >> 32) & 0xffffu)) << 5);
+        code[n++] = 0xf2e00010u | (((uint32_t)((orig_target >> 48) & 0xffffu)) << 5);
+        code[n++] = 0xd61f0200u; /* br x16 */
+    } else {
+        code[n++] = 0xd2800010u | (((uint32_t)((orig_target >>  0) & 0xffffu)) << 5);
+        code[n++] = 0xf2a00010u | (((uint32_t)((orig_target >> 16) & 0xffffu)) << 5);
+        code[n++] = 0xf2c00010u | (((uint32_t)((orig_target >> 32) & 0xffffu)) << 5);
+        code[n++] = 0xf2e00010u | (((uint32_t)((orig_target >> 48) & 0xffffu)) << 5);
+        code[n++] = 0xd63f0200u; /* blr x16 */
+        code[n++] = 0xa90107e0u; /* stp x0, x1, [sp, #16] */
+        code[n++] = 0xd2800009u | (((uint32_t)((cb_va >>  0) & 0xffffu)) << 5);
+        code[n++] = 0xf2a00009u | (((uint32_t)((cb_va >> 16) & 0xffffu)) << 5);
+        code[n++] = 0xf2c00009u | (((uint32_t)((cb_va >> 32) & 0xffffu)) << 5);
+        code[n++] = 0xf2e00009u | (((uint32_t)((cb_va >> 48) & 0xffffu)) << 5);
+        code[n++] = 0xd63f0120u; /* blr x9 */
+        code[n++] = 0xa94107e0u; /* ldp x0, x1, [sp, #16] */
+        code[n++] = 0xa8c27bfdu; /* ldp x29, x30, [sp], #32 */
+        code[n++] = 0xd65f03c0u; /* ret */
+    }
+
+    if (!pilot_ap_pool_write(hub, tramp, code, n * 4u))
+        return 0;
+
+    uint32_t bl_insn = 0u;
+    if (!pilot_ap_encode_branch(site_va, tramp, 1, &bl_insn))
+        return 0;
+    if (!pilot_ap_patch_code_u32(site_va, orig_bl, bl_insn))
+        return 0;
+    if (tramp_out)
+        *tramp_out = tramp;
+    return 1;
+}
+
+int fl23_install_pm_hooks(void (*on_suspend)(void), void (*on_resume)(void),
+                          int *sus_ok_out, int *res_ok_out)
+{
+    uint64_t ap_base = FL23_FIND_APPFW_BASE();
+    if (ap_base) {
+        if (!g_pm_sus_hooked && on_suspend) {
+            g_pm_sus_hooked = install_bl_callsite_hook(
+                ap_base + FL23_AP_SUSPEND_BL_OFF, FL23_AP_SUSPEND_ORIG_INSN,
+                ap_base + FL23_AP_SUSPEND_TGT_OFF, on_suspend, 0, &g_pm_sus_tramp);
+        }
+        if (!g_pm_res_hooked && on_resume) {
+            g_pm_res_hooked = install_bl_callsite_hook(
+                ap_base + FL23_AP_RESUME_BL_OFF, FL23_AP_RESUME_ORIG_INSN,
+                ap_base + FL23_AP_RESUME_TGT_OFF, on_resume, 1, &g_pm_res_tramp);
+        }
+    }
+    if (sus_ok_out)
+        *sus_ok_out = g_pm_sus_hooked;
+    if (res_ok_out)
+        *res_ok_out = g_pm_res_hooked;
+    return g_pm_sus_hooked && g_pm_res_hooked;
+}
+
+/* Fast (~5 us) AP-only park before model_suspend: zero CP/UIPC I/O, zero locks. */
+int fl23_on_suspend_park_ap(void)
+{
+    if (__atomic_load_n(&g_fl23_busy, __ATOMIC_ACQUIRE))
+        return 0;
+    if (!g_fl23.active || !g_fl23.ap_owned || g_fl23.ap_parked)
+        return 0;
+    uint64_t ap_base = FL23_FIND_APPFW_BASE();
+    if (!ap_base)
+        return 0;
+    if (patch_ap_window(ap_base + FL23_AP_OFF, kFl23ApPatch, kFl23ApStock)) {
+        g_fl23.ap_parked = 1;
+        return 1;
+    }
+    return 0;
+}
+
+int fl23_resume_reapply(const PilotApi *api, int c5_idx, int c6_idx,
+                        int *need_lv_refresh_out, char *detail, size_t cap)
+{
+    if (need_lv_refresh_out)
+        *need_lv_refresh_out = 0;
+
+    __atomic_store_n(&g_fl23_busy, 1, __ATOMIC_RELEASE);
+    int ok = 0;
+
+    if (c5_idx <= 0 && c6_idx <= 0) {
+        if (g_fl23.active) {
+            char rbuf[64] = {0};
+            (void)fl23_revert_inner(api, rbuf, sizeof(rbuf));
+        }
+        g_fl23.ap_parked = 0;
+        snprintf(detail, cap, "off");
+        ok = 1;
+        goto out;
+    }
+
+    if (!wait_cp_ready(api)) {
+        if (g_fl23.active) {
+            char rbuf[64] = {0};
+            (void)fl23_revert_inner(api, rbuf, sizeof(rbuf));
+        }
+        snprintf(detail, cap, "cp_mem_unavail");
+        goto out;
+    }
+
+    int st = fl23_cp_is_stock(api);
+    int l2_ok = fl23_l2_d9_is_mapped(api);
+    if (st == 0 && l2_ok && g_fl23.active) {
+        if (g_fl23.ap_parked) {
+            uint64_t ap_base = FL23_FIND_APPFW_BASE();
+            if (!ap_base ||
+                !patch_ap_window(ap_base + FL23_AP_OFF, kFl23ApStock, kFl23ApPatch)) {
+                char rbuf[64] = {0};
+                (void)fl23_revert_inner(api, rbuf, sizeof(rbuf));
+                snprintf(detail, cap, "ap_unpark_fail");
+                goto out;
+            }
+            g_fl23.ap_parked = 0;
+        }
+        snprintf(detail, cap, "cp_intact");
+        ok = 1;
+        goto out;
+    }
+
+    /* CP cold-restarted during WBI sleep: let CP post-boot NVRAM settle, then reapply cleanly. */
+    pm_sleep_ms(200u);
+    ok = fl23_set_slots_inner(api, c5_idx, c6_idx, detail, cap);
+    if (ok && need_lv_refresh_out)
+        *need_lv_refresh_out = 1;
+
+out:
+    __atomic_store_n(&g_fl23_busy, 0, __ATOMIC_RELEASE);
+    return ok;
 }
 
 static int run_mode_trans_0x25(uint64_t appfw, uint32_t target_sysmode)
@@ -1466,23 +1738,33 @@ void fl23_refresh_lv(const PilotApi *api)
     pm_emit_log(api, "UTILS_fl23 lv_refresh=1");
 }
 
-static int fl23_revert(const PilotApi *api, char *detail, size_t cap)
+static int fl23_revert_inner(const PilotApi *api, char *detail, size_t cap)
 {
     if (!g_fl23.active) {
+        g_fl23.ap_parked = 0;
         snprintf(detail, cap, "not_active");
         return 1;
     }
     uint64_t ap_base = FL23_FIND_APPFW_BASE();
     if (g_fl23.ap_owned) {
-        if (ap_base)
+        if (!g_fl23.ap_parked && ap_base)
             (void)patch_ap_window(ap_base + FL23_AP_OFF, kFl23ApPatch, kFl23ApStock);
         g_fl23.ap_owned = 0;
     }
+    g_fl23.ap_parked = 0;
     fl23_revert_cp_and_color(api);
     (void)apply_title_overrides(ap_base, NULL, NULL);
     g_fl23.active = 0;
     snprintf(detail, cap, "reverted");
     return 1;
+}
+
+static int fl23_revert(const PilotApi *api, char *detail, size_t cap)
+{
+    __atomic_store_n(&g_fl23_busy, 1, __ATOMIC_RELEASE);
+    int ok = fl23_revert_inner(api, detail, cap);
+    __atomic_store_n(&g_fl23_busy, 0, __ATOMIC_RELEASE);
+    return ok;
 }
 
 static PilotUtilState fl23_status(const PilotApi *api, char *detail, size_t cap)
