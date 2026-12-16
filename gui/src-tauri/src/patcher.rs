@@ -250,6 +250,13 @@ fn find_pilot_roots() -> Option<(PathBuf, PathBuf)> {
             if has_pilot_root_markers(&portable_pilot) {
                 return Some((portable_pilot, exe_dir.join("data")));
             }
+            if let Some(contents_dir) = exe_dir.parent() {
+                let mac_pilot = contents_dir.join("Resources").join("runtime").join("pilot");
+                if has_pilot_root_markers(&mac_pilot) {
+                    let data_dir = dirs_fallback_data_dir(&contents_dir);
+                    return Some((mac_pilot, data_dir));
+                }
+            }
         }
         let mut cur = exe.parent();
         for _ in 0..8 {
@@ -279,12 +286,36 @@ fn find_pilot_roots() -> Option<(PathBuf, PathBuf)> {
     None
 }
 
+fn dirs_fallback_data_dir(contents_dir: &Path) -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        let dir = PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("Pilot Manager");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+    contents_dir.join("Resources").join("data")
+}
+
 fn find_python_bin() -> (String, bool) {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let bundled = exe_dir.join("runtime").join("python").join("python.exe");
             if bundled.is_file() {
                 return (bundled.to_string_lossy().to_string(), true);
+            }
+            if let Some(contents_dir) = exe_dir.parent() {
+                let mac_bundled = contents_dir
+                    .join("Resources")
+                    .join("runtime")
+                    .join("python")
+                    .join("bin")
+                    .join("python3");
+                if mac_bundled.is_file() {
+                    return (mac_bundled.to_string_lossy().to_string(), true);
+                }
             }
         }
     }
@@ -557,10 +588,21 @@ fn spawn_and_stream(
         .arg(script)
         .args(args)
         .current_dir(cwd)
+        .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    #[cfg(target_os = "macos")]
+    if let Some(py_bin_dir) = Path::new(&python_bin).parent() {
+        if let Some(py_root) = py_bin_dir.parent() {
+            let lib_dir = py_root.join("lib");
+            if lib_dir.is_dir() {
+                cmd.env("DYLD_LIBRARY_PATH", lib_dir);
+            }
+        }
+    }
 
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1163,7 +1205,11 @@ fn is_valid_aarch64_elf64(data: &[u8]) -> bool {
 }
 
 fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+    let mut cmd = Command::new(curl_bin);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

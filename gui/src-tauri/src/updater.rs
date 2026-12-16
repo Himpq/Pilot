@@ -67,7 +67,11 @@ fn portable_exe_dir() -> Option<PathBuf> {
 }
 
 fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+    let mut cmd = Command::new(curl_bin);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -75,7 +79,7 @@ fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.output()
-        .map_err(|e| format!("启动 curl.exe 失败: {e}"))
+        .map_err(|e| format!("启动 {curl_bin} 失败: {e}"))
 }
 
 fn sha256_file(path: &Path) -> Result<(String, u64), String> {
@@ -146,6 +150,13 @@ pub fn apply_gui_update(
     expected_sha256: &str,
     expected_size: u64,
 ) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, download_url, expected_sha256, expected_size);
+        return Err("macOS/Linux 版暂不支持应用内自动更新，请前往 GitHub Releases 手动下载最新 DMG。".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
     let exe_dir =
         portable_exe_dir().ok_or_else(|| "仅便携版支持原地自动更新，请从 Release 手动下载".to_string())?;
     let expected_sha = expected_sha256.trim().to_lowercase();
@@ -264,4 +275,5 @@ pub fn apply_gui_update(
 
     app.exit(0);
     Ok(())
+    }
 }

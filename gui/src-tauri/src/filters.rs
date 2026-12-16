@@ -141,7 +141,11 @@ fn base64_encode(bytes: &[u8]) -> String {
 }
 
 fn curl_get_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+    let mut cmd = Command::new(curl_bin);
     cmd.args([
         "-fsSL",
         "--connect-timeout",
@@ -214,7 +218,11 @@ fn fetch_filter_download_counts() -> HashMap<String, u64> {
         }
     }
 
-    let mut cmd = Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+    let mut cmd = Command::new(curl_bin);
     cmd.args([
         "-fsSL",
         "--connect-timeout",
@@ -314,13 +322,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn sd_utils_dir(drive: &str) -> Result<PathBuf, String> {
-    let trimmed = drive.trim().trim_end_matches(['\\', '/']);
-    if trimmed.is_empty() {
+    let root = crate::camera::resolve_drive_root(drive);
+    if root.as_os_str().is_empty() {
         return Err("无效的盘符".into());
     }
-    let root = PathBuf::from(format!("{trimmed}\\"));
     if !root.exists() {
-        return Err(format!("存储卡 {trimmed} 不存在"));
+        return Err(format!("存储卡 {} 不存在", root.display()));
     }
     Ok(root.join("pilot").join("modules").join("pilot_utils"))
 }
@@ -447,19 +454,34 @@ fn try_download_filter_zip(filter_id: &str) -> Option<PathBuf> {
     let extract_dir = tmp_base.join("extracted");
     fs::create_dir_all(&extract_dir).ok()?;
 
-    let ps_cmd = format!(
-        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-        zip_path.display().to_string().replace('\'', "''"),
-        extract_dir.display().to_string().replace('\'', "''")
-    );
-    let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let out = cmd.output().ok()?;
+    let out = {
+        let ps_cmd = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            zip_path.display().to_string().replace('\'', "''"),
+            extract_dir.display().to_string().replace('\'', "''")
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd.output().ok()?
+    };
+    #[cfg(not(target_os = "windows"))]
+    let out = {
+        Command::new("unzip")
+            .args([
+                "-oq",
+                zip_path.to_string_lossy().as_ref(),
+                "-d",
+                extract_dir.to_string_lossy().as_ref(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .ok()?
+    };
     if !out.status.success() {
         let _ = fs::remove_dir_all(&tmp_base);
         return None;

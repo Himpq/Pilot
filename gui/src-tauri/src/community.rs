@@ -208,7 +208,11 @@ fn find_vendor_root() -> Option<PathBuf> {
 }
 
 fn curl_get(url: &str) -> Result<String, String> {
-    let mut cmd = Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+    let mut cmd = Command::new(curl_bin);
     cmd.args([
         "-fsSL",
         "--connect-timeout",
@@ -348,7 +352,11 @@ pub fn download_and_install_module(
     let tmp_file = tmp_dir.join(derived_name);
     let _ = fs::remove_file(&tmp_file);
 
-    let mut cmd = Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+    let mut cmd = Command::new(curl_bin);
     cmd.args([
         "-fsSL",
         "--connect-timeout",

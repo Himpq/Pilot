@@ -82,6 +82,15 @@ fn open_in_explorer(path: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("打开资源管理器失败: {e}"))?;
     }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("打开访达失败: {e}"))?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let _ = path;
     Ok(())
 }
 

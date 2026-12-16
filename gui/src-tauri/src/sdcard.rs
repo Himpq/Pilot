@@ -23,8 +23,7 @@ pub struct PilotModuleItem {
 }
 
 fn pilot_dir_from_drive(drive: &str) -> PathBuf {
-    let trimmed = drive.trim_end_matches('\\').trim_end_matches('/');
-    PathBuf::from(format!("{trimmed}\\pilot"))
+    crate::camera::resolve_drive_root(drive).join("pilot")
 }
 
 fn load_modules_map(pilot_dir: &Path) -> Result<Map<String, Value>, String> {

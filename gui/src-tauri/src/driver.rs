@@ -52,6 +52,16 @@ fn find_wdi_helper() -> Option<PathBuf> {
 }
 
 pub fn check_service_driver() -> ServiceDriverStatus {
+    #[cfg(not(target_os = "windows"))]
+    {
+        return ServiceDriverStatus {
+            status: "ok".to_string(),
+            service: "libusb".to_string(),
+            helper_available: false,
+            detail: "macOS/Linux 无需额外安装 WinUSB 驱动".to_string(),
+        };
+    }
+
     let helper_available = find_wdi_helper().is_some();
 
     #[cfg(target_os = "windows")]
