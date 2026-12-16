@@ -9,7 +9,7 @@
     {
       "name": "pilot_utils.so",
       "title": "Pilot: Utils",
-      "description": "Runtime utility patches: SD Card Speed Bypass (MPR-only) and Cine EI RAMPATCH (Step 1-8).",
+      "description": "Runtime utility patches: SD Card Speed Bypass, Shutter Close on Off, and Custom 5+ST / Custom 6+ST Look.",
       "enabled": true
     }
   ]
