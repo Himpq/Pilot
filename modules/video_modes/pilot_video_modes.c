@@ -49,6 +49,8 @@
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
 
+PILOT_MODULE_META("video_modes", "0.1.5", "pm_hub=1")
+
 #include "stock_boot_diagnostic.h"
 #include "og_lifecycle.h"
 #include "lcd_dial_setup.h"

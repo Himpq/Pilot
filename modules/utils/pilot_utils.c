@@ -28,6 +28,8 @@
 #define MODULE_SO_NAME   "pilot_utils.so"
 #define CONFIG_FILE_NAME "config.txt"
 
+PILOT_MODULE_META("utils", "0.1.2", "pm_hub=1")
+
 struct utils_config {
     int sd_speed;
     int shutter_off;
