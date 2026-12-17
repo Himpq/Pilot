@@ -82,6 +82,9 @@ static const char *const kModeNames[VMODE_COUNT] = {
 #define CP_IDX3_VA        0x0199ECBCULL /* 16B: 4K UHD output slot */
 #define CP_IDX5_VA0       0x0199ECDCULL /* 4B:  HD output slot 0 */
 #define CP_IDX5_VA1       0x0199ECE4ULL /* 4B:  HD output slot 1 */
+#define CP_PIN1_REQ_WH_VA  0x010BF22CULL /* 8B:  InfraBB Pin 1 NotifyOutputRequest (W, H) */
+#define CP_SLOT1_IMG_WH_VA 0x010B8A38ULL /* 8B:  InfraImaging Slot 1 stored (W, H) */
+#define CP_SYNCTGT_S1_WH_VA 0x01696568ULL /* 8B: SyncTgt+0xB48 Slot 1 clamping (W, H) */
 #define CP_SCALER_UNITS   0x0199EEB0ULL /* 1B:  0 -> 3 (4 scaler units) */
 #define CP_BLK_IDX_TBL    0x02579D00ULL
 #define CP_BLK_HDR_ARR    0x023A3D00ULL
@@ -1000,6 +1003,42 @@ static const char *apply_og2k_ap(int enable) {
                                           enable ? stock : patch, enable ? patch : stock, 4u, NULL);
         if (strcmp(rc, "APPLY_OK") != 0) return rc;
     }
+    static const u8 p720_stock[4] = {0x00, 0x05, 0xD0, 0x02}; /* 1280x720 */
+    static const u8 p720_patch[4] = {0x80, 0x04, 0x00, 0x03}; /* 1152x768 */
+    {
+        const char *rc = apply_libmpr_item(base + 0x27e69cULL, 0x27e69cULL,
+                                           enable ? p720_stock : p720_patch,
+                                           enable ? p720_patch : p720_stock, 4u, NULL);
+        if (strcmp(rc, "APPLY_OK") != 0) return rc;
+    }
+
+    /* Patch appFw.so VDT output pin dimensions:
+     * - 0x34B481C: FHD/HS Proxy height #0x438 (1080) <-> #0x500 (1280)
+     * - 0x34B4878: S HD 6M Proxy width  #0x500 (1280) <-> #0x480 (1152)
+     * - 0x34B4880: S HD 6M Proxy height #0x2d0 (720)  <-> #0x300 (768) */
+    u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    if (!appfw) appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return "APPFW_NOT_FOUND";
+    static const struct {
+        u64 off;
+        u8 stock[4];
+        u8 patch[4];
+    } kAppfwVdt[] = {
+        { 0x34B481CULL, {0x00, 0x87, 0x80, 0x52}, {0x00, 0xA0, 0x80, 0x52} },
+        { 0x34B4878ULL, {0x00, 0xA0, 0x80, 0x52}, {0x00, 0x90, 0x80, 0x52} },
+        { 0x34B4880ULL, {0x00, 0x5A, 0x80, 0x52}, {0x00, 0x60, 0x80, 0x52} },
+    };
+    for (size_t i = 0; i < sizeof(kAppfwVdt) / sizeof(kAppfwVdt[0]); ++i) {
+        const u8 *exp = enable ? kAppfwVdt[i].stock : kAppfwVdt[i].patch;
+        const u8 *rep = enable ? kAppfwVdt[i].patch : kAppfwVdt[i].stock;
+        const u8 *cur = (const u8 *)(uintptr_t)(appfw + kAppfwVdt[i].off);
+        if (memcmp(cur, rep, 4u) != 0) {
+            if (memcmp(cur, exp, 4u) != 0)
+                return "APPFW_VDT_MISMATCH";
+            if (!vmod_patch_ap(appfw + kAppfwVdt[i].off, rep, 4u, PROT_READ | PROT_EXEC))
+                return "APPFW_VDT_WRITE_FAIL";
+        }
+    }
 
     /* Playback CompareResolution (0x15e4f4) is applied permanently at boot
      * by apply_always_on_og_playback() so 2K/4K OG clips play in Stock too. */
@@ -1115,8 +1154,123 @@ static void update_og2k_320m_rids(int enabled) {
                                     enabled ? "Open Gate: 320Mbps, 4:2:2, 10bit." : 0);
 }
 
+#define OG2K_AVCAM_KVA       0xffffffc001000000ULL
+#define OG2K_AVCAM_ALIGN     0x200000ULL
+#define OG2K_AVCAM_PAGE_SIZE 0x1000ULL
+#define OG2K_AVCAM_POOL_PAGE 0x21C000ULL
+
+static void og2k_sync_icache_pair(const volatile void *p0, const volatile void *p1) {
+#if defined(__aarch64__)
+    __asm__ volatile("dc cvau, %0" : : "r"(p0) : "memory");
+    __asm__ volatile("dc cvau, %0" : : "r"(p1) : "memory");
+    __asm__ volatile("dsb ish" : : : "memory");
+    __asm__ volatile("ic ivau, %0" : : "r"(p0) : "memory");
+    __asm__ volatile("ic ivau, %0" : : "r"(p1) : "memory");
+    __asm__ volatile("dsb ish" : : : "memory");
+    __asm__ volatile("isb" : : : "memory");
+#else
+    (void)p0;
+    (void)p1;
+#endif
+}
+
+static const char *apply_og2k_avcam_pool_code(int enable, u32 *patched_out) {
+    if (patched_out) *patched_out = 0u;
+
+#if defined(__aarch64__)
+    u64 ctr = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    if (((ctr >> 14) & 3u) < 2u) return "AVCAM_POOL_ICACHE_UNSUP";
+#endif
+
+    const struct {
+        u64 off;
+        u32 from;
+        u32 to;
+    } sites[2] = {
+        /* alloc_create_ch_mem (0x21C808): raise FHD/Proxy area cutoff 0x21C000 (2048x1080) -> 0x258000 (1920x1280) */
+        {0x21C8B8ULL, enable ? 0xF148731Fu : 0xF149631Fu, enable ? 0xF149631Fu : 0xF148731Fu},
+        /* raise pixel-rate cutoff 0x7E90000 -> 0x8CA0000 (1920x1280x60) */
+        {0x21C8C0ULL, enable ? 0x52A0FD28u : 0x52A11948u, enable ? 0x52A11948u : 0x52A0FD28u},
+    };
+
+    int fd = open("/dev/mem", O_RDWR);
+    if (fd < 0) return "AVCAM_POOL_DEVMEM_FAIL";
+
+    void *res = mmap(NULL, OG2K_AVCAM_ALIGN + OG2K_AVCAM_PAGE_SIZE, PROT_NONE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (res == MAP_FAILED) {
+        close(fd);
+        return "AVCAM_POOL_RESERVE_FAIL";
+    }
+
+    u64 want = (OG2K_AVCAM_KVA + OG2K_AVCAM_POOL_PAGE) & (OG2K_AVCAM_ALIGN - 1ULL);
+    u64 va = (u64)(uintptr_t)res + ((want - (u64)(uintptr_t)res) & (OG2K_AVCAM_ALIGN - 1ULL));
+    void *c = mmap((void *)(uintptr_t)va, OG2K_AVCAM_PAGE_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_SHARED | MAP_FIXED, fd, (off_t)(AVCAM_BASE_PHYS + OG2K_AVCAM_POOL_PAGE));
+    if (c == MAP_FAILED || (u64)(uintptr_t)c != va) {
+        munmap(res, OG2K_AVCAM_ALIGN + OG2K_AVCAM_PAGE_SIZE);
+        close(fd);
+        return "AVCAM_POOL_ALIAS_FAIL";
+    }
+
+    volatile u8 *code_map = (volatile u8 *)c;
+    const char *err = NULL;
+    u32 mv[2] = {0u, 0u}, kv[2] = {0u, 0u};
+    int need[2] = {0, 0};
+
+    for (size_t i = 0; i < 2u; ++i) {
+        u64 loc = sites[i].off - OG2K_AVCAM_POOL_PAGE;
+        mv[i] = *(const volatile u32 *)(code_map + loc);
+        if (pread(fd, &kv[i], sizeof(u32), (off_t)(AVCAM_BASE_PHYS + sites[i].off)) != (ssize_t)sizeof(u32) ||
+            kv[i] != mv[i]) {
+            err = "AVCAM_POOL_VIEW_MISMATCH";
+            goto out;
+        }
+        if (mv[i] == sites[i].from) {
+            need[i] = 1;
+        } else if (mv[i] != sites[i].to) {
+            err = "AVCAM_POOL_CODE_UNEXPECTED";
+            goto out;
+        }
+    }
+
+    if (!need[0] && !need[1]) goto out;
+
+    volatile u8 *p0 = code_map + (sites[0].off - OG2K_AVCAM_POOL_PAGE);
+    volatile u8 *p1 = code_map + (sites[1].off - OG2K_AVCAM_POOL_PAGE);
+
+    if (need[0]) *(volatile u32 *)p0 = sites[0].to;
+    if (need[1]) *(volatile u32 *)p1 = sites[1].to;
+    og2k_sync_icache_pair(p0, p1);
+
+    int ok = 1;
+    for (size_t i = 0; i < 2u; ++i) {
+        u64 loc = sites[i].off - OG2K_AVCAM_POOL_PAGE;
+        u32 rb_m = *(const volatile u32 *)(code_map + loc);
+        u32 rb_k = 0u;
+        if (pread(fd, &rb_k, sizeof(u32), (off_t)(AVCAM_BASE_PHYS + sites[i].off)) != (ssize_t)sizeof(u32) ||
+            rb_m != sites[i].to || rb_k != sites[i].to) {
+            ok = 0;
+        }
+    }
+    if (!ok) {
+        if (need[0]) *(volatile u32 *)p0 = sites[0].from;
+        if (need[1]) *(volatile u32 *)p1 = sites[1].from;
+        og2k_sync_icache_pair(p0, p1);
+        err = "AVCAM_POOL_WRITE_FAIL";
+        goto out;
+    }
+
+    if (patched_out) *patched_out = (u32)(need[0] + need[1]);
+
+out:
+    munmap(res, OG2K_AVCAM_ALIGN + OG2K_AVCAM_PAGE_SIZE);
+    close(fd);
+    return err;
+}
+
 static const char *apply_og2k_avcam(const PilotApi *api, int enable) {
-    (void)api;
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd < 0) return "DEVMEM_OPEN_FAIL";
 
@@ -1129,8 +1283,12 @@ static const char *apply_og2k_avcam(const PilotApi *api, int enable) {
 
     const u16 from_h = enable ? 1080u : 1280u;
     const u16 to_h   = enable ? 1280u : 1080u;
+    const u16 from_pw = enable ? 1280u : 1152u;
+    const u16 from_ph = enable ? 720u  : 768u;
+    const u16 to_pw   = enable ? 1152u : 1280u;
+    const u16 to_ph   = enable ? 768u  : 720u;
 
-    u32 cc_count = 0;
+    u32 cc_count = 0, cc720_count = 0;
     for (u32 i = 0; i < 689u; ++i) {
         u8 *r = base + (0x3936E8u - (u32)map_off) + i * 0x90u;
         u16 w = pm_rd_u16(r, 0x7Eu), h = pm_rd_u16(r, 0x80u);
@@ -1143,10 +1301,20 @@ static const char *apply_og2k_avcam(const PilotApi *api, int enable) {
                     goto row_write_failed;
             }
             cc_count++;
+        } else if ((w == 1280u && h == 720u) || (w == 1152u && h == 768u)) {
+            if (w == from_pw && h == from_ph) {
+                u8 wh[4];
+                pm_wr_u16(wh, 0u, to_pw);
+                pm_wr_u16(wh, 2u, to_ph);
+                u64 address = AVCAM_BASE_PHYS + map_off + (u64)(r - base) + 0x7Eu;
+                if (!vmod_patch_avcam_mapped(r + 0x7Eu, address, wh, sizeof(wh)))
+                    goto row_write_failed;
+            }
+            cc720_count++;
         }
     }
 
-    u32 avc_count = 0;
+    u32 avc_count = 0, avc720_count = 0;
     for (u32 idx = 0; idx < 374u; ++idx) {
         u32 off = 0x3ABA78u + idx * 0x100u;
         u8 *r = base + (off - (u32)map_off);
@@ -1175,29 +1343,103 @@ static const char *apply_og2k_avcam(const PilotApi *api, int enable) {
                     goto row_write_failed;
             }
             avc_count++;
+        } else if ((w == 1280u && h == 720u) || (w == 1152u && h == 768u)) {
+            if (w == from_pw && h == from_ph) {
+                u8 row[ES_ROW_LEN];
+                memcpy(row, r, sizeof(row));
+                if (pm_rd_u32(row, 0x34u) != from_pw || pm_rd_u32(row, 0x38u) != from_ph ||
+                    pm_rd_u16(row, 0x8Eu) != from_pw || pm_rd_u16(row, 0x90u) != from_ph)
+                    goto row_write_failed;
+                pm_wr_u16(row, 0x04u, to_pw);
+                pm_wr_u16(row, 0x06u, to_ph);
+                pm_wr_u32(row, 0x34u, (u32)to_pw);
+                pm_wr_u32(row, 0x38u, (u32)to_ph);
+                pm_wr_u16(row, 0x8Eu, to_pw);
+                pm_wr_u16(row, 0x90u, to_ph);
+                if (pm_rd_u16(row, 0x56u) == (enable ? 0x0160u : 0x0180u))
+                    pm_wr_u16(row, 0x56u, enable ? 0x0180u : 0x0160u);
+                if (!vmod_patch_avcam_mapped(r, AVCAM_BASE_PHYS + off, row, sizeof(row)))
+                    goto row_write_failed;
+            }
+            avc720_count++;
         }
     }
     g_avc_lvl_saved = 1;
 
-    for (u32 off = 0x3C3078u; off < 0x3E4778u; off += 0x100u) {
+    static u8 orig_level[317], saved[317];
+    static u32 orig_crop_b[317];
+    u32 hevc = 0, split = 0, crop = 0, hevc720 = 0;
+    for (u32 idx = 0; idx < 317u; ++idx) {
+        u32 off = 0x3C3078u + idx * ES_ROW_LEN;
         u8 *r = base + (off - (u32)map_off);
-        u16 w = pm_rd_u16(r, 0x04u), h = pm_rd_u16(r, 0x06u);
-        if (w == 1920u && (h == 1080u || h == 1280u)) {
-            if (h == from_h) {
-                u8 row[ES_ROW_LEN];
-                memcpy(row, r, sizeof(row));
-                pm_wr_u16(row, 0x06u, to_h);
-                pm_wr_u32(row, 0x38u, (u32)to_h);
-                pm_wr_u16(row, 0x8Cu, to_h);
-                if (!vmod_patch_avcam_mapped(r, AVCAM_BASE_PHYS + off, row, sizeof(row)))
-                    goto row_write_failed;
+        u16 w = pm_rd_u16(r, 4u), h = pm_rd_u16(r, 6u);
+        if (w == from_pw && h == from_ph) {
+            if (pm_rd_u32(r, 0x34u) != from_pw || pm_rd_u32(r, 0x38u) != from_ph ||
+                pm_rd_u16(r, 0x8Au) != from_pw || pm_rd_u16(r, 0x8Cu) != from_ph)
+                goto row_write_failed;
+            u8 row[ES_ROW_LEN];
+            memcpy(row, r, sizeof(row));
+            pm_wr_u16(row, 4u, to_pw);
+            pm_wr_u16(row, 6u, to_ph);
+            pm_wr_u32(row, 0x34u, (u32)to_pw);
+            pm_wr_u32(row, 0x38u, (u32)to_ph);
+            pm_wr_u16(row, 0x8Au, to_pw);
+            pm_wr_u16(row, 0x8Cu, to_ph);
+            if (!vmod_patch_avcam_mapped(r, AVCAM_BASE_PHYS + off, row, sizeof(row)))
+                goto row_write_failed;
+            ++hevc720;
+            continue;
+        }
+        if (w != 1920u || h != from_h) continue;
+        if (pm_rd_u32(r, 0x38) != from_h || pm_rd_u16(r, 0x8c) != from_h)
+            goto row_write_failed;
+        u8 row[ES_ROW_LEN];
+        memcpy(row, r, sizeof(row));
+        pm_wr_u16(row, 6, to_h);
+        pm_wr_u32(row, 0x38, to_h);
+        pm_wr_u16(row, 0x8c, to_h);
+        if (pm_rd_u16(row, 0x56)) {
+            if (pm_rd_u16(row, 0x56) != (enable ? 544u : 640u)) goto row_write_failed;
+            pm_wr_u16(row, 0x56, enable ? 640u : 544u);
+            ++split;
+        }
+        if (enable) {
+            orig_level[idx] = row[0x9e];
+            orig_crop_b[idx] = pm_rd_u32(row, 0x48u);
+            saved[idx] = 1;
+            if (row[0x9e] < 150u) row[0x9e] = 150u;
+            if (orig_crop_b[idx] != 0u) {
+                if (orig_crop_b[idx] != 8u) goto row_write_failed;
+                pm_wr_u32(row, 0x48u, 0u);
+                ++crop;
+            }
+        } else {
+            if (!saved[idx]) goto row_write_failed;
+            row[0x9e] = orig_level[idx];
+            if (orig_crop_b[idx] != 0u) {
+                if (pm_rd_u32(row, 0x48u) != 0u) goto row_write_failed;
+                pm_wr_u32(row, 0x48u, orig_crop_b[idx]);
+                ++crop;
             }
         }
+        if (!vmod_patch_avcam_mapped(r, AVCAM_BASE_PHYS + off, row, sizeof(row)))
+            goto row_write_failed;
+        ++hevc;
     }
-
     munmap(m, map_len);
     close(fd);
-    if (cc_count < 100u || avc_count < 100u) return "ROW_COUNT_LOW";
+
+    u32 pool_code = 0;
+    const char *pool_err = apply_og2k_avcam_pool_code(enable, &pool_code);
+    if (pool_err) return pool_err;
+
+    char diag[128];
+    snprintf(diag, sizeof(diag),
+             "VMOD_OG2K_PROXY v=7 en=%d cc=%u avc=%u hevc=%u split=%u crop=%u pool_code=%u p720=%u/%u/%u",
+             enable, cc_count, avc_count, hevc, split, crop, pool_code, cc720_count, avc720_count, hevc720);
+    pm_emit_log(api, diag);
+    if (cc_count < 100u || avc_count < 100u || cc720_count != 77u || avc720_count != 64u)
+        return "ROW_COUNT_LOW";
     return "APPLY_OK";
 
 row_write_failed:
@@ -1321,6 +1563,32 @@ static const char *apply_og2k_cp_idx5(const PilotApi *api, int enable, u32 *appl
                 return "CP_IDX5_FAIL";
         }
     }
+    static const u8 h_stock[4] = {0x38, 0x04, 0x00, 0x00}; /* 1080 */
+    static const u8 h_patch[4] = {0x00, 0x05, 0x00, 0x00}; /* 1280 */
+    static const u32 pin1_vas[3] = {
+        (u32)CP_PIN1_REQ_WH_VA,
+        (u32)CP_SLOT1_IMG_WH_VA,
+        (u32)CP_SYNCTGT_S1_WH_VA,
+    };
+    const u8 *h_exp = enable ? h_stock : h_patch;
+    const u8 *h_rep = enable ? h_patch : h_stock;
+    u32 pin1_vals[3] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    for (size_t i = 0; i < 3u; ++i) {
+        u32 wh[2];
+        if (api->cp_mem->read(pin1_vas[i], (u8 *)wh, sizeof(wh)) == PILOT_STATUS_OK) {
+            pin1_vals[i] = wh[1];
+            if (wh[0] == 1920u && (wh[1] == 1080u || wh[1] == 1280u)) {
+                if (vmod_patch_cp(pin1_vas[i] + 4u, h_exp, h_rep, 4u, 0, applied, skipped) != PILOT_STATUS_OK)
+                    return "CP_PIN1_FAIL";
+                pin1_vals[i] = enable ? 1280u : 1080u;
+            }
+        }
+    }
+    char diag[128];
+    snprintf(diag, sizeof(diag),
+             "VMOD_OG2K_CP_PIN1 en=%d p1=0x%08x s1=0x%08x t1=0x%08x",
+             enable, pin1_vals[0], pin1_vals[1], pin1_vals[2]);
+    pm_emit_log(api, diag);
     return "APPLY_OK";
 }
 
