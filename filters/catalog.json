@@ -248,12 +248,18 @@
         "unit0d": "727051c56e17425729d79d8400ad6f725d3748bf428b17ecd0506273abec4646"
       },
       "preview": "astia/preview.jpg",
-      "description": "柔和色彩，适合花卉和人像。",
+      "description": "Soft, gentle colors suited for portraits and florals.",
       "featuredPreview": {
         "before": "astia/scene-v1.jpg",
         "after": "astia/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Astia",
+          "description": "柔和色彩，适合花卉和人像。"
+        }
       }
     },
     {
@@ -280,12 +286,18 @@
         "unit0d": "9bb6b5dc3d1d11625cb752cbca176c4579ac6a40b43655ff85c2fc0fe799065b"
       },
       "preview": "pro-neg-hi/preview.jpg",
-      "description": "较深的阴影，突出人像和街景层次。",
+      "description": "Deeper shadows with crisp tonal separation for portraits and street scenes.",
       "featuredPreview": {
         "before": "pro-neg-hi/scene-v1.jpg",
         "after": "pro-neg-hi/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Pro Neg Hi",
+          "description": "较深的阴影，突出人像和街景层次。"
+        }
       }
     },
     {
@@ -310,12 +322,18 @@
         "gamma": "d7a6e168bd87997c9ff970f9abe492f86e020b6c5b58c0c320e9f427b0172d2c"
       },
       "preview": "acros/preview.jpg",
-      "description": "黑白影调，突出细腻的灰阶。",
+      "description": "Monochrome film look with fine, smooth tonal gradations.",
       "featuredPreview": {
         "before": "acros/scene-v1.jpg",
         "after": "acros/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Acros",
+          "description": "黑白影调，突出细腻的灰阶。"
+        }
       }
     },
     {
@@ -342,12 +360,18 @@
         "unit0d": "36b4557af58afeb37cb9c325d594428c219402c4676068a77e9804c4b3e80db9"
       },
       "preview": "leica-classic/preview.jpg",
-      "description": "温暖的自然色彩。",
+      "description": "Warm, natural colors with a classic rangefinder feel.",
       "featuredPreview": {
         "before": "leica-classic/scene-v1.jpg",
         "after": "leica-classic/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica Classic",
+          "description": "温暖的自然色彩。"
+        }
       }
     },
     {
@@ -374,12 +398,18 @@
         "unit0d": "43ba02bf4d9ab966f1cdb93cab329a67c42a3dc5fbfbee70f94861a3e3e573d2"
       },
       "preview": "leica-contemporary/preview.jpg",
-      "description": "清晰明快的现代色彩。",
+      "description": "Clean, crisp modern colors with balanced contrast.",
       "featuredPreview": {
         "before": "leica-contemporary/scene-v1.jpg",
         "after": "leica-contemporary/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica Contemporary",
+          "description": "清晰明快的现代色彩。"
+        }
       }
     },
     {
@@ -406,12 +436,18 @@
         "unit0d": "a86919ca106446a7e8e520bf97f15ddfa9710efd02c4f5882d65111c9d311467"
       },
       "preview": "leica-eternal/preview.jpg",
-      "description": "浓郁的色彩和深沉的暗部。",
+      "description": "Rich, saturated colors paired with deep shadows.",
       "featuredPreview": {
         "before": "leica-eternal/scene-v1.jpg",
         "after": "leica-eternal/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica Eternal",
+          "description": "浓郁的色彩和深沉的暗部。"
+        }
       }
     },
     {
@@ -438,12 +474,18 @@
         "unit0d": "084e5e9f24d6a9e72b0a2cb2289d674ec16559d0bd10b8007fe092347b56b085"
       },
       "preview": "leica-m9-ccd/preview.jpg",
-      "description": "突出红色与深蓝色。",
+      "description": "Classic CCD-inspired look emphasizing rich reds and deep blues.",
       "featuredPreview": {
         "before": "leica-m9-ccd/scene-v1.jpg",
         "after": "leica-m9-ccd/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica M9 CCD",
+          "description": "突出红色与深蓝色。"
+        }
       }
     },
     {
@@ -470,12 +512,18 @@
         "unit0d": "bdeb8e50757867f22ba0a6b38b320509eeffdcb93d94b38da3329ea95247c1a5"
       },
       "preview": "leica-chrome/preview.jpg",
-      "description": "低饱和的纪实色彩。",
+      "description": "Muted, low-saturation documentary color palette.",
       "featuredPreview": {
         "before": "leica-chrome/scene-v1.jpg",
         "after": "leica-chrome/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica Chrome",
+          "description": "低饱和的纪实色彩。"
+        }
       }
     },
     {
@@ -502,12 +550,18 @@
         "unit0d": "1d15bdef6f1ef192ea5dae2887fef1a7cb559f9a681ae436d27541675a2ec6c5"
       },
       "preview": "leica-brass/preview.jpg",
-      "description": "强调琥珀色和暖调。",
+      "description": "Warm amber-toned palette with a vintage brass character.",
       "featuredPreview": {
         "before": "leica-brass/scene-v1.jpg",
         "after": "leica-brass/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica Brass",
+          "description": "强调琥珀色和暖调。"
+        }
       }
     },
     {
@@ -534,12 +588,18 @@
         "unit0d": "454b38af31bfd263d5fff2e38ba304d6a4d14bfee0a6551bbe27c7362a8cdcbe"
       },
       "preview": "leica-teal/preview.jpg",
-      "description": "青色暗部与暖色高光。",
+      "description": "Cool teal shadows balanced with warm highlights.",
       "featuredPreview": {
         "before": "leica-teal/scene-v1.jpg",
         "after": "leica-teal/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica Teal",
+          "description": "青色暗部与暖色高光。"
+        }
       }
     },
     {
@@ -564,12 +624,18 @@
         "gamma": "aad1902e2f8abd629789245eee51e5037bcb2f5261763aa5e5e3b70ff76cc124"
       },
       "preview": "leica-mono-hc/preview.jpg",
-      "description": "高反差黑白，突出轮廓。",
+      "description": "High-contrast monochrome look that emphasizes edges and silhouettes.",
       "featuredPreview": {
         "before": "leica-mono-hc/scene-v1.jpg",
         "after": "leica-mono-hc/look-v1.jpg",
         "photographer": "Himpq",
         "license": "All Rights Reserved"
+      },
+      "i18n": {
+        "zh-CN": {
+          "name": "Leica Mono HC",
+          "description": "高反差黑白，突出轮廓。"
+        }
       }
     }
   ],
