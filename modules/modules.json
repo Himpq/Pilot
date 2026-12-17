@@ -32,8 +32,8 @@
     {
       "id": "video_modes",
       "name": "Video Modes",
-      "version": "0.1.4",
-      "release_tag": "video-modes-v0.1.4",
+      "version": "0.1.5",
+      "release_tag": "video-modes-v0.1.5",
       "abi": 2,
       "devices": [
         "a6700"
@@ -45,15 +45,24 @@
         "pilot_menu_ui.so"
       ],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/video_modes",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.1.4",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/video-modes-v0.1.4/pilot_video_modes.so",
-      "size_bytes": 314776,
-      "sha256": "7a9ccb29b933a391e0c438cd3590faf3f6a0414d8501595261b416b0095aec1a",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.1.5",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/video-modes-v0.1.5/pilot_video_modes.so",
+      "size_bytes": 346568,
+      "sha256": "71158648ca2901c27290606f4d6d0324ee7106253bc58ffc6c7deea19012a901",
       "description": "Unified video mode switcher: Stock / 2K OpenGate / 6K 420 (24/50p) / 1080p (6K oversampled) / 4K OpenGate (24/25/50p) / 5.76K OpenGate (24-25p)",
       "i18n": {
         "zh-CN": {
           "name": "视频模式切换 (Video Modes)",
           "description": "统一视频模式切换：原厂 / 2K 片门全开 / 6K 420 (24/50p) / 6K 超采 1080p / 4K 片门全开 (24/25/50p) / 5.76K 片门全开 (24-25p)"
+        }
+      },
+      "compat": {
+        "pilot_utils.so": {
+          "min_version": "0.1.2",
+          "reason": "When both modules are installed, update both to share the sleep/wake PM hub.",
+          "i18n": {
+            "zh-CN": "同时使用两个模块时，请配套更新，共用休眠和唤醒管理。"
+          }
         }
       }
     },
@@ -280,8 +289,8 @@
     {
       "id": "utils",
       "name": "Pilot Utils",
-      "version": "0.1.1",
-      "release_tag": "utils-v0.1.1",
+      "version": "0.1.2",
+      "release_tag": "utils-v0.1.2",
       "abi": 2,
       "devices": [
         "a6700"
@@ -293,15 +302,24 @@
         "pilot_menu_ui.so"
       ],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/utils",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/utils-v0.1.1",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/utils-v0.1.1/pilot_utils.so",
-      "size_bytes": 94224,
-      "sha256": "5dc390c86050d05aa62ff6e75c6aad026c6d68718a8303cd29b7ce353f56b7d0",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/utils-v0.1.2",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/utils-v0.1.2/pilot_utils.so",
+      "size_bytes": 107752,
+      "sha256": "95cf5903705a85818f5cf5d25dbbe6b42054e706a94fedf6ca3b41d53976559d",
       "description": "Unified runtime utility patches: SD Speed Bypass, Shutter Close on Off & Silent Linkage, and Custom 5+ST / Custom 6+ST Creative Look & SD .bin hot-swap (FL2/FL3 + filters.json)",
       "i18n": {
         "zh-CN": {
           "name": "实用工具集 (Pilot Utils)",
           "description": "集成实用运行时补丁：绕过 SD 卡速限制、关机快门帘与静音联动，以及 Custom 5+ST / Custom 6+ST 创意外观与 SD 卡 .bin 滤镜热替换（内置 FL2/FL3 + filters.json）"
+        }
+      },
+      "compat": {
+        "pilot_video_modes.so": {
+          "min_version": "0.1.5",
+          "reason": "When both modules are installed, update both to share the sleep/wake PM hub.",
+          "i18n": {
+            "zh-CN": "同时使用两个模块时，请配套更新，共用休眠和唤醒管理。"
+          }
         }
       }
     }
