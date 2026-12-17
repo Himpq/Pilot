@@ -61,6 +61,8 @@ pub struct OfficialModuleEntry {
     pub description: String,
     #[serde(default, alias = "preview_url")]
     pub preview_url: String,
+    #[serde(default, alias = "released_at", alias = "published_at", alias = "updated_at", alias = "publishedAt", alias = "updatedAt")]
+    pub released_at: String,
     #[serde(default)]
     pub i18n: HashMap<String, ModuleI18nText>,
 }
@@ -100,6 +102,8 @@ pub struct CommunityModuleEntry {
     pub description: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default, alias = "released_at", alias = "published_at", alias = "updated_at", alias = "publishedAt", alias = "updatedAt")]
+    pub released_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +137,8 @@ pub struct CommunityPortEntry {
     pub status: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, alias = "released_at", alias = "published_at", alias = "updated_at", alias = "publishedAt", alias = "updatedAt")]
+    pub released_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -259,6 +265,118 @@ fn load_json_with_fallback(url: &str, local_path: Option<PathBuf>) -> (Option<St
     }
 }
 
+fn community_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("pilot-gui-community-cache")
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseItem {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    published_at: String,
+    #[serde(default)]
+    created_at: String,
+}
+
+fn parse_release_dates(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Ok(items) = serde_json::from_str::<Vec<GitHubReleaseItem>>(raw) {
+        for item in items {
+            if item.tag_name.is_empty() {
+                continue;
+            }
+            let ts = if !item.published_at.is_empty() {
+                item.published_at
+            } else {
+                item.created_at
+            };
+            if !ts.is_empty() {
+                map.insert(item.tag_name, ts);
+            }
+        }
+    }
+    map
+}
+
+fn fetch_repo_release_dates(repo_slug: &str) -> HashMap<String, String> {
+    let safe_name = repo_slug.replace('/', "_");
+    let cache_path = community_cache_dir().join(format!("{safe_name}_releases.json"));
+    if let Ok(meta) = fs::metadata(&cache_path) {
+        if let Ok(modified) = meta.modified() {
+            if let Ok(age) = std::time::SystemTime::now().duration_since(modified) {
+                if age.as_secs() < 180 {
+                    if let Ok(raw) = fs::read_to_string(&cache_path) {
+                        let parsed = parse_release_dates(&raw);
+                        if !parsed.is_empty() {
+                            return parsed;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+    let url = format!("https://api.github.com/repos/{repo_slug}/releases?per_page=100");
+    let mut cmd = Command::new(curl_bin);
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "10",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: PilotManager",
+        &url,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            if let Ok(raw) = String::from_utf8(out.stdout) {
+                let parsed = parse_release_dates(&raw);
+                if !parsed.is_empty() {
+                    let _ = fs::create_dir_all(community_cache_dir());
+                    let _ = fs::write(&cache_path, &raw);
+                    return parsed;
+                }
+            }
+        }
+    }
+
+    if let Ok(raw) = fs::read_to_string(&cache_path) {
+        return parse_release_dates(&raw);
+    }
+    HashMap::new()
+}
+
+fn extract_github_repo_slug(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+fn cmp_released_desc(a: &str, b: &str) -> std::cmp::Ordering {
+    a.is_empty()
+        .cmp(&b.is_empty())
+        .then_with(|| b.cmp(a))
+}
+
 pub fn fetch_community_catalog() -> CommunityCatalog {
     let vendor = find_vendor_root();
     let local_official = vendor.as_ref().map(|v| v.join("modules").join("modules.json"));
@@ -266,9 +384,11 @@ pub fn fetch_community_catalog() -> CommunityCatalog {
 
     let t_official = thread::spawn(move || load_json_with_fallback(OFFICIAL_MODULES_URL, local_official));
     let t_community = thread::spawn(move || load_json_with_fallback(COMMUNITY_URL, local_community));
+    let t_official_releases = thread::spawn(|| fetch_repo_release_dates("Himpq/Pilot"));
 
     let (off_raw, official_source, off_err) = t_official.join().unwrap_or((None, "none".to_string(), None));
     let (com_raw, community_source, com_err) = t_community.join().unwrap_or((None, "none".to_string(), None));
+    let official_release_dates = t_official_releases.join().unwrap_or_default();
 
     let mut errors = Vec::new();
     let mut official_modules = Vec::new();
@@ -294,6 +414,82 @@ pub fn fetch_community_catalog() -> CommunityCatalog {
     } else if let Some(e) = com_err {
         errors.push(format!("community.json: {}", e));
     }
+
+    for m in &mut official_modules {
+        if m.released_at.is_empty() && !m.release_tag.is_empty() {
+            if let Some(ts) = official_release_dates.get(&m.release_tag) {
+                m.released_at = ts.clone();
+            }
+        }
+    }
+    official_modules.sort_by(|a, b| cmp_released_desc(&a.released_at, &b.released_at));
+
+    let mut repo_slugs: Vec<String> = Vec::new();
+    for m in &community_modules {
+        if m.released_at.is_empty() && !m.release_tag.is_empty() {
+            if let Some(slug) = extract_github_repo_slug(&m.releases)
+                .or_else(|| extract_github_repo_slug(&m.repo))
+            {
+                if !repo_slugs.contains(&slug) {
+                    repo_slugs.push(slug);
+                }
+            }
+        }
+    }
+    for p in &ports {
+        if p.released_at.is_empty() && !p.release_tag.is_empty() {
+            if let Some(slug) = extract_github_repo_slug(&p.releases)
+                .or_else(|| extract_github_repo_slug(&p.repo))
+            {
+                if !repo_slugs.contains(&slug) {
+                    repo_slugs.push(slug);
+                }
+            }
+        }
+    }
+
+    if !repo_slugs.is_empty() {
+        let mut repo_maps: HashMap<String, HashMap<String, String>> = HashMap::new();
+        thread::scope(|s| {
+            let handles: Vec<_> = repo_slugs
+                .iter()
+                .map(|slug| {
+                    let slug_ref = slug.as_str();
+                    s.spawn(move || (slug_ref.to_string(), fetch_repo_release_dates(slug_ref)))
+                })
+                .collect();
+            for h in handles {
+                if let Ok((slug, map)) = h.join() {
+                    repo_maps.insert(slug, map);
+                }
+            }
+        });
+        for m in &mut community_modules {
+            if m.released_at.is_empty() && !m.release_tag.is_empty() {
+                if let Some(slug) = extract_github_repo_slug(&m.releases)
+                    .or_else(|| extract_github_repo_slug(&m.repo))
+                {
+                    if let Some(ts) = repo_maps.get(&slug).and_then(|map| map.get(&m.release_tag)) {
+                        m.released_at = ts.clone();
+                    }
+                }
+            }
+        }
+        for p in &mut ports {
+            if p.released_at.is_empty() && !p.release_tag.is_empty() {
+                if let Some(slug) = extract_github_repo_slug(&p.releases)
+                    .or_else(|| extract_github_repo_slug(&p.repo))
+                {
+                    if let Some(ts) = repo_maps.get(&slug).and_then(|map| map.get(&p.release_tag)) {
+                        p.released_at = ts.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    community_modules.sort_by(|a, b| cmp_released_desc(&a.released_at, &b.released_at));
+    ports.sort_by(|a, b| cmp_released_desc(&a.released_at, &b.released_at));
 
     CommunityCatalog {
         official_source,

@@ -40,7 +40,20 @@ pub struct FilterFiles {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FeaturedPreview {
+    pub before: String,
+    pub after: String,
+    #[serde(skip_deserializing)]
+    pub before_data_url: String,
+    #[serde(skip_deserializing)]
+    pub after_data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FilterCatalogEntry {
+    #[serde(default)]
+    pub featured_preview: Option<FeaturedPreview>,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -62,6 +75,8 @@ pub struct FilterCatalogEntry {
     pub i18n: HashMap<String, FilterI18nText>,
     #[serde(default)]
     pub download_count: Option<u64>,
+    #[serde(default, alias = "released_at", alias = "published_at", alias = "updated_at", alias = "publishedAt", alias = "updatedAt")]
+    pub released_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -100,7 +115,12 @@ struct SdFiltersDoc {
     filters: Vec<InstalledFilterItem>,
 }
 
+const LOCAL_MARKET: Option<&str> = option_env!("PILOT_LOCAL_MARKET");
+
 fn find_local_filters_dir() -> Option<PathBuf> {
+    if let Some(path) = LOCAL_MARKET {
+        return Some(PathBuf::from(path));
+    }
     let mut seeds: Vec<PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
         seeds.push(cwd);
@@ -181,6 +201,10 @@ struct ReleaseAssetStat {
     name: String,
     #[serde(default)]
     download_count: u64,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    created_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,19 +213,36 @@ struct ReleaseStatsDoc {
     assets: Vec<ReleaseAssetStat>,
 }
 
-fn parse_release_counts(raw: &str) -> HashMap<String, u64> {
+#[derive(Debug, Clone)]
+struct FilterAssetInfo {
+    download_count: u64,
+    updated_at: String,
+}
+
+fn parse_release_counts(raw: &str) -> HashMap<String, FilterAssetInfo> {
     let mut map = HashMap::new();
     if let Ok(doc) = serde_json::from_str::<ReleaseStatsDoc>(raw) {
         for a in doc.assets {
             if let Some(id) = a.name.strip_suffix(".zip") {
-                map.insert(id.to_string(), a.download_count);
+                let updated_at = if !a.updated_at.is_empty() {
+                    a.updated_at
+                } else {
+                    a.created_at
+                };
+                map.insert(
+                    id.to_string(),
+                    FilterAssetInfo {
+                        download_count: a.download_count,
+                        updated_at,
+                    },
+                );
             }
         }
     }
     map
 }
 
-fn fetch_filter_download_counts() -> HashMap<String, u64> {
+fn fetch_filter_download_counts() -> HashMap<String, FilterAssetInfo> {
     let cache_path = filter_cache_dir().join("release_stats.json");
     if let Ok(meta) = fs::metadata(&cache_path) {
         if let Ok(modified) = meta.modified() {
@@ -334,27 +375,33 @@ fn sd_utils_dir(drive: &str) -> Result<PathBuf, String> {
 
 pub fn fetch_filter_catalog() -> FilterCatalog {
     let local_dir = find_local_filters_dir();
-    let (raw_res, source, remote_err) = match curl_get_bytes(FILTERS_CATALOG_URL) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(s) => (Ok(s), "remote".to_string(), None),
-            Err(e) => (Err(format!("UTF-8 解码失败: {e}")), "none".to_string(), None),
-        },
-        Err(rerr) => {
-            if let Some(ref dir) = local_dir {
-                match fs::read_to_string(dir.join("catalog.json")) {
-                    Ok(s) => (Ok(s), "local".to_string(), Some(rerr)),
-                    Err(e) => (
-                        Err(format!("远端拉取失败 ({rerr})，且读取本地 catalog.json 失败: {e}")),
+    let (raw_res, source, remote_err) = if let Some(path) = LOCAL_MARKET {
+        let result = fs::read_to_string(Path::new(path).join("catalog.json"))
+            .map_err(|e| format!("{path}/catalog.json: {e}"));
+        (result, "local".to_string(), None)
+    } else {
+        match curl_get_bytes(FILTERS_CATALOG_URL) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(s) => (Ok(s), "remote".to_string(), None),
+                Err(e) => (Err(format!("UTF-8 解码失败: {e}")), "none".to_string(), None),
+            },
+            Err(rerr) => {
+                if let Some(ref dir) = local_dir {
+                    match fs::read_to_string(dir.join("catalog.json")) {
+                        Ok(s) => (Ok(s), "local".to_string(), Some(rerr)),
+                        Err(e) => (
+                            Err(format!("远端拉取失败 ({rerr})，且读取本地 catalog.json 失败: {e}")),
+                            "none".to_string(),
+                            None,
+                        ),
+                    }
+                } else {
+                    (
+                        Err(format!("远端拉取失败 ({rerr})，且未找到本地 filters/catalog.json")),
                         "none".to_string(),
                         None,
-                    ),
+                    )
                 }
-            } else {
-                (
-                    Err(format!("远端拉取失败 ({rerr})，且未找到本地 filters/catalog.json")),
-                    "none".to_string(),
-                    None,
-                )
             }
         }
     };
@@ -377,35 +424,59 @@ pub fn fetch_filter_catalog() -> FilterCatalog {
             let local_ref = local_dir.as_deref();
             let base_rel = doc.base_preview.clone();
             let mut base_preview_data_url = String::new();
-            let mut counts: HashMap<String, u64> = HashMap::new();
+            let mut counts: HashMap<String, FilterAssetInfo> = HashMap::new();
             std::thread::scope(|s| {
                 let base_h = s.spawn(|| load_preview_data_url(local_ref, &base_rel, remote_mode));
-                let stats_h = s.spawn(fetch_filter_download_counts);
+                let stats_h = s.spawn(|| if LOCAL_MARKET.is_some() { HashMap::new() } else { fetch_filter_download_counts() });
                 let entry_handles: Vec<_> = doc
                     .filters
                     .iter()
                     .map(|e| {
                         let need = e.preview_data_url.is_empty() && !e.preview.is_empty();
                         let rel = e.preview.clone();
+                        let pair = e.featured_preview.clone();
                         s.spawn(move || {
-                            if need {
+                            let standard = if need {
                                 load_preview_data_url(local_ref, &rel, remote_mode)
                             } else {
                                 String::new()
-                            }
+                            };
+                            let featured = pair.and_then(|mut p| {
+                                for path in [&p.before, &p.after] {
+                                    if path.split('/').any(|part| part.is_empty() || part == "." || part == ".."
+                                        || !part.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))) {
+                                        return None;
+                                    }
+                                }
+                                p.before_data_url = load_preview_data_url(local_ref, &p.before, remote_mode);
+                                p.after_data_url = load_preview_data_url(local_ref, &p.after, remote_mode);
+                                (!p.before_data_url.is_empty() && !p.after_data_url.is_empty()).then_some(p)
+                            });
+                            (standard, featured)
                         })
                     })
                     .collect();
                 base_preview_data_url = base_h.join().unwrap_or_default();
                 counts = stats_h.join().unwrap_or_default();
                 for (entry, h) in doc.filters.iter_mut().zip(entry_handles) {
+                    let (standard, featured) = h.join().unwrap_or_default();
+                    entry.featured_preview = featured;
                     if entry.preview_data_url.is_empty() {
-                        entry.preview_data_url = h.join().unwrap_or_default();
+                        entry.preview_data_url = standard;
                     }
-                    if let Some(&cnt) = counts.get(&entry.id) {
-                        entry.download_count = Some(cnt);
+                    if let Some(info) = counts.get(&entry.id) {
+                        entry.download_count = Some(info.download_count);
+                        if entry.released_at.is_empty() && !info.updated_at.is_empty() {
+                            entry.released_at = info.updated_at.clone();
+                        }
                     }
                 }
+            });
+            doc.filters.sort_by(|a, b| {
+                a.released_at
+                    .is_empty()
+                    .cmp(&b.released_at.is_empty())
+                    .then_with(|| b.released_at.cmp(&a.released_at))
             });
             FilterCatalog {
                 source,
@@ -529,6 +600,7 @@ fn install_filter_asset(
             });
             match local_bytes {
                 Some(b) => b,
+                None if LOCAL_MARKET.is_some() => return Err(format!("Local filter missing or SHA-256 mismatch: {clean}")),
                 None => {
                     let url = format!("{FILTERS_RAW_BASE}/{clean}");
                     let b = curl_get_bytes(&url)
@@ -570,7 +642,7 @@ pub fn install_filter(drive: &str, filter_id: &str) -> Result<Vec<InstalledFilte
     let utils_dir = sd_utils_dir(drive)?;
     fs::create_dir_all(&utils_dir).map_err(|e| format!("创建 pilot_utils 目录失败: {e}"))?;
 
-    let zip_tmp = try_download_filter_zip(&entry.id);
+    let zip_tmp = LOCAL_MARKET.is_none().then(|| try_download_filter_zip(&entry.id)).flatten();
     let zip_extracted = zip_tmp.as_ref().map(|d| d.join("extracted"));
 
     let u01_res = install_filter_asset(

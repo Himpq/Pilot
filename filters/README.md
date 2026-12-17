@@ -16,6 +16,22 @@ We’ll test submissions, credit each creator in the catalog and include accepte
 
 By submitting a filter, you confirm that you have the right to distribute it and allow Pilot to include and redistribute it with attribution.
 
+### Optional featured comparison
+
+In a filter entry in [catalog.json](catalog.json), keep the standard `preview` paired with the catalog’s `basePreview`. Add an optional `featuredPreview` pair for a dedicated scene.
+
+```json
+{
+  "preview": "classic-neg/preview.jpg",
+  "featuredPreview": {
+    "before": "classic-neg/scene-v1.jpg",
+    "after": "classic-neg/look-v1.jpg"
+  }
+}
+```
+
+Use two matching 960 × 540 JPEGs with the same crop. Label simulated results in the description. Paths are relative to `filters/`. Use ASCII letters, digits, hyphens, underscores and dots in filenames. When replacing cached images, use new filenames such as `scene-v2.jpg` and `look-v2.jpg`. Submit both images and the catalog change together. Include only images you may publish. Preview files stay outside the installable filter payload.
+
 ## 贡献滤镜
 
 欢迎通过 [Pull Request](https://github.com/Himpq/Pilot/compare) 或 [Issue](https://github.com/Himpq/Pilot/issues/new) 分享你制作的创意外观滤镜！可以用 Pilot Manager 内置的滤镜模拟功能预览效果，无需提供实拍样张。
@@ -29,3 +45,19 @@ By submitting a filter, you confirm that you have the right to distribute it and
 我们会测试投稿的滤镜，在滤镜目录中为作者署名，并将收录的滤镜随 Pilot Utils 后续版本一同发布。
 
 提交即表示你拥有该滤镜的分发权，并同意 Pilot 在保留署名的情况下收录和再分发该滤镜。
+
+### 可选的特色预览
+
+在 [catalog.json](catalog.json) 的单个滤镜条目中，保留与顶层 `basePreview` 配套的 `preview`，供统一对比和旧版客户端使用。可以额外用 `featuredPreview` 指定专属场景的原图和效果图。
+
+```json
+{
+  "preview": "classic-neg/preview.jpg",
+  "featuredPreview": {
+    "before": "classic-neg/scene-v1.jpg",
+    "after": "classic-neg/look-v1.jpg"
+  }
+}
+```
+
+两张图建议使用相同裁切的 960 × 540 JPEG。模拟效果请在描述中注明。图片路径相对于 `filters/`，文件名使用英文字母、数字、短横线、下划线和点。更新图片时请更换文件名，例如 `scene-v2.jpg` 和 `look-v2.jpg`，避免客户端继续读取旧缓存。两张图片和目录修改请一起提交，确保拥有图片发布权。预览图无需打进滤镜安装包。

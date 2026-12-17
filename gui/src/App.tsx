@@ -201,7 +201,7 @@ export function App() {
     }
   };
 
-  const [page, setPage] = useState<PageId>("modules");
+  const [page, setPage] = useState<PageId>(import.meta.env.VITE_LOCAL_MARKET ? "filters" : "modules");
   const [sdCards, setSdCards] = useState<SdCardInfo[]>([]);
   const [cameras, setCameras] = useState<CameraDevice[]>([]);
   const [camLoading, setCamLoading] = useState(false);
@@ -213,6 +213,11 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [filterCatalog, setFilterCatalog] = useState<FilterCatalog | null>(null);
   const [filterLoading, setFilterLoading] = useState(false);
+  const [featuredMode, setFeaturedMode] = useState(true);
+  const previewPair = (entry: FilterCatalogEntry) =>
+    (featuredMode && entry.featuredPreview) || {
+      beforeDataUrl: filterCatalog?.basePreviewDataUrl, afterDataUrl: entry.previewDataUrl,
+    };
   const [filterQuery, setFilterQuery] = useState("");
   const [installedFilters, setInstalledFilters] = useState<InstalledFilterItem[]>([]);
   const [filterBusyId, setFilterBusyId] = useState<string | null>(null);
@@ -1702,6 +1707,13 @@ export function App() {
                   value={filterQuery}
                   onChange={(e) => setFilterQuery(e.target.value)}
                 />
+                {filterCatalog?.filters.some(f => f.featuredPreview) && [true, false].map(featured => (
+                  <button key={String(featured)} type="button" aria-pressed={featuredMode === featured}
+                    className={featuredMode === featured ? "btn primary" : "btn"}
+                    onClick={() => setFeaturedMode(featured)}>
+                    {lang === "zh-CN" ? (featured ? "特色预览" : "统一对比") : (featured ? "Featured" : "Compare")}
+                  </button>
+                ))}
               </div>
               {filterCatalog?.error && (
                 <div className="banner danger" style={{ marginBottom: 12 }}>
@@ -1744,16 +1756,17 @@ export function App() {
                       const displayDesc = loc?.description || f.description;
                       const isInstalled = installedFilters.some((x) => x.name === f.name);
                       const isBusy = filterBusyId === f.id;
+                      const pair = previewPair(f);
                       return (
                         <div className="filter-card" key={f.id}>
                           <div className="filter-preview-wrap">
                             <FilterCompare
-                              beforeSrc={filterCatalog?.basePreviewDataUrl}
-                              afterSrc={f.previewDataUrl}
+                              beforeSrc={pair.beforeDataUrl}
+                              afterSrc={pair.afterDataUrl}
                               alt={displayName}
                               labelRight={f.name}
                               onZoom={
-                                f.previewDataUrl
+                                pair.afterDataUrl
                                   ? () => setZoomedFilter(f)
                                   : undefined
                               }
@@ -1845,8 +1858,8 @@ export function App() {
               </div>
               <div className="lightbox-stage">
                 <FilterCompare
-                  beforeSrc={filterCatalog?.basePreviewDataUrl}
-                  afterSrc={zoomedFilter.previewDataUrl}
+                  beforeSrc={previewPair(zoomedFilter).beforeDataUrl}
+                  afterSrc={previewPair(zoomedFilter).afterDataUrl}
                   alt={zoomedFilter.name}
                   labelRight={zoomedFilter.name}
                   showLabels

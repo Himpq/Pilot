@@ -126,6 +126,7 @@ export interface OfficialModuleEntry {
   description: string;
   downloadCount?: number;
   previewUrl?: string;
+  releasedAt?: string;
   i18n?: Record<string, ModuleI18nText>;
 }
 
@@ -147,6 +148,7 @@ export interface CommunityModuleEntry {
   status: string;
   description: string;
   notes: string;
+  releasedAt?: string;
 }
 
 export interface CommunityPortEntry {
@@ -165,6 +167,7 @@ export interface CommunityPortEntry {
   cpUipc: string;
   status: string;
   description: string;
+  releasedAt?: string;
 }
 
 export interface CommunityCatalog {
@@ -204,6 +207,7 @@ export interface FilterCatalogEntry {
   tags: string[];
   preview?: string;
   previewDataUrl?: string;
+  featuredPreview?: { beforeDataUrl: string; afterDataUrl: string } | null;
   files: {
     unit01?: string;
     unit0d?: string;
@@ -213,6 +217,7 @@ export interface FilterCatalogEntry {
   description: string;
   downloadCount?: number;
   previewUrl?: string;
+  releasedAt?: string;
   i18n?: Record<string, ModuleI18nText>;
 }
 
