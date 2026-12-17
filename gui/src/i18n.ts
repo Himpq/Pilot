@@ -150,6 +150,16 @@ export const MESSAGES = {
     sdCompatBannerTitle: (n: number) => `检测到 ${n} 项已启用模块的依赖或版本兼容性问题`,
     btnFixAll: "一键修复",
     fixingCompatMsg: "正在自动启用或更新兼容模块...",
+    replaceConfirmTitle: "确认覆写本地模块",
+    replaceWarnDowngrade: (d: string, file: string) =>
+      `本地 ${d}\\pilot\\${file} 的版本号高于远端目录版本，覆写将会降级并覆盖你当前的本地文件。请核对以下 SHA-256 后再决定是否继续：`,
+    replaceWarnCustom: (d: string, file: string) =>
+      `本地 ${d}\\pilot\\${file} 与远端官方发布的 SHA-256 不一致（可能为自编译或自定义版本），覆写将替换当前文件。请核对以下 SHA-256 后再决定是否继续：`,
+    replaceLocalLabel: "当前本地",
+    replaceRemoteLabel: "远端目标",
+    replaceUnknownVer: "未知版本",
+    replaceNoSha: "(未提供 SHA-256)",
+    btnConfirmReplace: "确认覆写",
 
     // Logs page
     refreshLog: "刷新日志",
@@ -386,6 +396,16 @@ export const MESSAGES = {
     sdCompatBannerTitle: (n: number) => `Detected ${n} dependency or version compatibility issue(s) across enabled modules`,
     btnFixAll: "Fix All",
     fixingCompatMsg: "Enabling / updating compatible modules...",
+    replaceConfirmTitle: "Confirm Overwrite Local Module",
+    replaceWarnDowngrade: (d: string, file: string) =>
+      `Local ${d}\\pilot\\${file} is newer than the remote catalog version. Overwriting will downgrade and replace your local file. Compare SHA-256 digests before continuing:`,
+    replaceWarnCustom: (d: string, file: string) =>
+      `Local ${d}\\pilot\\${file} has a different SHA-256 from the remote release (custom or self-built). Overwriting will replace your local file. Compare SHA-256 digests before continuing:`,
+    replaceLocalLabel: "Local",
+    replaceRemoteLabel: "Remote",
+    replaceUnknownVer: "Unknown version",
+    replaceNoSha: "(SHA-256 not provided)",
+    btnConfirmReplace: "Confirm Overwrite",
 
     refreshLog: "Refresh",
     mainLog: "Main Log (pilot/log.txt)",

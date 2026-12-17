@@ -36,6 +36,7 @@ import { type Lang, MESSAGES, loadInitialLang } from "./i18n";
 import {
   type CompatCheckResult,
   type CompatIssue,
+  type ModuleVersionState,
   checkInstallCompat,
   collectUpdatableModules,
   findLocalForOfficial,
@@ -291,6 +292,16 @@ export function App() {
     targetDisplayName: string;
     targetSo?: string;
     compat: CompatCheckResult;
+  } | null>(null);
+  const [replaceModal, setReplaceModal] = useState<{
+    fileName: string;
+    localVersion: string;
+    localSource: string;
+    localSha: string;
+    remoteVersion: string;
+    remoteSha: string;
+    isDowngrade: boolean;
+    onConfirm: () => void;
   } | null>(null);
   const [dragHover, setDragHover] = useState(false);
   const [driverStatus, setDriverStatus] = useState<ServiceDriverStatus | null>(null);
@@ -1044,34 +1055,63 @@ export function App() {
   const onOfficialInstallClick = (
     m: OfficialModuleEntry,
     displayName: string,
-    targetSo?: string
+    targetSo: string | undefined,
+    localItem: PilotModuleItem | undefined,
+    verState: ModuleVersionState
   ) => {
     if (!activeSd || downloadingId) return;
-    const compat = checkInstallCompat(
-      m,
-      modules,
-      catalog?.officialModules ?? [],
-      selectedModelId,
-      lang
-    );
-    if (compat.issues.length === 0) {
-      void onDirectInstall(
-        m.id,
-        displayName,
-        m.downloadUrl!,
-        m.sha256,
-        targetSo,
-        m.version,
-        m.id
+    const proceed = () => {
+      const compat = checkInstallCompat(
+        m,
+        modules,
+        catalog?.officialModules ?? [],
+        selectedModelId,
+        lang
       );
+      if (compat.issues.length === 0) {
+        void onDirectInstall(
+          m.id,
+          displayName,
+          m.downloadUrl!,
+          m.sha256,
+          targetSo,
+          m.version,
+          m.id
+        );
+        return;
+      }
+      setCompatModal({
+        target: m,
+        targetDisplayName: displayName,
+        targetSo,
+        compat,
+      });
+    };
+
+    if (
+      localItem &&
+      localItem.onDisk &&
+      (verState.status === "local_newer" ||
+        verState.status === "local_same_custom" ||
+        verState.status === "local_unknown")
+    ) {
+      setReplaceModal({
+        fileName: targetSo || localItem.name,
+        localVersion: verState.localVersion,
+        localSource: localItem.versionSource,
+        localSha: (localItem.sha256 || "").toLowerCase(),
+        remoteVersion: m.version,
+        remoteSha: (m.sha256 || "").toLowerCase(),
+        isDowngrade: verState.status === "local_newer",
+        onConfirm: () => {
+          setReplaceModal(null);
+          proceed();
+        },
+      });
       return;
     }
-    setCompatModal({
-      target: m,
-      targetDisplayName: displayName,
-      targetSo,
-      compat,
-    });
+
+    proceed();
   };
 
   const onInstallWinusb = () => {
@@ -1758,7 +1798,13 @@ export function App() {
                                       : t.tipInsertSd
                                 }
                                 onClick={() =>
-                                  onOfficialInstallClick(m, displayName, targetSo)
+                                  onOfficialInstallClick(
+                                    m,
+                                    displayName,
+                                    targetSo,
+                                    localItem,
+                                    verState
+                                  )
                                 }
                               >
                                 {downloadingId === m.id
@@ -1857,8 +1903,35 @@ export function App() {
                                       ? t.tipInstallTo(activeSd.drive)
                                       : t.tipInsertSd
                                 }
-                                onClick={() =>
-                                  onDirectInstall(
+                                onClick={() => {
+                                  const localItem = soName
+                                    ? installedByFile.get(soName)
+                                    : undefined;
+                                  if (localItem && localItem.onDisk && !upToDate) {
+                                    setReplaceModal({
+                                      fileName: soName || localItem.name,
+                                      localVersion: localItem.version,
+                                      localSource: localItem.versionSource,
+                                      localSha: (localItem.sha256 || "").toLowerCase(),
+                                      remoteVersion: m.version || "",
+                                      remoteSha: (m.sha256 || "").toLowerCase(),
+                                      isDowngrade: false,
+                                      onConfirm: () => {
+                                        setReplaceModal(null);
+                                        void onDirectInstall(
+                                          m.id,
+                                          m.name,
+                                          m.downloadUrl!,
+                                          m.sha256,
+                                          soName,
+                                          m.version,
+                                          m.id
+                                        );
+                                      },
+                                    });
+                                    return;
+                                  }
+                                  void onDirectInstall(
                                     m.id,
                                     m.name,
                                     m.downloadUrl!,
@@ -1866,8 +1939,8 @@ export function App() {
                                     soName,
                                     m.version,
                                     m.id
-                                  )
-                                }
+                                  );
+                                }}
                               >
                                 {downloadingId === m.id
                                   ? t.btnInstalling
@@ -2718,6 +2791,73 @@ export function App() {
                 onClick={confirmModal.onConfirm}
               >
                 {t.confirmExec}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {replaceModal && activeSd && (
+        <div className="modal-mask" onClick={() => setReplaceModal(null)}>
+          <div
+            className="modal-card"
+            style={{ width: 520 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">{t.replaceConfirmTitle}</div>
+            <div className="modal-body">
+              <div style={{ marginBottom: 10 }}>
+                {replaceModal.isDowngrade
+                  ? t.replaceWarnDowngrade(activeSd.drive, replaceModal.fileName)
+                  : t.replaceWarnCustom(activeSd.drive, replaceModal.fileName)}
+              </div>
+              <div
+                style={{
+                  background: "var(--nav-bg)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  padding: "8px 10px",
+                  fontSize: 11.5,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+              >
+                <div>
+                  <div style={{ color: "var(--warn)", fontWeight: 600, marginBottom: 2 }}>
+                    {t.replaceLocalLabel} ·{" "}
+                    {replaceModal.localVersion
+                      ? `v${replaceModal.localVersion}`
+                      : t.replaceUnknownVer}
+                    {replaceModal.localSource ? ` (${replaceModal.localSource})` : ""}
+                  </div>
+                  <div className="mono" style={{ wordBreak: "break-all", color: "#d5d8e0" }}>
+                    SHA-256: {replaceModal.localSha || "-"}
+                  </div>
+                </div>
+                <div style={{ borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+                  <div style={{ color: "var(--ok)", fontWeight: 600, marginBottom: 2 }}>
+                    {t.replaceRemoteLabel} ·{" "}
+                    {replaceModal.remoteVersion
+                      ? `v${replaceModal.remoteVersion}`
+                      : t.replaceUnknownVer}
+                  </div>
+                  <div className="mono" style={{ wordBreak: "break-all", color: "#d5d8e0" }}>
+                    SHA-256: {replaceModal.remoteSha || t.replaceNoSha}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button className="btn" onClick={() => setReplaceModal(null)}>
+                {t.cancel}
+              </button>
+              <button
+                className="btn danger-outline"
+                disabled={!!downloadingId}
+                onClick={replaceModal.onConfirm}
+              >
+                {t.btnConfirmReplace}
               </button>
             </div>
           </div>
