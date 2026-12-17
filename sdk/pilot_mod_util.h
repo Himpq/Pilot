@@ -286,4 +286,12 @@ static inline PilotStatus pm_cp_patch_idempotent(const PilotApi *api,
     return rc;
 }
 
+/* Embed static module metadata in .rodata for Pilot Manager version detection
+ * (zero runtime / PilotApi ABI impact; survives strip & -Wl,--gc-sections).
+ * Format: "@PILOT_META@id=<id>;ver=<semver>;caps=<k=v,...>@" */
+#define PILOT_MODULE_META(mod_id, mod_ver, mod_caps)                          \
+    __attribute__((used, visibility("default")))                              \
+    const char pilot_module_meta[] =                                          \
+        "@PILOT_META@id=" mod_id ";ver=" mod_ver ";caps=" mod_caps "@";
+
 #endif

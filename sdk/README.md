@@ -8,7 +8,7 @@ Header-only, zero-`PilotApi`-ABI-change utilities for building independent Pilot
 | --- | --- |
 | `pilot_sdk.h` | Main config (`PilotConfigSchema`) + optional CP memory service binding (`pilot_sdk_bind` / `pilot_sdk_bind_cp`) |
 | `pilot_config.h` / `pilot_compat.h` | Plain-text `key=value` config reader & `PilotApi` struct-size compatibility macros |
-| `pilot_mod_util.h` | Camera-agnostic AArch64 AP helpers (`pm_rd_u16`/`32`, I/D-cache, page patching utilities) |
+| `pilot_mod_util.h` | Camera-agnostic AArch64 AP helpers (`pm_rd_u16`/`32`, I/D-cache, page patching) & `PILOT_MODULE_META(id, ver, caps)` |
 | `pilot_ap_hook.h` | Process-wide near-RX trampoline pool (`PILOT_AP_HOOK_HUB_V1`) & AArch64 `B`/`BL`/`ADRP` helpers |
 | `pilot_cpmem_alloc.h` | Cross-DSO CP code/state cave allocator (`cp_alloc.lock`) & L2 `RO/X` arena (`sdk->cpmem`) |
 | `pilot_pm_hook.h` | Shared WBI suspend/resume lifecycle hub (`PILOT_PM_HUB_V1`) & declarative CP patch auto-reinjection |
