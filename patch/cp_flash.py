@@ -63,6 +63,12 @@ def load_config(path):
     if (spec["target"]["model"], spec["target"]["firmware"]) != (data["target"]["model"], data["target"]["firmware"]):
         raise ValueError("CP description does not match camera model and firmware")
     model_fw = (spec["target"]["model"], spec["target"]["firmware"])
+    if model_fw == ("Sony ILCE-7CM2 (A7C II)", "2.01"):
+        import cp_flash_a7c2
+        layout = [(o, len(b), len(a)) for o, b, a in cp_flash_a7c2.windows(spec)]
+        if layout != [(0x4EC, 4, 4), (0x3ABB0A, 4, 4), (0xB5BEA4, 884, 884)]:
+            raise ValueError("unexpected ILCE-7CM2 2.01 CP layout")
+        return spec
     layout = [(offset, len(before)) for _, offset, before, _ in iter_cp_windows(spec)]
     if model_fw == ("Sony ILCE-6700", "2.00"):
         if layout != [(0x39FE52, 4), (0xB0AD68, 568)]:
@@ -70,9 +76,6 @@ def load_config(path):
     elif model_fw == ("Sony ILME-FX30", "6.01"):
         if layout != [(0x359002, 4), (0xA717B0, 624)]:
             raise ValueError("CP patch must use the ILME-FX30 6.01 UIPC v4 hook and handler windows")
-    elif model_fw == ("Sony ILCE-7CM2 (A7C II)", "2.01"):
-        # A7 C II uses the fork's legacy CP delta writer through cp_flash_a7c2.py.
-        return spec
     else:
         raise ValueError("the hardened CP writer supports Sony ILCE-6700 2.00, Sony ILME-FX30 6.01 and Sony ILCE-7CM2 2.01 only")
     return spec

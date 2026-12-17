@@ -36,7 +36,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from on_camera_config import add_path_arguments, resolve_paths
-from on_camera_profiles import classify, describe, source_profiles
+from on_camera_profiles import classify, classify_digest, describe, source_profiles
 from on_camera_profiles import validate as validate_profiles
 
 
@@ -374,8 +374,19 @@ def load_transport(transport_root: Path):
     return module
 
 
+def configure_ap(patch_map: dict, writer: Path | None) -> dict:
+    global FLASH_MODULE_PATH
+    runtime = configure_model(patch_map)
+    configure_flash_header(patch_map)
+    if writer is None and runtime["model_id"] == "a7c2":
+        FLASH_MODULE_PATH = REPO_ROOT / "patch" / "pilot_ap_flash_a7c2.so"
+    return runtime
+
+
 def load_writer(patch_map: dict, require_hardened: bool = False) -> bytes:
     writer = FLASH_MODULE_PATH.read_bytes()
+    if patch_map.get("runtime", {}).get("model_id") == "a7c2" and b"A7C2PILOTFLASH\n" not in writer:
+        raise RuntimeError("A7C II AP writer required")
     writer_meta = patch_map.get("flash_writer")
     if writer_meta is not None and (
         len(writer) != writer_meta.get("size_bytes")
@@ -505,6 +516,14 @@ def ap_state(data: bytes, patch_map: dict) -> str:
         return "unknown"
     hashes = window_hashes(data, patch_map)
     full_sha = sha256(data)
+    if target.get("accepted_sources"):
+        if hashes["is_mixed"]:
+            reconstructed = _reconstruct_full_image(data, patch_map, target_patched=False)
+            return "mixed" if classify(reconstructed, patch_map)[0] == "baseline" else "unknown"
+        state, _ = classify_digest(full_sha, len(data), patch_map)
+        if state in ("baseline", "patched") and hashes["actual_sha256"] == hashes[state + "_sha256"]:
+            return state
+        return "unknown"
     expected_baseline_full = target.get("binary_sha256")
     expected_patched_full = target.get("patched_binary_sha256")
 
@@ -531,7 +550,11 @@ def ap_state(data: bytes, patch_map: dict) -> str:
 
 def camera_profile(data: bytes, patch_map: dict) -> str:
     try:
-        return classify(data, patch_map)[1]
+        profile = classify(data, patch_map)[1]
+        if not profile and patch_map["target"].get("accepted_sources") and ap_state(data, patch_map) == "mixed":
+            base = _reconstruct_full_image(data, patch_map, target_patched=False)
+            profile = classify(base, patch_map)[1]
+        return profile or "unknown"
     except ValueError:
         return "unknown"
 
@@ -921,6 +944,7 @@ def with_actual_windows(patch_map: dict, data: bytes, mode: str) -> dict:
 
     updated = dict(patch_map)
     updated_target = dict(patch_map["target"])
+    updated_target.pop("accepted_sources", None)
     updated_target["binary_sha256"] = sha256(baseline_img)
     updated_target["patched_binary_sha256"] = sha256(patched_img)
     updated["target"] = updated_target
@@ -939,6 +963,7 @@ def record_camera_state(
 ) -> None:
     applied = mode == "write"
     target = patch_map["target"]
+    target = next((row for row in source_profiles(patch_map) if row["profile"] == profile), target)
     baseline_sha = target.get("binary_sha256")
     patched_sha = target.get("patched_binary_sha256")
     if (baseline_sha is None or patched_sha is None) and patch_map.get("patches"):
@@ -1603,6 +1628,7 @@ def main() -> int:
         import prepare_ap
 
         patch_map = load_map()
+        configure_ap(patch_map, args.writer)
         pilot = load_pilot(patch_map, allow_custom_pilot=explicit_pilot)
         writer = load_writer(patch_map, require_hardened=True)
         cr = load_transport(paths.transport_root)
@@ -1628,15 +1654,14 @@ def main() -> int:
         spec = cp_flash.load_config(MAP_PATH)
         cr = load_transport(paths.transport_root)
         action = args.cp_action or ("install" if args.cp_install else "restore" if args.cp_restore else "check")
+        if "7CM2" in spec["target"]["model"] and action not in ("check", "install", "restore", "clean"):
+            parser.error(f"unsupported A7C II CP action: {action}")
         with cr.Session(skip_hasp=True) as session:
             cp_flash.run(session, spec, action, STATE_DIR)
         return 0
 
     patch_map = load_map()
-    runtime = configure_model(patch_map)
-    if args.pilot is None:
-        PILOT_DSO_PATH = REPO_ROOT / "build" / runtime["dso_soname"]
-    configure_flash_header(patch_map)
+    runtime = configure_ap(patch_map, args.writer)
     # Enforce hardened writer (atomic renameat for pilot.so, 2-stage barrier, WBI clear on restore)
     # on all active flash operations (never allow O_TRUNC upstream writer on --update-pilot / --install / --restore).
     needs_hardened = bool(

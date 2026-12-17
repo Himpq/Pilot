@@ -15,6 +15,23 @@ sys.path.insert(0, str(PATCH_DIR))
 import cp_flash as cp  # noqa: E402
 
 
+class A7C2Tests(unittest.TestCase):
+    def test_unsupported_actions_never_access_camera(self):
+        spec = {"target": {"model": "Sony ILCE-7CM2 (A7C II)"}}
+        for action in ("writer-check", "repair-restore", "clean-foreign", "typo"):
+            with self.assertRaisesRegex(ValueError, "unsupported"):
+                cp.run(None, spec, action, None)
+
+    def test_clean_rejects_foreign_files_before_deletion(self):
+        from unittest.mock import Mock
+        session = Mock()
+        session.read.side_effect = [None, None, b"apply\n", b"foreign", None]
+        spec = {"target": {"model": "Sony ILCE-7CM2 (A7C II)", "size_bytes": 100}, "patches": []}
+        with self.assertRaisesRegex(RuntimeError, "unrecognized"):
+            cp.run(session, spec, "clean", None)
+        session.jiritsu.assert_not_called()
+
+
 def make_test_spec(img_size: int = 4096):
     w0_b = bytes.fromhex("307818b1")
     w0_a = bytes.fromhex("6af389b7")

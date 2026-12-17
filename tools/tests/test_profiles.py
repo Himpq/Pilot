@@ -87,6 +87,18 @@ class ProfileTests(unittest.TestCase):
 
 
 class ShippedMapTests(unittest.TestCase):
+    def test_a7c2_writer_and_cp_layout(self):
+        import cp_flash
+        import on_camera as oc
+        from unittest.mock import patch
+        path = REPO / "patch.a7c2.json"
+        spec = cp_flash.load_config(path)
+        self.assertEqual(len(spec["patches"]), 3)
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+        with patch.object(oc, "FLASH_MODULE_PATH"), patch.object(oc, "configure_model", return_value=config["runtime"]), patch.object(oc, "configure_flash_header"):
+            oc.configure_ap(config, None)
+            self.assertIn(b"A7C2PILOTFLASH\n", oc.load_writer(config, require_hardened=True))
+
     def test_a7c2_map_declares_the_fl23_source(self):
         patch_map = json.loads(
             (REPO / "patch.a7c2.json").read_text(encoding="utf-8-sig"))

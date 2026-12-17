@@ -83,10 +83,26 @@ def stage(session, name, data):
         raise RuntimeError(f"staging readback failed: {name}")
 
 
-def clean(session):
+def clean(session, spec):
+    expected = {
+        "libJit.so": {writer_for(spec)[1]},
+        "cpdelta-staged.so": {writer_for(spec)[1]},
+        "cpdelta.mode": {digest(b"apply\n"), digest(b"restore\n")},
+        "cp.delta": {digest(build_delta(spec))},
+    }
+    files = {name: session.read(name, missing=True) for name in STAGING}
+    for name, data in files.items():
+        if data is None:
+            continue
+        if name == "cpdelta.result" and data.startswith(b"A6700CPDELTA\nRESULT="):
+            continue
+        if digest(data) not in expected.get(name, set()):
+            raise RuntimeError(f"unrecognized CP staging file: {name}")
     removed = []
     for name in STAGING:
-        if session.read(name, missing=True) is not None:
+        if files[name] is not None:
+            if session.read(name, missing=True) != files[name]:
+                raise RuntimeError(f"staging changed: {name}")
             session.select("/tmp/jiritsu/" + name)
             session.jiritsu(18, b"\0\xff", missing=True)
             removed.append(name)
@@ -104,17 +120,22 @@ def dump_image(session, out_path):
 
 def run(session, spec, action, state_dir):
     if action == "clean":
-        clean(session)
+        clean(session, spec)
         return
     if action == "dump":
         dump_image(session, state_dir)
         return
+    if action not in ("check", "install", "restore"):
+        raise ValueError(f"unsupported A7C II CP action: {action}")
     image = session.read_path(CP_PATH)
     current = state(image, spec)
     print(f"CP image: {current} sha256={digest(image)}")
     if action == "check":
         return
     expected = "original" if action == "install" else "installed"
+    hash_key = "sha256" if action == "install" else "patched_sha256"
+    if digest(image) != spec["target"][hash_key]:
+        raise RuntimeError("CP full-image hash mismatch")
     if current != expected:
         raise RuntimeError(f"CP patch state must be {expected}; found {current}")
     if session.read_path("/tmp/jiritsu/../../etc/ld.so.preload", missing=True):

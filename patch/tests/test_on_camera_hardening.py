@@ -143,6 +143,20 @@ class HardenedHostTests(unittest.TestCase):
             self.assertNotIn("camera_installation", receipt)
             self.assertFalse(receipt["full_recovery_verified"])
 
+    def test_variant_full_image_and_interrupted_write(self):
+        base, patched, config, _, _ = make_synthetic_image()
+        variant = base[:-1] + b"x"
+        installed = patched[:-1] + b"x"
+        config["target"]["accepted_sources"] = [{
+            "profile": "fl23", "binary_sha256": oc.sha256(variant),
+            "patched_binary_sha256": oc.sha256(installed),
+        }]
+        mixed = installed[:64] + variant[64:]
+        for image, state in ((variant, "baseline"), (installed, "patched"), (mixed, "mixed")):
+            self.assertEqual(oc.ap_state(image, config), state)
+            self.assertEqual(oc.camera_profile(image, config), "fl23")
+            self.assertEqual(oc.ap_state(image[:-1] + b"y", config), "unknown")
+
     def test_full_file_sha256_gate_rejects_outside_window_modification(self):
         base, patched, patch_map, _, _ = make_synthetic_image()
         self.assertEqual(oc.ap_state(base, patch_map), "baseline")

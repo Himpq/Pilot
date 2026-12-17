@@ -33,6 +33,7 @@ def parser():
     listing = sub.add_parser("list")
     listing.add_argument("--card", required=True, type=Path)
     deploy = sub.add_parser("deploy")
+    deploy.add_argument("--model", required=True)
     deploy.add_argument("module", type=Path)
     deploy.add_argument("--card", required=True, type=Path)
     deploy.add_argument("--sha256", required=True)
@@ -77,7 +78,7 @@ def main(argv=None):
                     stream.write(source)
                 result = {"source": str(args.out)}
         elif args.command == "modules":
-            result = list_modules(args.card) if args.action == "list" else deploy_module(args.module, args.card, args.sha256, args.backup_dir)
+            result = list_modules(args.card) if args.action == "list" else deploy_module(args.module, args.card, args.sha256, args.backup_dir, model=args.model)
         elif args.command == "logs":
             result = export_logs(args.card, args.out)
         else:

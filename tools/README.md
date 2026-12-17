@@ -44,7 +44,7 @@ CP 地址是绝对地址，目前使用 SDK 支持的可写数据区。每项最
 
 ```sh
 python tools/pilot.py modules list --card D:/
-python tools/pilot.py modules deploy private/pilot_example.so --card D:/ --sha256 <模块SHA256> --backup-dir F:/PilotLocal/backups
+python tools/pilot.py modules deploy --model a6700 private/pilot_example.so --card D:/ --sha256 <模块SHA256> --backup-dir F:/PilotLocal/backups
 python tools/pilot.py logs --card D:/ --out F:/PilotLocal/logs/session-1
 ```
 
