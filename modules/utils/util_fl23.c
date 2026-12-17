@@ -53,12 +53,6 @@
 #define FL23_RID_C6_VIRT   0x02FF0006u
 #define FL23_AP_LOOK_RID_HOOK_OFF 0x22D0520ULL
 #define FL23_AP_LOOK_RID_TBL_OFF  0x3745588ULL
-#define FL23_AP_SUSPEND_BL_OFF    0x190CB64ULL
-#define FL23_AP_SUSPEND_ORIG_INSN 0x945513CCu /* bl 0x2e51a94 (model_suspend wrap) */
-#define FL23_AP_SUSPEND_TGT_OFF   0x2E51A94ULL
-#define FL23_AP_RESUME_BL_OFF     0x190CBDCULL
-#define FL23_AP_RESUME_ORIG_INSN  0x94539C2Cu /* bl 0x2df3c8c (model_resume wrap) */
-#define FL23_AP_RESUME_TGT_OFF    0x2DF3C8CULL
 #define FL23_MAX_PRESETS   16u
 #define FL23_CP_DATA_SPAN_START 31u
 #define FL23_CP_L1_IDX_11       0x11u
@@ -250,11 +244,6 @@ typedef struct {
 
 static Fl23Runtime g_fl23;
 static volatile int g_fl23_busy = 0;
-
-static int g_pm_sus_hooked = 0;
-static int g_pm_res_hooked = 0;
-static uint64_t g_pm_sus_tramp = 0u;
-static uint64_t g_pm_res_tramp = 0u;
 
 static int patch_ap_window(uint64_t va, const uint8_t *expected, const uint8_t *replacement)
 {
@@ -1519,107 +1508,6 @@ int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, si
     return ok;
 }
 
-static int install_bl_callsite_hook(uint64_t site_va, uint32_t orig_bl,
-                                    uint64_t orig_target, void (*cb)(void),
-                                    int call_cb_after, uint64_t *tramp_out)
-{
-    if (!site_va || !orig_target || !cb)
-        return 0;
-
-    uint32_t cur_insn = 0u;
-    memcpy(&cur_insn, (const void *)(uintptr_t)site_va, sizeof(cur_insn));
-    if (tramp_out && *tramp_out) {
-        uint32_t expected_bl = 0u;
-        if (pilot_ap_encode_branch(site_va, *tramp_out, 1, &expected_bl) &&
-            cur_insn == expected_bl)
-            return 1;
-    }
-    if (cur_insn != orig_bl)
-        return 0;
-
-    PilotApHookHub *hub = pilot_ap_hub_acquire();
-    PilotApProcMaps maps;
-    if (!hub || !pilot_ap_load_maps(&maps))
-        return 0;
-
-    uint64_t first = (site_va > 0x07000000ULL) ? (site_va - 0x07000000ULL) : 0x10000ULL;
-    uint64_t last  = site_va + 0x07000000ULL;
-    uint64_t tramp = 0u;
-    if (!pilot_ap_pool_alloc(hub, &maps, first, last, 16u * 4u, 16u, NULL, NULL, &tramp, NULL))
-        return 0;
-
-    uint64_t cb_va = (uint64_t)(uintptr_t)cb;
-    uint32_t code[16];
-    size_t n = 0u;
-    code[n++] = 0xa9be7bfdu; /* stp x29, x30, [sp, #-32]! */
-    code[n++] = 0x910003fdu; /* mov x29, sp */
-    if (!call_cb_after) {
-        code[n++] = 0xa90107e0u; /* stp x0, x1, [sp, #16] */
-        code[n++] = 0xd2800009u | (((uint32_t)((cb_va >>  0) & 0xffffu)) << 5);
-        code[n++] = 0xf2a00009u | (((uint32_t)((cb_va >> 16) & 0xffffu)) << 5);
-        code[n++] = 0xf2c00009u | (((uint32_t)((cb_va >> 32) & 0xffffu)) << 5);
-        code[n++] = 0xf2e00009u | (((uint32_t)((cb_va >> 48) & 0xffffu)) << 5);
-        code[n++] = 0xd63f0120u; /* blr x9 */
-        code[n++] = 0xa94107e0u; /* ldp x0, x1, [sp, #16] */
-        code[n++] = 0xa8c27bfdu; /* ldp x29, x30, [sp], #32 */
-        code[n++] = 0xd2800010u | (((uint32_t)((orig_target >>  0) & 0xffffu)) << 5);
-        code[n++] = 0xf2a00010u | (((uint32_t)((orig_target >> 16) & 0xffffu)) << 5);
-        code[n++] = 0xf2c00010u | (((uint32_t)((orig_target >> 32) & 0xffffu)) << 5);
-        code[n++] = 0xf2e00010u | (((uint32_t)((orig_target >> 48) & 0xffffu)) << 5);
-        code[n++] = 0xd61f0200u; /* br x16 */
-    } else {
-        code[n++] = 0xd2800010u | (((uint32_t)((orig_target >>  0) & 0xffffu)) << 5);
-        code[n++] = 0xf2a00010u | (((uint32_t)((orig_target >> 16) & 0xffffu)) << 5);
-        code[n++] = 0xf2c00010u | (((uint32_t)((orig_target >> 32) & 0xffffu)) << 5);
-        code[n++] = 0xf2e00010u | (((uint32_t)((orig_target >> 48) & 0xffffu)) << 5);
-        code[n++] = 0xd63f0200u; /* blr x16 */
-        code[n++] = 0xa90107e0u; /* stp x0, x1, [sp, #16] */
-        code[n++] = 0xd2800009u | (((uint32_t)((cb_va >>  0) & 0xffffu)) << 5);
-        code[n++] = 0xf2a00009u | (((uint32_t)((cb_va >> 16) & 0xffffu)) << 5);
-        code[n++] = 0xf2c00009u | (((uint32_t)((cb_va >> 32) & 0xffffu)) << 5);
-        code[n++] = 0xf2e00009u | (((uint32_t)((cb_va >> 48) & 0xffffu)) << 5);
-        code[n++] = 0xd63f0120u; /* blr x9 */
-        code[n++] = 0xa94107e0u; /* ldp x0, x1, [sp, #16] */
-        code[n++] = 0xa8c27bfdu; /* ldp x29, x30, [sp], #32 */
-        code[n++] = 0xd65f03c0u; /* ret */
-    }
-
-    if (!pilot_ap_pool_write(hub, tramp, code, n * 4u))
-        return 0;
-
-    uint32_t bl_insn = 0u;
-    if (!pilot_ap_encode_branch(site_va, tramp, 1, &bl_insn))
-        return 0;
-    if (!pilot_ap_patch_code_u32(site_va, orig_bl, bl_insn))
-        return 0;
-    if (tramp_out)
-        *tramp_out = tramp;
-    return 1;
-}
-
-int fl23_install_pm_hooks(void (*on_suspend)(void), void (*on_resume)(void),
-                          int *sus_ok_out, int *res_ok_out)
-{
-    uint64_t ap_base = FL23_FIND_APPFW_BASE();
-    if (ap_base) {
-        if (!g_pm_sus_hooked && on_suspend) {
-            g_pm_sus_hooked = install_bl_callsite_hook(
-                ap_base + FL23_AP_SUSPEND_BL_OFF, FL23_AP_SUSPEND_ORIG_INSN,
-                ap_base + FL23_AP_SUSPEND_TGT_OFF, on_suspend, 0, &g_pm_sus_tramp);
-        }
-        if (!g_pm_res_hooked && on_resume) {
-            g_pm_res_hooked = install_bl_callsite_hook(
-                ap_base + FL23_AP_RESUME_BL_OFF, FL23_AP_RESUME_ORIG_INSN,
-                ap_base + FL23_AP_RESUME_TGT_OFF, on_resume, 1, &g_pm_res_tramp);
-        }
-    }
-    if (sus_ok_out)
-        *sus_ok_out = g_pm_sus_hooked;
-    if (res_ok_out)
-        *res_ok_out = g_pm_res_hooked;
-    return g_pm_sus_hooked && g_pm_res_hooked;
-}
-
 /* Fast (~5 us) AP-only park before model_suspend: zero CP/UIPC I/O, zero locks. */
 int fl23_on_suspend_park_ap(void)
 {
@@ -1638,7 +1526,8 @@ int fl23_on_suspend_park_ap(void)
 }
 
 int fl23_resume_reapply(const PilotApi *api, int c5_idx, int c6_idx,
-                        int *need_lv_refresh_out, char *detail, size_t cap)
+                        int already_settled, int *need_lv_refresh_out,
+                        char *detail, size_t cap)
 {
     if (need_lv_refresh_out)
         *need_lv_refresh_out = 0;
@@ -1686,7 +1575,8 @@ int fl23_resume_reapply(const PilotApi *api, int c5_idx, int c6_idx,
     }
 
     /* CP cold-restarted during WBI sleep: let CP post-boot NVRAM settle, then reapply cleanly. */
-    pm_sleep_ms(200u);
+    if (!already_settled)
+        pm_sleep_ms(200u);
     ok = fl23_set_slots_inner(api, c5_idx, c6_idx, detail, cap);
     if (ok && need_lv_refresh_out)
         *need_lv_refresh_out = 1;

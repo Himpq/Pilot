@@ -42,11 +42,10 @@ size_t fl23_get_choice_count(void);
 const char *const *fl23_get_choice_labels(void);
 int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, size_t cap);
 void fl23_refresh_lv(const PilotApi *api);
-int fl23_install_pm_hooks(void (*on_suspend)(void), void (*on_resume)(void),
-                          int *sus_ok_out, int *res_ok_out);
 int fl23_on_suspend_park_ap(void);
 int fl23_resume_reapply(const PilotApi *api, int c5_idx, int c6_idx,
-                        int *need_lv_refresh_out, char *detail, size_t cap);
+                        int already_settled, int *need_lv_refresh_out,
+                        char *detail, size_t cap);
 
 #ifdef __cplusplus
 }
