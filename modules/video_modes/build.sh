@@ -19,9 +19,11 @@ LIBS=(-l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc)
 "$CC" "${COMMON[@]}" -I "$ROOT/patch" -I "$ROOT/sdk" -I "$ROOT/modules/menu_ui" \
     -c "$MOD/og_playback.c" -o "$TMP/og_playback.o"
 
+"$CC" "${COMMON[@]}" -I "$ROOT/patch" -I "$ROOT/sdk" -I "$ROOT/modules/menu_ui" \
+    -c "$MOD/og_ddx.c" -o "$TMP/og_ddx.o"
 mkdir -p "$(dirname "$OUT")"
 "$CC" "${LINK[@]}" -Wl,-soname,pilot_video_modes.so \
-    -o "$OUT" "$TMP/pilot_video_modes.o" "$TMP/video_mode_patches.o" "$TMP/og_playback.o" "${LIBS[@]}"
+    -o "$OUT" "$TMP/pilot_video_modes.o" "$TMP/video_mode_patches.o" "$TMP/og_playback.o" "$TMP/og_ddx.o" "${LIBS[@]}"
 
 ELF_HEADER="$(readelf -h "$OUT")"
 ELF_DYNAMIC="$(readelf -d "$OUT")"

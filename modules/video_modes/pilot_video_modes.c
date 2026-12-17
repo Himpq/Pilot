@@ -30,6 +30,7 @@
 #include "pilot_sdk.h"
 #include "pilot_ui.h"
 #include "video_mode_patches.h"
+#include "og_ddx.h"
 #include "lcd_refresh_state.h"
 #include "cp_2k_og_tables.h"
 #include "cp_1080p_os_tables.h"
@@ -1747,6 +1748,7 @@ static const char *apply_al_cp_ram_items(const PilotApi *api, const al6k_cp_patc
 }
 
 static int run_al_og(const PilotApi *api, int is_4k, int enable) {
+    if (!vmod_ddx_apply(api, enable)) return 0;
     u32 w_cp = 0, sk_cp = 0, w_mp = 0, sk_mp = 0, w_av = 0, sk_av = 0;
     const char *rc_mp = "SKIP", *rc_av = "SKIP", *rc_lcd = "SKIP";
     const char *rc_sen_ro = "SKIP", *rc_dmm = "SKIP", *rc_sen_ram = "SKIP";

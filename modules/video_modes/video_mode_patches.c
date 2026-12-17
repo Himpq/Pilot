@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "video_mode_patches.h"
+#include "og_ddx.h"
 
 #include <fcntl.h>
 #include <stdlib.h>
@@ -37,6 +38,7 @@ size_t vmod_patch_checkpoint(void) {
 }
 
 void vmod_patch_end(void) {
+    if (!uncertain_cp_write) vmod_ddx_finish(journal_api);
     free(journal);
     journal = NULL;
     journal_count = 0;
