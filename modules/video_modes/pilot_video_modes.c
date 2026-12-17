@@ -27,6 +27,7 @@
 
 #define _GNU_SOURCE
 #include "pilot_mod_util.h"
+#include "pilot_pm_hook.h"
 #include "pilot_sdk.h"
 #include "pilot_ui.h"
 #include "video_mode_patches.h"
@@ -152,6 +153,10 @@ static int g_native_menu_enabled = 0;
 static int g_refresh_menu_filter = 0;
 static u32 g_pending_stock_format = 0;
 static u64 g_appfw_base = 0;
+static PilotPmHub *g_pm_hub = NULL;
+static int g_pm_handle = -1;
+static int g_pm_hooks_active = 0;
+static volatile int g_pm_resume_pending = 0;
 
 static inline int native_fmt_ext_active(void) {
     return g_native_fmt_ext_ready &&
@@ -3183,6 +3188,8 @@ static void service_nr(const PilotApi *api, int stopping) {
     static struct nr_state state;
     static PilotStatus last_error;
     static int64_t last_check_ms;
+    if (!stopping && pilot_pm_is_suspending(g_pm_hub))
+        return;
     pthread_mutex_lock(&g_state_lock);
     int request = stopping ? 0 : nr_requested;
     int previous = nr_applied;
@@ -3291,8 +3298,10 @@ static int check_cp_reset_to_stock(const PilotApi *api, int mode) {
     return 0;
 }
 
-static void reapply_mode_after_wake(const PilotApi *api, int cur) {
+static int reapply_mode_after_wake(const PilotApi *api, int cur) {
     char line[128];
+    if (pilot_pm_is_suspending(g_pm_hub))
+        return 0;
     /* Hard guard: never run 0x25 mode transitions outside normal REC_MOVIE
      * (sm=3, non-S&Q/TL) or while the sysmode hook is unpatching for S&Q. */
     u32 cur_sm = 0, cur_em = 0;
@@ -3300,19 +3309,24 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     if (cur_sm != 3u || in_sq || __atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE)) {
         snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY skip sm=%u em=%u", cur_sm, cur_em);
         pm_emit_log(api, line);
-        return;
+        return 0;
     }
     PilotStatus ready = pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 50u, 50u);
+    if (pilot_pm_is_suspending(g_pm_hub))
+        return 0;
     if (ready != PILOT_STATUS_OK || !check_mode_uipc(api, cur, cur)) {
         snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s preflight_retry ready=%d",
                  kModeNames[cur], (int)ready);
         pm_emit_log(api, line);
-        /* Nothing was written yet; let the wake watchdog retry once CP/UIPC settles. */
-        usleep(500000);
-        return;
+        /* Nothing was written yet; let the deferred wake check retry once CP/UIPC settles. */
+        if (!pilot_pm_is_suspending(g_pm_hub))
+            usleep(500000);
+        return 0;
     }
 
     wait_appfw_settle(api, 0u);
+    if (pilot_pm_is_suspending(g_pm_hub))
+        return 0;
     vmod_acquire_switch_lock();
     vmod_patch_begin(api);
     u32 original_sysmode = read_appfw_sysmode(api);
@@ -3344,6 +3358,8 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s ok=%d reload=%d cp_still_stock=%d",
              kModeNames[cur], ok, reload_ok, cp_still_stock);
     pm_emit_log(api, line);
+    if (pilot_pm_is_suspending(g_pm_hub))
+        return 0;
     /* The wake baseline can already contain stale AP and AV-CAM state. */
     if (!ok || !settings_restore_ok || !reload_ok || cp_still_stock) {
         block_mode_switches(api);
@@ -3352,6 +3368,57 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
         snprintf(toast, sizeof(toast), "Video Mode: %s", kModeNames[cur]);
         show_toast(toast, 4000u);
     }
+    return 1;
+}
+
+static void on_vmod_pm_suspend(uint32_t suspend_count, void *user_data) {
+    (void)suspend_count;
+    (void)user_data;
+    /* PM Hub already set suspending=1 atomically before invoking on_suspend;
+     * worker/OG-lifecycle/NR loops immediately pause CP access with zero locks. */
+}
+
+static void on_vmod_pm_resume(const PilotPmResumeInfo *info, void *user_data) {
+    (void)user_data;
+    if (!info || !g_api)
+        return;
+
+    if (!__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE) &&
+        !pilot_pm_is_interrupted(info->hub, info->epoch)) {
+        pthread_mutex_lock(&g_state_lock);
+        int cur = g_applied_mode;
+        pthread_mutex_unlock(&g_state_lock);
+
+        if (cur == VMODE_STOCK) {
+            if (info->cp_ready && !pilot_pm_is_interrupted(info->hub, info->epoch))
+                vmod_pb_reapply(g_api, "wake");
+            __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+        } else if (VMOD_STOCK_BOOT_DIAGNOSTIC && vmod_is_large_og(cur)) {
+            __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+        } else {
+            int wiped = check_cp_reset_to_stock(g_api, cur);
+            char msg[128];
+            snprintf(msg, sizeof(msg),
+                     "VMOD_PM_RESUME ep=%u mode=%s ap=%d cp=%d wiped=%d",
+                     info->epoch, kModeNames[cur], info->ap_ready, info->cp_ready, wiped);
+            pm_emit_log(g_api, msg);
+
+            if (!wiped) {
+                if (info->cp_ready && !pilot_pm_is_interrupted(info->hub, info->epoch))
+                    vmod_pb_reapply(g_api, "wake");
+                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+            } else if (!pilot_pm_is_interrupted(info->hub, info->epoch)) {
+                int done = reapply_mode_after_wake(g_api, cur);
+                __atomic_store_n(&g_pm_resume_pending, done ? 0 : 1, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(&g_pm_resume_pending, 1, __ATOMIC_RELEASE);
+            }
+        }
+    }
+
+    pthread_mutex_lock(&g_state_lock);
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
 }
 
 /* Diagnostic build: allow explicit OG changes only from settled movie mode.
@@ -3422,7 +3489,8 @@ static void service_experimental_lcd(const PilotApi *api, int cur,
 static void service_og_lifecycle(const PilotApi *api, struct vmod_og_lifecycle *state,
                                  struct vmod_lcd_refresh_state *lcd, int cur, int selected) {
     if (__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&g_in_vmod_switch, __ATOMIC_ACQUIRE)) {
+        __atomic_load_n(&g_in_vmod_switch, __ATOMIC_ACQUIRE) ||
+        pilot_pm_is_suspending(g_pm_hub)) {
         vmod_og_reset(state);
         usleep(VMOD_OG_SAMPLE_US);
         return;
@@ -3460,15 +3528,22 @@ static void service_og_lifecycle(const PilotApi *api, struct vmod_og_lifecycle *
                                                   vmod_is_large_og(selected),
                                                   cur == selected);
     if (action == VMOD_OG_WAIT) {
-        /* Preserve the existing CP wake recovery, but only in settled Movie. */
+        /* Deferred PM wake recovery (or fallback watchdog if PM hooks unavailable). */
         if (state->stable >= VMOD_OG_MOVIE_SAMPLES && capture == VMOD_CAPTURE_MOVIE &&
-            vmod_is_large_og(cur) && cur == selected && ++state->wake_tick >= 6u) {
+            vmod_is_large_og(cur) && cur == selected &&
+            (!g_pm_hooks_active || __atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) &&
+            ++state->wake_tick >= 6u) {
             state->wake_tick = 0u;
             if (check_cp_reset_to_stock(api, cur)) {
                 usleep(50000);
-                if (read_idle_capture_mode(api) == VMOD_CAPTURE_MOVIE &&
-                    check_cp_reset_to_stock(api, cur))
-                    reapply_mode_after_wake(api, cur);
+                if (!pilot_pm_is_suspending(g_pm_hub) &&
+                    read_idle_capture_mode(api) == VMOD_CAPTURE_MOVIE &&
+                    check_cp_reset_to_stock(api, cur)) {
+                    if (reapply_mode_after_wake(api, cur))
+                        __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+                }
+            } else {
+                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
             }
         }
         if (VMOD_EXPERIMENTAL_LCD_REFRESH && capture == VMOD_CAPTURE_MOVIE &&
@@ -3556,6 +3631,28 @@ static void *vmode_worker(void *unused) {
     install_sysmode_hook(api);
     install_sysmode_commit_hooks(api);
     install_setting_write_hook(api);
+
+    {
+        PilotPmStats pm_st;
+        memset(&pm_st, 0, sizeof(pm_st));
+        g_pm_hub = pilot_pm_hub_acquire(api);
+        if (g_pm_hub && g_pm_hub->register_listener) {
+            const PilotPmListenerSpec lspec = {
+                .name       = "pilot_video_modes",
+                .priority   = PILOT_PM_PRIO_DEFAULT,
+                .on_suspend = on_vmod_pm_suspend,
+                .on_resume  = on_vmod_pm_resume,
+                .user_data  = NULL,
+            };
+            g_pm_handle = g_pm_hub->register_listener(g_pm_hub, &lspec);
+            if (g_pm_hub->get_stats)
+                g_pm_hub->get_stats(g_pm_hub, &pm_st);
+            g_pm_hooks_active = (g_pm_handle >= 0 && pm_st.suspend_hooked && pm_st.resume_hooked);
+        }
+        snprintf(line, sizeof(line), "VMOD_PM_HUB reg=%d sus=%d res=%d",
+                 (g_pm_handle >= 0) ? 1 : 0, pm_st.suspend_hooked, pm_st.resume_hooked);
+        pm_emit_log(api, line);
+    }
 
     if (init_mode != VMODE_STOCK) {
         u32 boot_sm = 0, boot_em = 0;
@@ -3659,13 +3756,18 @@ static void *vmode_worker(void *unused) {
                 pm_emit_log(api, line);
             }
         }
-        while (g_desired_mode == g_applied_mode &&
-               !__atomic_load_n(&g_refresh_menu_filter, __ATOMIC_ACQUIRE) &&
-               ((g_applied_mode == VMODE_OG2K && g_og2k_320m_desired) ==
-                __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE)) &&
-               !g_og2k_320m_toast &&
-               (VMOD_STOCK_BOOT_DIAGNOSTIC ||
-                !vmod_lcd_pending(&lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE)))) {
+        while (pilot_pm_is_suspending(g_pm_hub) ||
+               (g_desired_mode == g_applied_mode &&
+                !__atomic_load_n(&g_refresh_menu_filter, __ATOMIC_ACQUIRE) &&
+                ((g_applied_mode == VMODE_OG2K && g_og2k_320m_desired) ==
+                 __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE)) &&
+                !g_og2k_320m_toast &&
+                (VMOD_STOCK_BOOT_DIAGNOSTIC ||
+                 !vmod_lcd_pending(&lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE))))) {
+            if (pilot_pm_is_suspending(g_pm_hub)) {
+                pthread_cond_wait(&g_state_cond, &g_state_lock);
+                continue;
+            }
             if (nr_requested != nr_applied) {
                 pthread_mutex_unlock(&g_state_lock);
                 service_nr(api, 0);
@@ -3677,12 +3779,13 @@ static void *vmode_worker(void *unused) {
             } else {
                 struct timespec ts;
                 clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_nsec += 250000000L; /* 250ms wake watchdog */
+                ts.tv_nsec += 250000000L; /* 250ms S&Q / deferred-wake monitor */
                 if (ts.tv_nsec >= 1000000000L) {
                     ts.tv_sec += 1;
                     ts.tv_nsec -= 1000000000L;
                 }
                 (void)pthread_cond_timedwait(&g_state_cond, &g_state_lock, &ts);
+                if (pilot_pm_is_suspending(g_pm_hub)) continue;
                 if (nr_requested || nr_applied) {
                     pthread_mutex_unlock(&g_state_lock);
                     service_nr(api, 0);
@@ -3714,17 +3817,24 @@ static void *vmode_worker(void *unused) {
                             last_diag_capture = sm;
                         }
                         service_dial_lcd_setup(api, &dial, active, sm);
-                    } else if (sm == 3u &&
+                    } else if ((!g_pm_hooks_active ||
+                                __atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) &&
+                               sm == 3u &&
                                !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
-                               check_cp_reset_to_stock(api, active)) {
-                        usleep(50000);
-                        if (!is_sq_context(api, &sm, NULL) && sm == 3u &&
-                            !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
-                            __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE) == active &&
-                            check_cp_reset_to_stock(api, active)) {
-                            do_wake_reapply = 1;
-                            pthread_mutex_lock(&g_state_lock);
-                            break;
+                               !pilot_pm_is_suspending(g_pm_hub)) {
+                        if (check_cp_reset_to_stock(api, active)) {
+                            usleep(50000);
+                            if (!pilot_pm_is_suspending(g_pm_hub) &&
+                                !is_sq_context(api, &sm, NULL) && sm == 3u &&
+                                !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
+                                __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE) == active &&
+                                check_cp_reset_to_stock(api, active)) {
+                                do_wake_reapply = 1;
+                                pthread_mutex_lock(&g_state_lock);
+                                break;
+                            }
+                        } else {
+                            __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
                         }
                     }
                     pthread_mutex_lock(&g_state_lock);
@@ -3736,7 +3846,8 @@ static void *vmode_worker(void *unused) {
         pthread_mutex_unlock(&g_state_lock);
 
         if (do_wake_reapply && target == cur && cur != VMODE_STOCK) {
-            reapply_mode_after_wake(api, cur);
+            if (reapply_mode_after_wake(api, cur))
+                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
             continue;
         }
         if (cur == target)
@@ -3779,8 +3890,10 @@ static void *vmode_worker(void *unused) {
             continue;
         }
         pthread_mutex_lock(&g_state_lock);
-        if (result == SWITCH_OK)
+        if (result == SWITCH_OK) {
             g_applied_mode = target;
+            __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+        }
         if (g_desired_mode == target || result == SWITCH_RESTART) {
             g_desired_mode = g_applied_mode;
             g_vmode_options[0].value = g_applied_mode;
