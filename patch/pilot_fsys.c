@@ -9,6 +9,14 @@
 #include <string.h>
 #include <sys/stat.h>
 
+/* A modern host toolchain (glibc 2.38+ headers) redirects sscanf/strtoull to
+ * __isoc23_* when _GNU_SOURCE is defined; the camera runs glibc 2.25 and has
+ * no such entry points, so the DSO would fail to load there.  Drop the
+ * redirects in this file: the plain exported symbols exist in both libcs and
+ * keep the DSO linkable against the camera's libc. */
+#undef sscanf
+#undef strtoull
+
 #define PILOT_FSYS_NOT_FOUND_STATUS 0x80000051u
 #define PILOT_FSYS_OPEN_READ 1
 #define PILOT_FSYS_OPEN_WRITE 2
@@ -298,6 +306,68 @@ static void set_fuse_state(enum pilot_fuse_state state,
     *package_out = package;
 }
 
+/* Parse "PILOT_FUSE state=<name> package=<16 hex>" without sscanf/strtoull.
+ * Modern host toolchains (glibc 2.38+ headers) redirect both to __isoc23_*
+ * entry points, which the camera's glibc 2.25 does not export.  Keeping the
+ * parser local makes the DSO linkable against the camera libc and keeps the
+ * accepted format identical to what pilot_fuse_append_state() writes. */
+static int pilot_parse_fuse_line(const char *line, size_t length,
+                                 char *state, size_t state_capacity,
+                                 char *package_text, size_t package_capacity,
+                                 unsigned long long *package_value)
+{
+    static const char prefix[] = "PILOT_FUSE state=";
+    static const char middle[] = " package=";
+    const size_t prefix_length = sizeof(prefix) - 1u;
+    const size_t middle_length = sizeof(middle) - 1u;
+    size_t state_length;
+    unsigned long long value = 0u;
+    size_t i;
+
+    if (length < prefix_length + 1u + middle_length + 16u)
+        return 0;
+    if (memcmp(line, prefix, prefix_length) != 0)
+        return 0;
+    line += prefix_length;
+    length -= prefix_length;
+
+    state_length = 0u;
+    while (state_length < length && line[state_length] != ' ')
+        ++state_length;
+    if (state_length == 0u || state_length > 15u ||
+        state_length >= state_capacity)
+        return 0;
+    memcpy(state, line, state_length);
+    state[state_length] = '\0';
+    line += state_length;
+    length -= state_length;
+
+    if (length != middle_length + 16u ||
+        memcmp(line, middle, middle_length) != 0)
+        return 0;
+    line += middle_length;
+
+    for (i = 0u; i < 16u; ++i) {
+        char c = line[i];
+        unsigned digit;
+        if (c >= '0' && c <= '9')
+            digit = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            digit = (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            digit = (unsigned)(c - 'A' + 10);
+        else
+            return 0;
+        value = (value << 4) | digit;
+    }
+    if (package_capacity < 17u)
+        return 0;
+    memcpy(package_text, line, 16u);
+    package_text[16] = '\0';
+    *package_value = value;
+    return 1;
+}
+
 PilotStatus pilot_fuse_read_state(enum pilot_fuse_state *state_out,
                                   uint64_t *package_out)
 {
@@ -385,21 +455,15 @@ PilotStatus pilot_fuse_read_state(enum pilot_fuse_state *state_out,
     line[line_length] = '\0';
     char state_name[16] = {0};
     char package_text[17] = {0};
-    int consumed = 0;
-    int fields = sscanf(line,
-                        "PILOT_FUSE state=%15s package=%16[0-9A-Fa-f]%n",
-                        state_name, package_text, &consumed);
-    if (fields != 2 || consumed != (int)line_length ||
-        strlen(package_text) != 16) {
+    unsigned long long package = 0;
+    if (!pilot_parse_fuse_line(line, line_length, state_name,
+                               sizeof(state_name), package_text,
+                               sizeof(package_text), &package)) {
         set_fuse_state(PILOT_FUSE_STATE_INVALID, 0, state_out, package_out);
         return PILOT_STATUS_OK;
     }
 
-    char *number_end = 0;
-    unsigned long long package = strtoull(package_text, &number_end, 16);
-    if (!number_end || *number_end) {
-        set_fuse_state(PILOT_FUSE_STATE_INVALID, 0, state_out, package_out);
-    } else if (strcmp(state_name, "ARMED") == 0) {
+    if (strcmp(state_name, "ARMED") == 0) {
         set_fuse_state(PILOT_FUSE_STATE_ARMED, (uint64_t)package,
                        state_out, package_out);
     } else if (strcmp(state_name, "COMPLETE") == 0) {

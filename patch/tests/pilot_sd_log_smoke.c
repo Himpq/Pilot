@@ -354,7 +354,8 @@ int main(int argc, char **argv)
     char log_path[512];
     char fuse_path[512];
     if (snprintf(pilot_dir, sizeof(pilot_dir), "%s/pilot", card_root) <= 0 ||
-        snprintf(manifest_path, sizeof(manifest_path), "%s/pilot/modules.json", card_root) <= 0 ||
+        snprintf(manifest_path, sizeof(manifest_path),
+                 "%s/pilot/" PILOT_MANIFEST_NAME, card_root) <= 0 ||
         snprintf(module_card_path, sizeof(module_card_path),
                  "%s/pilot/%s", card_root, module_name) <= 0 ||
         snprintf(staged_module_path, sizeof(staged_module_path),
@@ -419,9 +420,9 @@ int main(int argc, char **argv)
 
     dlerror();
     mount_callback_fn on_mount = (mount_callback_fn)dlsym(
-        handle, "pilot_a6700_v1_on_mount");
+        handle, PILOT_ON_MOUNT_SYMBOL);
     const char *error = dlerror();
-    get_api_fn get_api = (get_api_fn)dlsym(handle, "pilot_a6700_get_api");
+    get_api_fn get_api = (get_api_fn)dlsym(handle, PILOT_GET_API_SYMBOL);
     if (error || !on_mount || !get_api) return 11;
 
     char empty_path[512];

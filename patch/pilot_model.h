@@ -36,8 +36,8 @@
 
 #define PILOT_MODEL_ID "a7c2"
 #define PILOT_MODEL_NAME "Sony ILCE-7CM2 (A7C II)"
-#define PILOT_DSO_SONAME "pilot_a7c2.so"
-#define PILOT_DSO_PATH "/usr/lib/pilot_a7c2.so"
+#define PILOT_DSO_SONAME "pilot.so"
+#define PILOT_DSO_PATH "/usr/lib/pilot.so"
 #define PILOT_BOOT_TRACE_PATH "/tmp_wbshd/pilot-a7c2-boot.bin"
 #define PILOT_MARKER_FN pilot_a7c2_v1_marker
 #define PILOT_ON_MOUNT_FN pilot_a7c2_v1_on_mount
