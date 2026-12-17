@@ -22,6 +22,7 @@
 #define PILOT_GENERAL_HOOK_H
 
 #include "pilot_target_select.h"
+#include "pilot_pm_hook.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -247,6 +248,15 @@ typedef struct {
     pthread_t               worker_thread;
     int                     worker_started;
 
+    /* WBI PM Hub lifecycle coordination */
+    PilotPmHub             *pm_hub;
+    int                     pm_handle;
+    int                     pm_hooks_active;
+    volatile uint32_t       pm_suspend_seq;
+    volatile uint32_t       pm_resumed_seq;
+    volatile uint32_t       pm_rearm_gen;
+    volatile int            pm_needs_rearm;
+
     /* Hardware ICDT & DMM 0x649 */
     PilotStillIcdtAsyncFn   icdt_fn;
     PilotStillDmmAllocFn    dmm_alloc_fn;
@@ -397,8 +407,19 @@ static inline uint32_t pilot_still_calc_planned_bits(uint32_t min_p, uint32_t ma
     return bits;
 }
 
+static inline int pilot_still_is_pm_paused(const PilotStillHubImpl *impl)
+{
+    if (!impl)
+        return 0;
+    if (impl->pm_hub && pilot_pm_is_suspending(impl->pm_hub))
+        return 1;
+    uint32_t sseq = __atomic_load_n(&impl->pm_suspend_seq, __ATOMIC_ACQUIRE);
+    uint32_t rseq = __atomic_load_n(&impl->pm_resumed_seq, __ATOMIC_ACQUIRE);
+    return (sseq != rseq) ? 1 : 0;
+}
+
 /* Caller must hold impl->lock */
-static inline void pilot_still_sync_cp_ctrl_locked(PilotStillHubImpl *impl)
+static inline void pilot_still_sync_cp_ctrl_force_locked(PilotStillHubImpl *impl)
 {
     uint32_t event_mask = 0u;
     uint32_t planned_bm = 0u;
@@ -435,6 +456,14 @@ static inline void pilot_still_sync_cp_ctrl_locked(PilotStillHubImpl *impl)
     if (impl->api && impl->api->cp_mem && impl->api->cp_mem->write && impl->cp_state_addr) {
         (void)impl->api->cp_mem->write(impl->cp_state_addr, &ctrl, sizeof(ctrl));
     }
+}
+
+/* Caller must hold impl->lock */
+static inline void pilot_still_sync_cp_ctrl_locked(PilotStillHubImpl *impl)
+{
+    if (pilot_still_is_pm_paused(impl))
+        return;
+    pilot_still_sync_cp_ctrl_force_locked(impl);
 }
 
 /* ==================== Hardware DMM & ICDT Services ==================== */
@@ -1038,23 +1067,107 @@ static inline void pilot_still_clear_preview(PilotStillHubImpl *impl)
 
 static inline int pilot_still_install_cp_hooks(PilotStillHubImpl *impl);
 
+static void pilot_still_on_pm_suspend(uint32_t suspend_count, void *user_data)
+{
+    PilotStillHubImpl *impl = (PilotStillHubImpl *)user_data;
+    if (!impl || impl->pub.magic != PILOT_STILL_HUB_MAGIC)
+        return;
+    /* Synchronous <1ms gate: stop CP DMA reads before WBI tears down UIPC. */
+    __atomic_store_n(&impl->pm_suspend_seq, suspend_count, __ATOMIC_RELEASE);
+}
+
+static void pilot_still_on_pm_resume(const PilotPmResumeInfo *info, void *user_data)
+{
+    PilotStillHubImpl *impl = (PilotStillHubImpl *)user_data;
+    if (!impl || impl->pub.magic != PILOT_STILL_HUB_MAGIC || !info)
+        return;
+    if (pilot_pm_is_interrupted(info->hub, info->epoch))
+        return;
+
+    uint32_t target_seq = __atomic_load_n(&impl->pm_suspend_seq, __ATOMIC_ACQUIRE);
+    int intact = 0;
+    int rearmed = 0;
+
+    if (info->cp_ready) {
+        PilotStillCpCtrl ctrl;
+        uint8_t site4[4] = {0};
+        memset(&ctrl, 0, sizeof(ctrl));
+        if (impl->api->cp_mem->read(impl->cp_state_addr, &ctrl, sizeof(ctrl)) == PILOT_STATUS_OK &&
+            ctrl.magic == PILOT_STILL_CP_STATE_TAG &&
+            impl->api->cp_mem->read(PILOT_STILL_SITE_MAIN_VA, site4, 4u) == PILOT_STATUS_OK &&
+            memcmp(site4, kPilotStillStockMain, 4u) != 0) {
+            intact = 1;
+            pthread_mutex_lock(&impl->lock);
+            pilot_still_sync_cp_ctrl_force_locked(impl);
+            pthread_mutex_unlock(&impl->lock);
+            __atomic_store_n(&impl->pm_needs_rearm, 0, __ATOMIC_RELEASE);
+        } else if (!pilot_pm_is_interrupted(info->hub, info->epoch) &&
+                   pilot_still_install_cp_hooks(impl) == 0) {
+            rearmed = 1;
+            pthread_mutex_lock(&impl->lock);
+            if (impl->preview_uyvy) {
+                free(impl->preview_uyvy);
+                impl->preview_uyvy   = NULL;
+                impl->prev_w         = 0;
+                impl->prev_h         = 0;
+                impl->prev_seq_id    = 0;
+                impl->prev_frame_idx = 0;
+                impl->prev_done_mask = 0;
+            }
+            pilot_still_sync_cp_ctrl_force_locked(impl);
+            pthread_mutex_unlock(&impl->lock);
+            __atomic_store_n(&impl->pm_needs_rearm, 0, __ATOMIC_RELEASE);
+            (void)__atomic_add_fetch(&impl->pm_rearm_gen, 1u, __ATOMIC_ACQ_REL);
+        } else if (!pilot_pm_is_interrupted(info->hub, info->epoch)) {
+            __atomic_store_n(&impl->pm_needs_rearm, 1, __ATOMIC_RELEASE);
+        }
+    } else {
+        __atomic_store_n(&impl->pm_needs_rearm, 1, __ATOMIC_RELEASE);
+    }
+
+    char msg[160];
+    snprintf(msg, sizeof(msg),
+             "STILL_HUB pm_resume ep=%u ap=%d cp=%d intact=%d rearmed=%d code=0x%08x state=0x%08x",
+             info->epoch, info->ap_ready, info->cp_ready, intact, rearmed,
+             impl->cp_code_addr, impl->cp_state_addr);
+    pilot_still_mlog(impl->api, msg);
+
+    if (!pilot_pm_is_interrupted(info->hub, info->epoch))
+        __atomic_store_n(&impl->pm_resumed_seq, target_seq, __ATOMIC_RELEASE);
+}
+
 static void *pilot_still_worker_main(void *arg)
 {
     PilotStillHubImpl *impl = (PilotStillHubImpl *)arg;
     const struct timespec wait = {.tv_sec = 0, .tv_nsec = 2000000L}; /* 2 ms */
+    const struct timespec pause_wait = {.tv_sec = 0, .tv_nsec = 10000000L}; /* 10 ms */
     uint32_t last_run[3] = {0, 0, 0};
     int wait_ticks[3] = {0, 0, 0};
     int health_ticks = 0;
+    uint32_t seen_rearm_gen = 0u;
 
     while (!impl->stop_worker) {
-        /* Periodically (~1 s) verify CP did not cold-reboot (soft power-off / WBI wake).
-         * If CP RAM was wiped back to stock, transparently re-install the triple-site
-         * stub and re-sync all registered listeners' control line! */
+        if (pilot_still_is_pm_paused(impl)) {
+            nanosleep(&pause_wait, NULL);
+            continue;
+        }
+        uint32_t gen = __atomic_load_n(&impl->pm_rearm_gen, __ATOMIC_ACQUIRE);
+        if (gen != seen_rearm_gen) {
+            seen_rearm_gen = gen;
+            last_run[0] = last_run[1] = last_run[2] = 0u;
+            wait_ticks[0] = wait_ticks[1] = wait_ticks[2] = 0;
+            health_ticks = 0;
+        }
+
+        /* Fallback periodic (~1 s) CP cold-reboot check when PM hooks are unavailable
+         * or when PM resume deferred recovery due to CP not ready yet. */
 #ifndef PILOT_STILL_HEALTH_TICKS
 #define PILOT_STILL_HEALTH_TICKS 500 /* ~1 s at 2 ms poll */
 #endif
 
-        if (++health_ticks >= PILOT_STILL_HEALTH_TICKS) {
+        int run_health = !__atomic_load_n(&impl->pm_hooks_active, __ATOMIC_ACQUIRE) ||
+                         __atomic_load_n(&impl->pm_needs_rearm, __ATOMIC_ACQUIRE);
+        if (run_health && ++health_ticks >= PILOT_STILL_HEALTH_TICKS) {
             health_ticks = 0;
             PilotStillCpCtrl ctrl;
             memset(&ctrl, 0, sizeof(ctrl));
@@ -1066,8 +1179,9 @@ static void *pilot_still_worker_main(void *arg)
                     pilot_still_mlog(impl->api, "STILL_HUB cp_wipe_detected -> rearming");
                     if (pilot_still_install_cp_hooks(impl) == 0) {
                         pthread_mutex_lock(&impl->lock);
-                        pilot_still_sync_cp_ctrl_locked(impl);
+                        pilot_still_sync_cp_ctrl_force_locked(impl);
                         pthread_mutex_unlock(&impl->lock);
+                        __atomic_store_n(&impl->pm_needs_rearm, 0, __ATOMIC_RELEASE);
                         last_run[0] = last_run[1] = last_run[2] = 0u;
                         wait_ticks[0] = wait_ticks[1] = wait_ticks[2] = 0;
                         char rmsg[128];
@@ -1386,8 +1500,9 @@ static inline PilotStillHub *pilot_still_hub_acquire(const PilotApi *api)
     impl->pub.exclusive_release    = pilot_still_api_exclusive_release;
     impl->pub.exclusive_owner      = pilot_still_api_exclusive_owner;
 
-    impl->api    = api;
-    impl->dmm_fd = -1;
+    impl->api       = api;
+    impl->dmm_fd    = -1;
+    impl->pm_handle = -1;
     pthread_mutex_init(&impl->lock, NULL);
     pthread_mutex_init(&impl->dmm_lock, NULL);
 
@@ -1400,6 +1515,28 @@ static inline PilotStillHub *pilot_still_hub_acquire(const PilotApi *api)
         return NULL;
     }
 
+    /* Register with shared WBI PM Hub so WBI suspend pauses CP DMA polling
+     * and WBI wake deterministically re-arms CP hooks on resume. */
+    int pm_sus = 0, pm_res = 0;
+    impl->pm_hub = pilot_pm_hub_acquire(api);
+    if (impl->pm_hub && impl->pm_hub->register_listener) {
+        PilotPmListenerSpec pm_spec;
+        memset(&pm_spec, 0, sizeof(pm_spec));
+        pm_spec.name       = "pilot_still_hub";
+        pm_spec.priority   = PILOT_PM_PRIO_INFRA;
+        pm_spec.on_suspend = pilot_still_on_pm_suspend;
+        pm_spec.on_resume  = pilot_still_on_pm_resume;
+        pm_spec.user_data  = impl;
+        impl->pm_handle = impl->pm_hub->register_listener(impl->pm_hub, &pm_spec);
+        if (impl->pm_handle >= 0 && impl->pm_hub->get_stats) {
+            PilotPmStats pm_st;
+            impl->pm_hub->get_stats(impl->pm_hub, &pm_st);
+            pm_sus = pm_st.suspend_hooked;
+            pm_res = pm_st.resume_hooked;
+            __atomic_store_n(&impl->pm_hooks_active, (pm_sus && pm_res) ? 1 : 0, __ATOMIC_RELEASE);
+        }
+    }
+
     /* Publish initial control line (active_event_mask=0 => zero-overhead bypass) */
     pthread_mutex_lock(&impl->lock);
     pilot_still_sync_cp_ctrl_locked(impl);
@@ -1408,6 +1545,8 @@ static inline PilotStillHub *pilot_still_hub_acquire(const PilotApi *api)
     /* Start the single 2 ms dispatch thread */
     pthread_attr_t attr;
     if (pthread_attr_init(&attr) != 0) {
+        if (impl->pm_hub && impl->pm_handle >= 0 && impl->pm_hub->unregister_listener)
+            (void)impl->pm_hub->unregister_listener(impl->pm_hub, impl->pm_handle);
         pthread_mutex_destroy(&impl->lock);
         pthread_mutex_destroy(&impl->dmm_lock);
         free(impl);
@@ -1419,6 +1558,8 @@ static inline PilotStillHub *pilot_still_hub_acquire(const PilotApi *api)
     pthread_attr_destroy(&attr);
     if (trc != 0) {
         pilot_still_mlog(api, "STILL_HUB abort reason=pthread_create");
+        if (impl->pm_hub && impl->pm_handle >= 0 && impl->pm_hub->unregister_listener)
+            (void)impl->pm_hub->unregister_listener(impl->pm_hub, impl->pm_handle);
         pthread_mutex_destroy(&impl->lock);
         pthread_mutex_destroy(&impl->dmm_lock);
         free(impl);
@@ -1431,9 +1572,11 @@ static inline PilotStillHub *pilot_still_hub_acquire(const PilotApi *api)
     snprintf(hex, sizeof(hex), "%llx", (unsigned long long)(uintptr_t)&impl->pub);
     (void)setenv(PILOT_STILL_HUB_ENV_KEY, hex, 1);
 
-    char msg[160];
-    snprintf(msg, sizeof(msg), "STILL_HUB armed v1 code=0x%08x state=0x%08x hub=0x%s",
-             impl->cp_code_addr, impl->cp_state_addr, hex);
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "STILL_HUB armed v1 code=0x%08x state=0x%08x hub=0x%s pm=%d sus=%d res=%d",
+             impl->cp_code_addr, impl->cp_state_addr, hex,
+             (impl->pm_handle >= 0) ? 1 : 0, pm_sus, pm_res);
     pilot_still_mlog(api, msg);
 
     pilot_still_bootstrap_unlock(lock_fd);

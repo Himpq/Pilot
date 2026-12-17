@@ -3,6 +3,9 @@
 
 #define PILOT_CPMEM_LOCK_PATH       "/tmp/pilot_test_gh_cp_alloc.lock"
 #define PILOT_STILL_HUB_LOCK_PATH   "/tmp/pilot_test_gh_still_hub.lock"
+#define PILOT_PM_HUB_LOCK_PATH      "/tmp/pilot_test_gh_pm_hub.lock"
+#define PILOT_PM_ENABLE_TEST_HOOKS  1
+#define PILOT_PM_SKIP_APPFW_HOOKS   1
 #define PILOT_GENERAL_HOOK_TEST_SHIM 1
 #define PILOT_STILL_HEALTH_TICKS     10 /* 20 ms for fast host test */
 
@@ -25,6 +28,7 @@ typedef struct {
 static MockRegion g_regions[8];
 static int g_region_count = 0;
 static pthread_mutex_t g_cp_mu = PTHREAD_MUTEX_INITIALIZER;
+static volatile uint32_t g_cp_read_count = 0u;
 
 static void mock_add_region(uint32_t base, uint32_t size)
 {
@@ -49,6 +53,7 @@ static uint8_t *mock_resolve(uint32_t addr, size_t len)
 
 static PilotStatus mock_cp_read(uint64_t addr, void *dst, size_t len)
 {
+    __atomic_add_fetch(&g_cp_read_count, 1u, __ATOMIC_RELAXED);
     pthread_mutex_lock(&g_cp_mu);
     uint8_t *p = mock_resolve((uint32_t)addr, len);
     if (!p) { pthread_mutex_unlock(&g_cp_mu); return PILOT_STATUS_RANGE; }
@@ -222,6 +227,7 @@ static void wait_for_ap_done(const PilotApi *api, uint32_t slot_addr)
 int main(void)
 {
     unsetenv(PILOT_STILL_HUB_ENV_KEY);
+    unsetenv(PILOT_PM_HUB_ENV_KEY);
 
     /* Set up mock CP memory regions matching A6700 FW 2.00 */
     mock_add_region(0x00481000u, 0x2000u);   /* Hook sites: 0x4817fa, 0x48207c, 0x4823b0 */
@@ -442,10 +448,79 @@ int main(void)
     }
     assert(rearmed == 1);
 
+    /* 9. Verify PM Hub suspend freezes CP polling and resume re-arms + resets run_count */
+    assert(impl->pm_hub != NULL && impl->pm_handle >= 0);
+    impl->pm_hub->set_timing(impl->pm_hub, 1u, 2u, 1u, 1u, 1);
+    __atomic_store_n(&impl->pm_hooks_active, 1, __ATOMIC_RELEASE);
+
+    pilot_pm_test_trigger_suspend(impl->pm_hub);
+    assert(pilot_still_is_pm_paused(impl) == 1);
+
+    /* Let any in-flight 2 ms iteration finish, then verify zero CP reads while suspended */
+    struct timespec settle_w = {0, 15000000L}; /* 15 ms */
+    nanosleep(&settle_w, NULL);
+    uint32_t reads_before = __atomic_load_n(&g_cp_read_count, __ATOMIC_ACQUIRE);
+    struct timespec freeze_w = {0, 30000000L}; /* 30 ms */
+    nanosleep(&freeze_w, NULL);
+    uint32_t reads_after = __atomic_load_n(&g_cp_read_count, __ATOMIC_ACQUIRE);
+    assert(reads_after == reads_before);
+
+    /* Wipe CP caves & restore stock sites while suspended (simulate WBI cold CP) */
+    pthread_mutex_lock(&g_cp_mu);
+    memset(mock_resolve(0x005965E4u, 0x1000u), 0, 0x1000u);
+    memset(mock_resolve(0x01AC1000u, 0x4000u), 0, 0x4000u);
+    memcpy(mock_resolve(PILOT_STILL_SITE_MAIN_VA, 12), kPilotStillStockMain, 12);
+    memcpy(mock_resolve(PILOT_STILL_SITE_SCN_VA,  12), kPilotStillStockScn,  12);
+    memcpy(mock_resolve(PILOT_STILL_SITE_THM_VA,  12), kPilotStillStockThm,  12);
+    pthread_mutex_unlock(&g_cp_mu);
+
+    pilot_pm_test_trigger_resume(impl->pm_hub);
+    int pm_resumed = 0;
+    for (int i = 0; i < 40; ++i) {
+        struct timespec w = {0, 5000000L}; /* 5 ms */
+        nanosleep(&w, NULL);
+        if (!pilot_still_is_pm_paused(impl)) {
+            pm_resumed = 1;
+            break;
+        }
+    }
+    assert(pm_resumed == 1);
+    assert(__atomic_load_n(&impl->pm_rearm_gen, __ATOMIC_ACQUIRE) >= 1u);
+    assert(memcmp(mock_resolve(PILOT_STILL_SITE_MAIN_VA, 4), kPilotStillStockMain, 4) != 0);
+    assert(memcmp(mock_resolve(PILOT_STILL_SITE_SCN_VA,  4), kPilotStillStockScn,  4) != 0);
+    assert(memcmp(mock_resolve(PILOT_STILL_SITE_THM_VA,  4), kPilotStillStockThm,  4) != 0);
+    assert(mock_cp_read(impl->cp_state_addr, &ctrl, sizeof(ctrl)) == PILOT_STATUS_OK);
+    assert(ctrl.magic == PILOT_STILL_CP_STATE_TAG);
+    assert(ctrl.active_event_mask == PILOT_STILL_EVT_MAIN_PRE_ENC);
+
+    /* Simulate post-wake capture reusing run_count=1u (must succeed after last_run reset) */
+    int prev_orders = g_order_n;
+    uint32_t slots_base_after = impl->cp_state_addr + 64u;
+    PilotStillCpSlot s_wake;
+    memset(&s_wake, 0, sizeof(s_wake));
+    s_wake.ready     = 1u;
+    s_wake.ap_done   = 0u;
+    s_wake.seq_id    = 0x99u;
+    s_wake.frame_idx = 2u;
+    s_wake.planned   = 3u;
+    s_wake.enc_kind  = 0u;
+    s_wake.yc_handle = 0xDD04u;
+    s_wake.param_ptr = 0x20004000u;
+    s_wake.canvas_wh = (4128u << 16) | 6272u;
+    s_wake.valid_wh  = (4128u << 16) | 6192u;
+    s_wake.run_count = 1u;
+    assert(mock_cp_write(slots_base_after, &s_wake, sizeof(s_wake)) == PILOT_STATUS_OK);
+    wait_for_ap_done(&api, slots_base_after);
+    assert(g_order_n == prev_orders + 1);
+
     /* Clean shutdown for test */
     impl->stop_worker = 1;
     struct timespec ts = {0, 10000000L};
     nanosleep(&ts, NULL);
+    if (impl->pm_handle >= 0)
+        (void)impl->pm_hub->unregister_listener(impl->pm_hub, impl->pm_handle);
+    pilot_pm_test_destroy_hub(impl->pm_hub);
+    unsetenv(PILOT_STILL_HUB_ENV_KEY);
 
     printf("test_general_hook: ALL PASSED!\n");
     return 0;
