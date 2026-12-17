@@ -29,6 +29,7 @@
 #include "pilot_mod_util.h"
 #include "pilot_pm_hook.h"
 #include "pilot_sdk.h"
+#include "pilot_ap_hook.h"
 #include "pilot_ui.h"
 #include "video_mode_patches.h"
 #include "og_ddx.h"
@@ -431,7 +432,6 @@ static void set_lv_spec_mode(const PilotApi *api, int mode);
 static void vmod_sync_menu_stock(void);
 
 #define APPFW_SYSMODE_REQ_OFF 0x8D2E29CULL
-#define VMOD_SYSMODE_CAVE_OFF 0x370BBE0ULL
 #define VMOD_SITE_COMMIT_STR  0x2E5C800ULL /* str w0, [x1, #0x298] */
 #define VMOD_SITE_REQ_STR     0x2E5C818ULL /* str w0, [x1, #0x29c] */
 
@@ -604,15 +604,19 @@ static void install_sysmode_commit_hooks(const PilotApi *api) {
     if (!appfw) return;
     __atomic_store_n(&g_appfw_base, appfw, __ATOMIC_RELEASE);
 
-    u8 cave[32];
-    if (api->memory_read((uintptr_t)(appfw + VMOD_SYSMODE_CAVE_OFF), cave, sizeof(cave)) != PILOT_STATUS_OK)
+    PilotApHookHub *hub = pilot_ap_hub_acquire();
+    PilotApProcMaps maps;
+    if (!hub || !pilot_ap_load_maps(&maps)) {
+        pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=NO_HUB");
         return;
-    for (unsigned i = 0; i < sizeof(cave); ++i) {
-        if (cave[i] != 0) {
-            pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=NOT_ZERO");
-            return;
-        }
     }
+
+    /* Allocate 32B inside the shared +-128MB RX trampoline pool instead of
+     * touching appFw .rodata at 0x370BBE0. */
+    u64 anchor_hi = appfw + VMOD_SITE_REQ_STR;
+    u64 anchor_lo = appfw + VMOD_SITE_COMMIT_STR;
+    u64 first = (anchor_hi > 0x07000000ULL) ? (anchor_hi - 0x07000000ULL) : 0x10000ULL;
+    u64 last  = anchor_lo + 0x07000000ULL;
 
     struct {
         u32 ldr_x17;
@@ -622,34 +626,42 @@ static void install_sysmode_commit_hooks(const PilotApi *api) {
         { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)sysmode_commit_hook },
         { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)sysmode_req_hook },
     };
-    u8 zeros[32] = {0};
-    if (api->memory_patch((uintptr_t)(appfw + VMOD_SYSMODE_CAVE_OFF), zeros,
-                          stubs, sizeof(stubs)) != PILOT_STATUS_OK) {
-        pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=PATCH_FAILED");
+
+    u64 cave_va = 0ULL;
+    if (!pilot_ap_pool_alloc(hub, &maps, first, last, sizeof(stubs), 16u,
+                             NULL, NULL, &cave_va, NULL)) {
+        pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=POOL_ALLOC_FAILED");
+        return;
+    }
+    if (!pilot_ap_pool_write(hub, cave_va, stubs, sizeof(stubs))) {
+        pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=POOL_WRITE_FAILED");
+        return;
+    }
+
+    u32 br_commit = 0u, br_req = 0u;
+    if (!pilot_ap_encode_branch(appfw + VMOD_SITE_COMMIT_STR, cave_va, 0, &br_commit) ||
+        !pilot_ap_encode_branch(appfw + VMOD_SITE_REQ_STR, cave_va + 16ULL, 0, &br_req)) {
+        pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=BRANCH_RANGE");
         return;
     }
 
     u32 orig_commit = 0xB9029820u; /* str w0, [x1, #0x298] */
-    u32 br_commit   = 0x14000000u |
-        (u32)(((int64_t)(VMOD_SYSMODE_CAVE_OFF - VMOD_SITE_COMMIT_STR) / 4) & 0x3FFFFFF);
     u32 orig_req    = 0xB9029C20u; /* str w0, [x1, #0x29c] */
-    u32 br_req      = 0x14000000u |
-        (u32)(((int64_t)(VMOD_SYSMODE_CAVE_OFF + 16ULL - VMOD_SITE_REQ_STR) / 4) & 0x3FFFFFF);
 
     int ok = api->memory_patch((uintptr_t)(appfw + VMOD_SITE_COMMIT_STR), &orig_commit, &br_commit, 4u) == PILOT_STATUS_OK &&
              api->memory_patch((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &orig_req,    &br_req,    4u) == PILOT_STATUS_OK;
-    u8 back[32];
     u32 s0 = 0, s1 = 0;
     if (!ok ||
-        api->memory_read((uintptr_t)(appfw + VMOD_SYSMODE_CAVE_OFF), back, 32u) != PILOT_STATUS_OK ||
-        memcmp(back, stubs, 32u) != 0 ||
         api->memory_read((uintptr_t)(appfw + VMOD_SITE_COMMIT_STR), &s0, 4u) != PILOT_STATUS_OK || s0 != br_commit ||
         api->memory_read((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &s1, 4u) != PILOT_STATUS_OK || s1 != br_req) {
         pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=VERIFY_FAILED");
         return;
     }
     g_sysmode_commit_hooks_armed = 1;
-    pm_emit_log(api, "VMOD_SYSMODE_CAVE ok=1 cave=0x370bbe0");
+    char msg[96];
+    snprintf(msg, sizeof(msg), "VMOD_SYSMODE_CAVE ok=1 cave=0x%llx",
+             (unsigned long long)(cave_va - appfw));
+    pm_emit_log(api, msg);
 }
 
 /* =========================================================================
