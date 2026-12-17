@@ -3227,8 +3227,8 @@ static void service_nr(const PilotApi *api, int stopping) {
     pthread_mutex_lock(&g_state_lock);
     nr_applied = owned;
     nr_requested = rc ? 0 : off;
-    g_vmode_options[1].value = !!(owned & NR_TIME);
-    g_vmode_options[2].value = !!(owned & NR_SPACE);
+    g_vmode_options[2].value = !!(owned & NR_TIME);
+    g_vmode_options[3].value = !!(owned & NR_SPACE);
     nr_busy = 0;
     pthread_mutex_unlock(&g_state_lock);
 }
