@@ -210,6 +210,8 @@ export interface GuiUpdateInfo {
 }
 
 export interface FilterCatalogEntry {
+  series?: string;
+  credits?: string;
   id: string;
   name: string;
   author: string;
@@ -217,7 +219,7 @@ export interface FilterCatalogEntry {
   tags: string[];
   preview?: string;
   previewDataUrl?: string;
-  featuredPreview?: { beforeDataUrl: string; afterDataUrl: string } | null;
+  featuredPreview?: { photographer?: string; license?: string; beforeDataUrl: string; afterDataUrl: string } | null;
   files: {
     unit01?: string;
     unit0d?: string;
@@ -234,6 +236,8 @@ export interface FilterCatalogEntry {
 export interface FilterCatalog {
   source: string;
   basePreviewDataUrl?: string;
+  basePhotographer?: string;
+  baseLicense?: string;
   filters: FilterCatalogEntry[];
   error: string;
 }

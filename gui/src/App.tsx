@@ -98,11 +98,30 @@ function fmtSize(bytes: number): string {
   return `${v.toFixed(i >= 2 ? 1 : 0)} ${u[i]}`;
 }
 
+function CatalogRefresh({ label, disabled, onRefresh }: {
+  label: string;
+  disabled: boolean;
+  onRefresh: () => void;
+}) {
+  return (
+    <button type="button" className="btn catalog-refresh" title={label}
+      aria-label={label} disabled={disabled} onClick={onRefresh}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6" />
+      </svg>
+    </button>
+  );
+}
+
 function FilterCompare({
   beforeSrc,
   afterSrc,
   alt,
   labelRight,
+  photographer,
+  license,
+  chinese = false,
   showLabels = false,
   onZoom,
 }: {
@@ -110,9 +129,17 @@ function FilterCompare({
   afterSrc?: string;
   alt: string;
   labelRight: string;
+  photographer?: string;
+  license?: string;
+  chinese?: boolean;
   showLabels?: boolean;
   onZoom?: () => void;
 }) {
+  const creditName = photographer?.trim().replace(/^[@©\s]+/, "");
+  const creditTitle = [
+    (chinese ? "摄影师：" : "Photographer: ") + creditName,
+    license?.trim() && (chinese ? "授权：" : "License: ") + license.trim(),
+  ].filter(Boolean).join("\n");
   const [pct, setPct] = useState(50);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
@@ -198,6 +225,11 @@ function FilterCompare({
           <span className="compare-label right">{labelRight}</span>
         </>
       )}
+      {creditName && (
+        <span className="compare-credit" title={creditTitle}>
+          © {creditName}
+        </span>
+      )}
     </div>
   );
 }
@@ -231,8 +263,18 @@ export function App() {
   const [featuredMode, setFeaturedMode] = useState(true);
   const previewPair = (entry: FilterCatalogEntry) =>
     (featuredMode && entry.featuredPreview) || {
+      photographer: filterCatalog?.basePhotographer, license: filterCatalog?.baseLicense,
       beforeDataUrl: filterCatalog?.basePreviewDataUrl, afterDataUrl: entry.previewDataUrl,
     };
+  const [series, setSeries] = useState("");
+  const seriesCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of filterCatalog?.filters ?? []) {
+      const key = item.series?.trim() || "";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [filterCatalog]);
   const [filterQuery, setFilterQuery] = useState("");
   const [installedFilters, setInstalledFilters] = useState<InstalledFilterItem[]>([]);
   const [filterBusyId, setFilterBusyId] = useState<string | null>(null);
@@ -430,6 +472,7 @@ export function App() {
     try {
       const data = await fetchFilterCatalog();
       setFilterCatalog(data);
+      setSeries("");
       if (activeSd?.drive) {
         const inst = await listSdFilters(activeSd.drive);
         setInstalledFilters(inst);
@@ -1603,19 +1646,7 @@ export function App() {
 
         {page === "community" && (
           <>
-            <header className="page-header">
-              <div className="page-title">{t.navCommunity}</div>
-              <div className="header-actions">
-                <button
-                  className="btn"
-                  disabled={commLoading || !inTauri}
-                  onClick={loadCommunity}
-                >
-                  {commLoading ? t.refreshing : t.refresh}
-                </button>
-              </div>
-            </header>
-            <div className="page-body">
+            <div className="catalog-toolbar" role="region" aria-label={t.navCommunity}>
               <div className="log-controls" style={{ alignItems: "center" }}>
                 <div className="seg-tabs">
                   <button
@@ -1653,8 +1684,11 @@ export function App() {
                     {downloadingId ? t.btnInstalling : t.btnUpdateAll(updatableModules.length)}
                   </button>
                 )}
+                <CatalogRefresh label={commLoading ? t.refreshing : t.refresh}
+                  disabled={commLoading || !inTauri} onRefresh={loadCommunity} />
               </div>
-
+            </div>
+            <div className="page-body catalog-results" key={commTab + commQuery}>
               {commLoading && !catalog ? (
                 <div className="placeholder">
                   <h3>{t.loadingIndex}</h3>
@@ -2029,20 +2063,8 @@ export function App() {
 
         {page === "filters" && (
           <>
-            <header className="page-header">
-              <div className="page-title">{t.navFilters}</div>
-              <div className="header-actions">
-                <button
-                  className="btn"
-                  disabled={filterLoading || !inTauri}
-                  onClick={loadFilters}
-                >
-                  {filterLoading ? t.refreshing : t.refresh}
-                </button>
-              </div>
-            </header>
-            <div className="page-body">
-              <div className="log-controls" style={{ alignItems: "center", marginBottom: 14 }}>
+            <div className="catalog-toolbar" role="region" aria-label={t.navFilters}>
+              <div className="log-controls" style={{ alignItems: "center" }}>
                 <input
                   className="input"
                   style={{ flex: 1 }}
@@ -2050,14 +2072,38 @@ export function App() {
                   value={filterQuery}
                   onChange={(e) => setFilterQuery(e.target.value)}
                 />
-                {filterCatalog?.filters.some(f => f.featuredPreview) && [true, false].map(featured => (
-                  <button key={String(featured)} type="button" aria-pressed={featuredMode === featured}
-                    className={featuredMode === featured ? "btn primary" : "btn"}
-                    onClick={() => setFeaturedMode(featured)}>
-                    {lang === "zh-CN" ? (featured ? "特色预览" : "统一对比") : (featured ? "Featured" : "Compare")}
-                  </button>
-                ))}
+                {filterCatalog?.filters.some(f => f.featuredPreview) && (
+                  <div className="seg-tabs">
+                    {[true, false].map(featured => (
+                      <button key={String(featured)} type="button" aria-pressed={featuredMode === featured}
+                        className={featuredMode === featured ? "seg-tab active" : "seg-tab"}
+                        onClick={() => setFeaturedMode(featured)}>
+                        {lang === "zh-CN" ? (featured ? "特色预览" : "统一对比") : (featured ? "Featured" : "Compare")}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <CatalogRefresh label={filterLoading ? t.refreshing : t.refresh}
+                  disabled={filterLoading || !inTauri} onRefresh={loadFilters} />
               </div>
+              {seriesCounts.size > 1 && (
+                <div className="seg-tabs" style={{ flexWrap: "wrap" }}>
+                  <button type="button" className={series === "" ? "seg-tab active" : "seg-tab"}
+                    aria-pressed={series === ""} onClick={() => setSeries("")}>
+                    {lang === "zh-CN" ? "全部" : "All"} · {filterCatalog?.filters.length}
+                  </button>
+                  {Array.from(seriesCounts, ([key, count]) => {
+                    const value = key || " ";
+                    return <button key={value} type="button" aria-pressed={series === value}
+                      className={series === value ? "seg-tab active" : "seg-tab"}
+                      onClick={() => setSeries(value)}>
+                      {key || (lang === "zh-CN" ? "其他" : "Other")} · {count}
+                    </button>;
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="page-body catalog-results" key={series + filterQuery}>
               {filterCatalog?.error && (
                 <div className="banner danger" style={{ marginBottom: 12 }}>
                   {filterCatalog.error}
@@ -2070,6 +2116,7 @@ export function App() {
               ) : (() => {
                 const q = filterQuery.trim().toLowerCase();
                 const list = (filterCatalog?.filters ?? []).filter((f) => {
+                  if (series && series !== (f.series?.trim() || " ")) return false;
                   const zh = f.i18n?.["zh-CN"];
                   const hay = [
                     f.name,
@@ -2078,6 +2125,7 @@ export function App() {
                     f.description,
                     zh?.name ?? "",
                     zh?.description ?? "",
+                    f.series ?? "",
                     ...f.tags,
                   ]
                     .join(" ")
@@ -2100,6 +2148,7 @@ export function App() {
                       const isInstalled = installedFilters.some((x) => x.name === f.name);
                       const isBusy = filterBusyId === f.id;
                       const pair = previewPair(f);
+                      const byline = [f.author?.trim() && "@" + f.author.trim().replace(/^@+/, ""), f.series?.trim()].filter(Boolean).join(" · ");
                       return (
                         <div className="filter-card" key={f.id}>
                           <div className="filter-preview-wrap">
@@ -2108,6 +2157,9 @@ export function App() {
                               afterSrc={pair.afterDataUrl}
                               alt={displayName}
                               labelRight={f.name}
+                              photographer={pair.photographer}
+                              license={pair.license}
+                              chinese={lang === "zh-CN"}
                               onZoom={
                                 pair.afterDataUrl
                                   ? () => setZoomedFilter(f)
@@ -2122,9 +2174,9 @@ export function App() {
                           </div>
                           <div className="filter-card-body">
                             <div className="filter-card-head">
-                              <span className="filter-card-title">{displayName}</span>
+                              <span className="filter-card-title" title={displayName}>{displayName}</span>
                               {f.author && (
-                                <span className="filter-card-author">@{f.author}</span>
+                                <span className="filter-card-author" title={byline}>{byline}</span>
                               )}
                               {typeof f.downloadCount === "number" && (
                                 <span className="filter-card-author" style={{ marginLeft: "auto" }}>
@@ -2180,7 +2232,7 @@ export function App() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="lightbox-head">
-                <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                   <strong>
                     {(lang === "zh-CN"
                       ? zoomedFilter.i18n?.["zh-CN"]?.name
@@ -2188,8 +2240,13 @@ export function App() {
                   </strong>
                   {zoomedFilter.author && (
                     <span className="muted" style={{ fontSize: 12 }}>
-                      @{zoomedFilter.author}
+                      {" @"}{zoomedFilter.author}
                     </span>
+                  )}
+                  {zoomedFilter.credits && (
+                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                      {zoomedFilter.credits}
+                    </div>
                   )}
                 </div>
                 <button
@@ -2205,6 +2262,9 @@ export function App() {
                   afterSrc={previewPair(zoomedFilter).afterDataUrl}
                   alt={zoomedFilter.name}
                   labelRight={zoomedFilter.name}
+                  photographer={previewPair(zoomedFilter).photographer}
+                  license={previewPair(zoomedFilter).license}
+                  chinese={lang === "zh-CN"}
                   showLabels
                 />
               </div>

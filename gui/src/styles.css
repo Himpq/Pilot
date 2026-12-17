@@ -585,6 +585,47 @@ input[type="checkbox"] {
   border-bottom: none;
 }
 
+.catalog-toolbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.catalog-toolbar .log-controls,
+.catalog-toolbar .seg-tabs {
+  flex-wrap: wrap;
+}
+
+.btn.catalog-refresh {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.btn.catalog-refresh:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.catalog-toolbar .input {
+  min-width: 110px;
+}
+
+.page-body.catalog-results {
+  min-height: 0;
+  padding-top: 8px;
+}
+
+.catalog-results > * {
+  flex-shrink: 0;
+}
+
 .filter-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
@@ -656,17 +697,30 @@ input[type="checkbox"] {
 .filter-card-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 7px;
+  min-width: 0;
 }
 
 .filter-card-title {
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
 
+.filter-card-title:has(+ .filter-card-author) {
+  max-width: 72%;
+}
+
 .filter-card-author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
@@ -751,9 +805,30 @@ input[type="checkbox"] {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
+.filter-preview-wrap .compare-credit {
+  right: 8px;
+  bottom: 6px;
+  font-size: 9px;
+}
+
+.compare-credit {
+  cursor: help;
+  position: absolute;
+  bottom: 10px;
+  right: 12px;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.63);
+  font-size: 11px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.42);
+  user-select: none;
+}
+
 .compare-label {
   position: absolute;
-  bottom: 8px;
+  top: 8px;
   padding: 2px 7px;
   border-radius: 4px;
   font-size: 10px;

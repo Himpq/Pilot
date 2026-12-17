@@ -41,6 +41,10 @@ pub struct FilterFiles {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeaturedPreview {
+    #[serde(default)]
+    pub photographer: String,
+    #[serde(default)]
+    pub license: String,
     pub before: String,
     pub after: String,
     #[serde(skip_deserializing)]
@@ -52,6 +56,10 @@ pub struct FeaturedPreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilterCatalogEntry {
+    #[serde(default)]
+    pub credits: String,
+    #[serde(default)]
+    pub series: String,
     #[serde(default)]
     pub featured_preview: Option<FeaturedPreview>,
     pub id: String,
@@ -85,6 +93,10 @@ struct FilterCatalogDoc {
     #[serde(default)]
     base_preview: String,
     #[serde(default)]
+    base_photographer: String,
+    #[serde(default)]
+    base_license: String,
+    #[serde(default)]
     filters: Vec<FilterCatalogEntry>,
 }
 
@@ -93,6 +105,8 @@ struct FilterCatalogDoc {
 pub struct FilterCatalog {
     pub source: String,
     pub base_preview_data_url: String,
+    pub base_photographer: String,
+    pub base_license: String,
     pub filters: Vec<FilterCatalogEntry>,
     pub error: String,
 }
@@ -412,6 +426,8 @@ pub fn fetch_filter_catalog() -> FilterCatalog {
             return FilterCatalog {
                 source,
                 base_preview_data_url: String::new(),
+                base_photographer: String::new(),
+                base_license: String::new(),
                 filters: Vec::new(),
                 error: err,
             };
@@ -481,12 +497,16 @@ pub fn fetch_filter_catalog() -> FilterCatalog {
             FilterCatalog {
                 source,
                 base_preview_data_url,
+                base_photographer: doc.base_photographer,
+                base_license: doc.base_license,
                 filters: doc.filters,
                 error: remote_err.map(|e| format!("远端拉取失败，已回退本地 ({e})")).unwrap_or_default(),
             }
         }
         Err(e) => FilterCatalog {
             source,
+            base_photographer: String::new(),
+            base_license: String::new(),
             base_preview_data_url: String::new(),
             filters: Vec::new(),
             error: format!("解析 filters/catalog.json 失败: {e}"),

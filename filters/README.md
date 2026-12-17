@@ -25,10 +25,14 @@ In a filter entry in [catalog.json](catalog.json), keep the standard `preview` p
   "preview": "classic-neg/preview.jpg",
   "featuredPreview": {
     "before": "classic-neg/scene-v1.jpg",
-    "after": "classic-neg/look-v1.jpg"
+    "after": "classic-neg/look-v1.jpg",
+    "photographer": "YourName",
+    "license": "All Rights Reserved"
   }
 }
 ```
+
+Use your own photo or obtain permission for distribution with Pilot. Credit the photographer separately from the filter author. Both the thumbnail and enlarged preview show the photographer in the lower right. Enter the actual image license. For the shared comparison image, set `basePhotographer` and `baseLicense` at the catalog root.
 
 Use two matching 960 × 540 JPEGs with the same crop. Label simulated results in the description. Paths are relative to `filters/`. Use ASCII letters, digits, hyphens, underscores and dots in filenames. When replacing cached images, use new filenames such as `scene-v2.jpg` and `look-v2.jpg`. Submit both images and the catalog change together. Include only images you may publish. Preview files stay outside the installable filter payload.
 
@@ -55,9 +59,13 @@ Use two matching 960 × 540 JPEGs with the same crop. Label simulated results in
   "preview": "classic-neg/preview.jpg",
   "featuredPreview": {
     "before": "classic-neg/scene-v1.jpg",
-    "after": "classic-neg/look-v1.jpg"
+    "after": "classic-neg/look-v1.jpg",
+    "photographer": "YourName",
+    "license": "All Rights Reserved"
   }
 }
 ```
+
+优先使用自己拍摄的照片。使用他人作品时，请先取得随 Pilot 展示和分发的授权。`photographer` 填写摄影师署名，`license` 填写图片实际授权方式。摄影师署名显示在缩略图和放大图右下角，与滤镜作者分开。统一对比图使用目录顶层的 `basePhotographer` 和 `baseLicense`。
 
 两张图建议使用相同裁切的 960 × 540 JPEG。模拟效果请在描述中注明。图片路径相对于 `filters/`，文件名使用英文字母、数字、短横线、下划线和点。更新图片时请更换文件名，例如 `scene-v2.jpg` 和 `look-v2.jpg`，避免客户端继续读取旧缓存。两张图片和目录修改请一起提交，确保拥有图片发布权。预览图无需打进滤镜安装包。
