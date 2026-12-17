@@ -30,6 +30,16 @@
       "mpr_del_list_free_off": "0x03523fa4",
       "mpr_delete_off": "0x03531b94",
       "insn_mpr_delete": "0xd11a83ff"
+    },
+    "pm": {
+      "suspend_bl_off": "0x0190cb64",
+      "suspend_orig_insn": "0x945513cc",
+      "suspend_tgt_off": "0x02e51a94",
+      "resume_bl_off": "0x0190cbdc",
+      "resume_orig_insn": "0x94539c2c",
+      "resume_tgt_off": "0x02df3c8c",
+      "engine_state_off": "0x04f21310",
+      "engine_mgr_ptr_off": "0x08d22478"
     }
   }
 }

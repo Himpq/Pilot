@@ -77,3 +77,17 @@ Run the standalone host test from the repository root:
 cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_ap_hook.c -o /tmp/pilot-ap-hook-test -pthread
 /tmp/pilot-ap-hook-test
 ```
+
+# Power Management (WBI Suspend/Resume) Lifecycle Hub
+
+Header-only WBI soft power-off / wake coordinator (`pilot_pm_hook.h`) built on top of `pilot_ap_hook.h` and `pilot_target_select.h`, with zero `PilotApi` ABI changes:
+
+- **Layer 1 (Lifecycle Event Bus)**: Acquires a single process-wide hub via `pilot_pm_hub_acquire(api)` (`PILOT_PM_HUB_V1`) and hooks `appFw.so`'s `model_suspend` / `model_resume` callsites once. Synchronous `on_suspend` callbacks run pre-suspend (<1 ms, zero CP/UIPC I/O) to park AP windows, while ONE serialized worker thread waits for AP `engine_manager` + CP UIPC readiness + post-wake settle before invoking `on_resume` handlers in priority order with race-free `pilot_pm_is_interrupted()` epoch checks.
+- **Layer 2 (Declarative Static CP Patch Auto-Reinjection)**: Modules with fixed CP byte/LUT spans can call `hub->register_cp_patch_set(hub, &spec)` (or direct `pilot_pm_cp_patch_apply` / `pilot_pm_cp_patch_revert`). On resume, spans are verified in 256 B chunks and only re-injected when CP cold-restarted to stock.
+
+Run the PM hub host test from the repository root:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_pm_hook.c -o /tmp/pilot-pm-hook-test -pthread
+/tmp/pilot-pm-hook-test
+```

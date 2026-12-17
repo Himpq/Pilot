@@ -46,4 +46,14 @@ static const uint8_t kPilotStillStockThm[12]  = { 0xffu, 0xf7u, 0x14u, 0xfdu, 0x
 #define PILOT_MEDIA_APPFW_MPR_DELETE         0x03531b94ULL
 #define PILOT_MEDIA_APPFW_INSN_MPR_DELETE    0xd11a83ffU
 
+/* AP lib_appFw.so WBI suspend/resume lifecycle hooks & engine readiness */
+#define PILOT_PM_APPFW_SUSPEND_BL_OFF        0x0190cb64ULL
+#define PILOT_PM_APPFW_SUSPEND_ORIG_INSN     0x945513ccU
+#define PILOT_PM_APPFW_SUSPEND_TGT_OFF       0x02e51a94ULL
+#define PILOT_PM_APPFW_RESUME_BL_OFF         0x0190cbdcULL
+#define PILOT_PM_APPFW_RESUME_ORIG_INSN      0x94539c2cU
+#define PILOT_PM_APPFW_RESUME_TGT_OFF        0x02df3c8cULL
+#define PILOT_PM_APPFW_ENGINE_STATE_OFF      0x04f21310ULL
+#define PILOT_PM_APPFW_ENGINE_MGR_PTR_OFF    0x08d22478ULL
+
 #endif /* PILOT_TARGET_A6700_FW200_H */

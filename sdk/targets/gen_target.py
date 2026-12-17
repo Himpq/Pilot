@@ -24,6 +24,30 @@ def gen_target_header(cfg: dict) -> str:
     cp = cfg["cp_still_sites"]
     dmm = cfg["ap_appfw"]["dmm"]
     mdb = cfg["ap_appfw"]["media_db"]
+    pm = cfg["ap_appfw"].get("pm")
+
+    pm_block = ""
+    if pm:
+        pm_lines = ["\n/* AP lib_appFw.so WBI suspend/resume lifecycle hooks & engine readiness */"]
+        if all(k in pm for k in ("suspend_bl_off", "suspend_orig_insn", "suspend_tgt_off")):
+            pm_lines.extend([
+                f"#define PILOT_PM_APPFW_SUSPEND_BL_OFF        {pm['suspend_bl_off']}ULL",
+                f"#define PILOT_PM_APPFW_SUSPEND_ORIG_INSN     {pm['suspend_orig_insn']}U",
+                f"#define PILOT_PM_APPFW_SUSPEND_TGT_OFF       {pm['suspend_tgt_off']}ULL",
+            ])
+        if all(k in pm for k in ("resume_bl_off", "resume_orig_insn", "resume_tgt_off")):
+            pm_lines.extend([
+                f"#define PILOT_PM_APPFW_RESUME_BL_OFF         {pm['resume_bl_off']}ULL",
+                f"#define PILOT_PM_APPFW_RESUME_ORIG_INSN      {pm['resume_orig_insn']}U",
+                f"#define PILOT_PM_APPFW_RESUME_TGT_OFF        {pm['resume_tgt_off']}ULL",
+            ])
+        if "engine_state_off" in pm and "engine_mgr_ptr_off" in pm:
+            pm_lines.extend([
+                f"#define PILOT_PM_APPFW_ENGINE_STATE_OFF      {pm['engine_state_off']}ULL",
+                f"#define PILOT_PM_APPFW_ENGINE_MGR_PTR_OFF    {pm['engine_mgr_ptr_off']}ULL",
+            ])
+        if len(pm_lines) > 1:
+            pm_block = "\n".join(pm_lines) + "\n"
 
     return f"""/*
  * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
@@ -72,7 +96,7 @@ static const uint8_t kPilotStillStockThm[12]  = {{ {hex_to_c_bytes(cp['thm_stock
 #define PILOT_MEDIA_APPFW_MPR_DEL_LIST_FREE  {mdb['mpr_del_list_free_off']}ULL
 #define PILOT_MEDIA_APPFW_MPR_DELETE         {mdb['mpr_delete_off']}ULL
 #define PILOT_MEDIA_APPFW_INSN_MPR_DELETE    {mdb['insn_mpr_delete']}U
-
+{pm_block}
 #endif /* {guard} */
 """
 
