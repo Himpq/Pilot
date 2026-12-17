@@ -31,5 +31,11 @@ ELF_SYMBOLS="$(readelf -sW "$OUT")"
 grep -q AArch64 <<<"$ELF_HEADER"
 if grep -q '(TEXTREL)' <<<"$ELF_DYNAMIC"; then exit 1; fi
 grep -q 'pilot_module_init' <<<"$ELF_SYMBOLS"
+verify=(python3 "$ROOT/tools/verify_module_release.py" video_modes "$OUT")
+if [[ -v PILOT_RELEASE_TAG ]]; then
+    "${verify[@]}" --release-tag "$PILOT_RELEASE_TAG"
+else
+    "${verify[@]}" --inspect
+fi
 sha256sum "$OUT"
 stat -c 'size_bytes=%s' "$OUT"

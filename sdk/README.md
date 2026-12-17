@@ -162,3 +162,16 @@ Run the host test from the repository root:
 cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_general_hook.c -o /tmp/pilot-general-hook-test -pthread
 /tmp/pilot-general-hook-test
 ```
+
+## Module release verification
+
+The Utils and Video Modes build scripts inspect the final AArch64 shared object and print its embedded ID, version, size and SHA-256. Development builds may be newer than the published index.
+
+For a release, update the matching entry in `modules/modules.json` using the build output. Set `PILOT_RELEASE_TAG` to the actual release tag when building, or verify the final asset directly before upload.
+
+```sh
+PILOT_RELEASE_TAG=utils-v0.1.2 bash modules/utils/build.sh
+python3 tools/verify_module_release.py video_modes build/pilot_video_modes.so --release-tag video-modes-v0.1.5
+```
+
+Both release checks require the embedded version, tag, filename, release and download URLs, byte count and SHA-256 to match the index. Verify again after stripping or otherwise changing the binary. Publish the index only once the asset is available.
