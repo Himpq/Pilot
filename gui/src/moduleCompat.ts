@@ -497,3 +497,71 @@ export function collectUpdatableModules(
   }
   return orderModuleQueue(updates);
 }
+
+/** Resolve the whole batch before the first SD write. Never replace an unknown build in bulk. */
+export function planModuleUpdates(
+  updates: OfficialModuleEntry[], installed: PilotModuleItem[],
+  catalog: OfficialModuleEntry[], model: string, lang: string
+) {
+  const planned = new Map(updates.map(m => [m.id, m]));
+  const issues = new Map<string, CompatIssue>();
+  const enable = new Set<string>();
+  const blocked = new Set<string>();
+  const queue: OfficialModuleEntry[] = [];
+  const bySo = new Map<string, OfficialModuleEntry>();
+  // Map iteration also visits newly scheduled prerequisites.
+  for (const m of planned.values()) {
+    const so = getTargetSoName(m, model);
+    if (!so || !canDirectDownloadOfficial(m, model)) {
+      blocked.add(m.name);
+      continue;
+    }
+    bySo.set(so, m);
+    const check = checkInstallCompat(m, installed, catalog, model, lang);
+    for (const issue of check.issues) {
+      issues.set(JSON.stringify([m.id, issue.kind, issue.targetSo]), issue);
+      const dep = issue.entry;
+      if (issue.kind === "disabled_dep") {
+        enable.add(issue.targetSo);
+      } else if (issue.kind === "reverse_compat" || issue.kind === "compat_unknown" ||
+                 !canDirectDownloadOfficial(dep, model) ||
+                 getTargetSoName(dep, model) !== issue.targetSo ||
+                 (issue.requiredVersion && compareVersions(dep.version, issue.requiredVersion) < 0)) {
+        blocked.add(issue.targetSo);
+      } else {
+        planned.set(dep.id, dep);
+      }
+    }
+  }
+
+  const visiting = new Set<string>();
+  const done = new Set<string>();
+  function visit(m: OfficialModuleEntry) {
+    if (done.has(m.id)) return;
+    if (visiting.has(m.id)) {
+      blocked.add(m.name);
+      return;
+    }
+    visiting.add(m.id);
+    for (const so of m.requires) {
+      const dep = bySo.get(so);
+      if (dep) visit(dep);
+    }
+    // Two previously absent modules may introduce a new coexistence constraint.
+    for (const [so, rule] of Object.entries(m.compat ?? {})) {
+      const peer = bySo.get(so);
+      if (peer && compareVersions(peer.version, rule.minVersion) < 0) blocked.add(so);
+    }
+    visiting.delete(m.id);
+    done.add(m.id);
+    queue.push(m);
+  }
+  for (const m of planned.values()) visit(m);
+  // Installing a module already enables it.
+  for (const so of bySo.keys()) enable.delete(so);
+  return {
+    issues: [...issues.values()], blocked: [...blocked],
+    actionQueue: blocked.size ? [] : queue,
+    enableFiles: blocked.size ? [] : [...enable],
+  };
+}

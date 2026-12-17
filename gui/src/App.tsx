@@ -39,6 +39,7 @@ import {
   type ModuleVersionState,
   checkInstallCompat,
   collectUpdatableModules,
+  planModuleUpdates,
   findLocalForOfficial,
   getEntryDisplayName,
   getTargetSoName,
@@ -1022,6 +1023,7 @@ export function App() {
       let latestModules = modules;
       for (const so of enableFiles) {
         latestModules = await toggleModule(activeSd.drive, so, true);
+        setModules(latestModules);
       }
       let idx = 0;
       for (const entry of entries) {
@@ -1037,8 +1039,8 @@ export function App() {
           entry.version,
           entry.id
         );
+        setModules(latestModules);
       }
-      setModules(latestModules);
       setStatusMsg({
         text:
           entries.length === 1 && enableFiles.length === 0
@@ -1050,6 +1052,24 @@ export function App() {
     } finally {
       setDownloadingId(null);
     }
+  };
+
+  const onUpdateAll = () => {
+    if (!activeSd || downloadingId || !catalog) return;
+    const plan = planModuleUpdates(updatableModules, modules, catalog.officialModules, selectedModelId, lang);
+    const details = plan.issues.map(formatCompatIssue);
+    if (plan.blocked.length) {
+      setStatusMsg({ err: true, text: [t.batchBlocked(plan.blocked.join(", ")), ...details].join("\n") });
+      return;
+    }
+    const run = () => void runModuleQueue(plan.actionQueue, plan.enableFiles);
+    if (!details.length) return run();
+    setConfirmModal({
+      title: t.compatModalTitle,
+      message: [...details, "", t.batchPlan, ...plan.actionQueue.map(m =>
+        getEntryDisplayName(m, lang) + " " + m.version)].join("\n"),
+      onConfirm: () => { setConfirmModal(null); run(); },
+    });
   };
 
   const onOfficialInstallClick = (
@@ -1628,7 +1648,7 @@ export function App() {
                   <button
                     className="btn primary"
                     disabled={!!downloadingId || !inTauri}
-                    onClick={() => void runModuleQueue(updatableModules, [])}
+                    onClick={onUpdateAll}
                   >
                     {downloadingId ? t.btnInstalling : t.btnUpdateAll(updatableModules.length)}
                   </button>
