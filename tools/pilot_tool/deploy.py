@@ -125,13 +125,14 @@ def _check_module_model(data: bytes, name: str, model: str | None) -> str | None
     expected = module_model_symbol(model)
     found = {"pilot_module_model_" + match.group(1).decode("ascii")
              for match in _MODEL_TAG.finditer(data)}
-    if found != {expected}:
+    # Existing A6700 modules predate exported model tags.
+    if found != {expected} and (found or model != "a6700"):
         raise ValueError(f"module {name} is not built for {model}: expected tag "
                          f"{expected}, found {', '.join(sorted(found)) or 'none'}")
     for other in known:
         if other != model and re.match(rf"^{re.escape(other)}[_-]", name, re.IGNORECASE):
             raise ValueError(f"module filename {name} is tagged for {other}, not {model}")
-    return expected
+    return expected if found else None
 
 
 def _validate_elf(module: Path, expected_sha256: str, model: str | None = None) -> tuple[str, str | None]:
@@ -178,8 +179,8 @@ def deploy_module(module: Path, card: Path, expected_sha256: str, backup_dir: Pa
                   model: str | None = None) -> dict[str, Any]:
     """Validate, back up and install one public module on an explicitly named card root.
 
-    Pass ``model`` to enforce the body identity: the module must export exactly
-    that model's tag and must not be named after a different registered body.
+    Pass ``model`` to enforce the body identity: only legacy A6700 modules
+    may omit the tag. Foreign tags and filename prefixes are rejected.
     """
     module, card, backup_dir = Path(module), Path(card), Path(backup_dir)
     digest, model_tag = _validate_elf(module, expected_sha256, model)

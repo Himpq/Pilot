@@ -33,7 +33,7 @@ def parser():
     listing = sub.add_parser("list")
     listing.add_argument("--card", required=True, type=Path)
     deploy = sub.add_parser("deploy")
-    deploy.add_argument("--model", required=True)
+    deploy.add_argument("--model", default="a6700", help="target camera (default: a6700)")
     deploy.add_argument("module", type=Path)
     deploy.add_argument("--card", required=True, type=Path)
     deploy.add_argument("--sha256", required=True)

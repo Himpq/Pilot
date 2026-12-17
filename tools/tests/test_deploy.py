@@ -86,6 +86,18 @@ class DeployTests(unittest.TestCase):
         self.assertEqual((backup / "demo.so").read_bytes(), b"old module")
         self.assertEqual(json.loads(manifest.read_text(encoding="utf-8")), {"modules": ["old.so", "demo.so"]})
 
+    def test_legacy_deploy_defaults_to_a6700_and_checks_foreign_tags(self):
+        from pilot_tool.cli import parser
+        args = parser().parse_args(["modules", "deploy", str(self.source),
+                                    "--card", str(self.card), "--sha256", self.digest(),
+                                    "--backup-dir", str(self.backups)])
+        self.assertEqual(args.model, "a6700")
+        result = deploy_module(self.source, self.card, self.digest(), self.backups, model=args.model)
+        self.assertIsNone(result["model_tag"])
+        self.source.write_bytes(elf64_aarch64(b"pilot_module_model_a7c2\x00"))
+        with self.assertRaisesRegex(ValueError, "not built for a6700"):
+            deploy_module(self.source, self.card, self.digest(), self.backups, model=args.model)
+
     def test_model_guard_accepts_matching_tag(self):
         self.source.write_bytes(elf64_aarch64(b"pilot_module_model_a7c2\x00"))
         result = deploy_module(self.source, self.card, self.digest(),
