@@ -25,12 +25,19 @@
           "name": "黑白胶片 (BW-Film)",
           "description": "高反差黑白胶片风格（清空 unit01 色度增益，保留胶片伽马过渡）。"
         }
-      }
+      },
+      "featuredPreview": {
+        "before": "bw-film/scene-v1.jpg",
+        "after": "bw-film/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      },
+      "series": "Pilot"
     },
     {
       "id": "provia",
       "name": "Provia",
-      "author": "Mehanna98 (Wildcard GPL-3.0)",
+      "author": "Mehanna98",
       "devices": [
         "a6700"
       ],
@@ -55,12 +62,20 @@
           "name": "Provia",
           "description": "经典均衡反转片风格，色彩自然、层次通透。"
         }
-      }
+      },
+      "featuredPreview": {
+        "before": "provia/scene-v1.jpg",
+        "after": "provia/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      },
+      "series": "Wildcard",
+      "credits": "Project Wildcard / GPL-3.0"
     },
     {
       "id": "velvia",
       "name": "Velvia",
-      "author": "Mehanna98 (Wildcard GPL-3.0)",
+      "author": "Mehanna98",
       "devices": [
         "a6700"
       ],
@@ -85,12 +100,20 @@
           "name": "Velvia",
           "description": "高饱和风光反转片风格，蓝绿通透、反差明快。"
         }
-      }
+      },
+      "featuredPreview": {
+        "before": "velvia/scene-v1.jpg",
+        "after": "velvia/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      },
+      "series": "Wildcard",
+      "credits": "Project Wildcard / GPL-3.0"
     },
     {
       "id": "classic-neg",
       "name": "Classic Neg.",
-      "author": "Mehanna98 (Wildcard GPL-3.0)",
+      "author": "Mehanna98",
       "devices": [
         "a6700"
       ],
@@ -115,12 +138,20 @@
           "name": "Classic Neg.",
           "description": "经典负片街拍风格，青调暗部与温暖肤色、复古反差。"
         }
-      }
+      },
+      "featuredPreview": {
+        "before": "classic-neg/scene-v1.jpg",
+        "after": "classic-neg/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      },
+      "series": "Wildcard",
+      "credits": "Project Wildcard / GPL-3.0"
     },
     {
       "id": "classic-chrome",
       "name": "Classic Chrome",
-      "author": "Mehanna98 (Wildcard GPL-3.0)",
+      "author": "Mehanna98",
       "devices": [
         "a6700"
       ],
@@ -145,12 +176,20 @@
           "name": "Classic Chrome",
           "description": "纪实风格，克制低饱和与沉稳暗部过渡。"
         }
-      }
+      },
+      "featuredPreview": {
+        "before": "classic-chrome/scene-v1.jpg",
+        "after": "classic-chrome/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      },
+      "series": "Wildcard",
+      "credits": "Project Wildcard / GPL-3.0"
     },
     {
       "id": "eterna",
       "name": "Eterna",
-      "author": "Mehanna98 (Wildcard GPL-3.0)",
+      "author": "Mehanna98",
       "devices": [
         "a6700"
       ],
@@ -175,6 +214,362 @@
           "name": "Eterna",
           "description": "电影胶片风格，柔和反差与宽容度高光过渡。"
         }
+      },
+      "featuredPreview": {
+        "before": "eterna/scene-v1.jpg",
+        "after": "eterna/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      },
+      "series": "Wildcard",
+      "credits": "Project Wildcard / GPL-3.0"
+    },
+    {
+      "id": "astia",
+      "name": "Astia",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "fuji",
+        "film"
+      ],
+      "files": {
+        "unit01": "astia/u01.bin",
+        "gamma": "astia/gamma.bin",
+        "unit0d": "astia/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "d1cf9f7cf986e2702fe80c26adb88166239ea1153e9ca49dd4fd7a0a62dc1da2",
+        "gamma": "81d8c788be9b8c80052779b778e7c0c44b14bfb39ce3aab196243cee650bf1d6",
+        "unit0d": "727051c56e17425729d79d8400ad6f725d3748bf428b17ecd0506273abec4646"
+      },
+      "preview": "astia/preview.jpg",
+      "description": "柔和色彩，适合花卉和人像。",
+      "featuredPreview": {
+        "before": "astia/scene-v1.jpg",
+        "after": "astia/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "pro-neg-hi",
+      "name": "Pro Neg Hi",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "fuji",
+        "film"
+      ],
+      "files": {
+        "unit01": "pro-neg-hi/u01.bin",
+        "gamma": "pro-neg-hi/gamma.bin",
+        "unit0d": "pro-neg-hi/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "2cc25bd6d9721cdc307a557bc18fd52700ae629ebd6769aa119fed47de579c00",
+        "gamma": "796f88162a0576971c6a9a178b2a5b84fc5e25aa880c835d12a2e3795ee615a0",
+        "unit0d": "9bb6b5dc3d1d11625cb752cbca176c4579ac6a40b43655ff85c2fc0fe799065b"
+      },
+      "preview": "pro-neg-hi/preview.jpg",
+      "description": "较深的阴影，突出人像和街景层次。",
+      "featuredPreview": {
+        "before": "pro-neg-hi/scene-v1.jpg",
+        "after": "pro-neg-hi/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "acros",
+      "name": "Acros",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "fuji",
+        "monochrome"
+      ],
+      "files": {
+        "unit01": "acros/u01.bin",
+        "gamma": "acros/gamma.bin"
+      },
+      "sha256": {
+        "unit01": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+        "gamma": "d7a6e168bd87997c9ff970f9abe492f86e020b6c5b58c0c320e9f427b0172d2c"
+      },
+      "preview": "acros/preview.jpg",
+      "description": "黑白影调，突出细腻的灰阶。",
+      "featuredPreview": {
+        "before": "acros/scene-v1.jpg",
+        "after": "acros/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-classic",
+      "name": "Leica Classic",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "film"
+      ],
+      "files": {
+        "unit01": "leica-classic/u01.bin",
+        "gamma": "leica-classic/gamma.bin",
+        "unit0d": "leica-classic/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "30b2f7025e548633b07a5802623095e5680d8fb693254089471590b59a5dd343",
+        "gamma": "2bc4166cecb4789c47a8932246ab46e15e76f4a9caf4d04014581f55ab09afdb",
+        "unit0d": "36b4557af58afeb37cb9c325d594428c219402c4676068a77e9804c4b3e80db9"
+      },
+      "preview": "leica-classic/preview.jpg",
+      "description": "温暖的自然色彩。",
+      "featuredPreview": {
+        "before": "leica-classic/scene-v1.jpg",
+        "after": "leica-classic/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-contemporary",
+      "name": "Leica Contemporary",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "film"
+      ],
+      "files": {
+        "unit01": "leica-contemporary/u01.bin",
+        "gamma": "leica-contemporary/gamma.bin",
+        "unit0d": "leica-contemporary/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "49ba9b91f436cc70b8cf9d0cd2e07f51291796d80cc377ab7946c0cab4d4890e",
+        "gamma": "e449cff532f9238610e1b231020a0e60e70c1bd0a4b00e4c2f78bd365af2f1f1",
+        "unit0d": "43ba02bf4d9ab966f1cdb93cab329a67c42a3dc5fbfbee70f94861a3e3e573d2"
+      },
+      "preview": "leica-contemporary/preview.jpg",
+      "description": "清晰明快的现代色彩。",
+      "featuredPreview": {
+        "before": "leica-contemporary/scene-v1.jpg",
+        "after": "leica-contemporary/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-eternal",
+      "name": "Leica Eternal",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "film"
+      ],
+      "files": {
+        "unit01": "leica-eternal/u01.bin",
+        "gamma": "leica-eternal/gamma.bin",
+        "unit0d": "leica-eternal/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "72500fd959f6838cbf45aeb497dbcad2c43950336affce96e5334b2b0a116c96",
+        "gamma": "41cee2263ecb1479d7182cb66fa327bfbf555002d517c750eb6920b61b123574",
+        "unit0d": "a86919ca106446a7e8e520bf97f15ddfa9710efd02c4f5882d65111c9d311467"
+      },
+      "preview": "leica-eternal/preview.jpg",
+      "description": "浓郁的色彩和深沉的暗部。",
+      "featuredPreview": {
+        "before": "leica-eternal/scene-v1.jpg",
+        "after": "leica-eternal/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-m9-ccd",
+      "name": "Leica M9 CCD",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "film"
+      ],
+      "files": {
+        "unit01": "leica-m9-ccd/u01.bin",
+        "gamma": "leica-m9-ccd/gamma.bin",
+        "unit0d": "leica-m9-ccd/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "95ab77efe3ebc074ee218393fbb518a78094276991800556f438638a2ed1a5a2",
+        "gamma": "5d668240607dd5fee04d8e4b25bc1c8c9a6614524f1542ada8faeeffddd07dbd",
+        "unit0d": "084e5e9f24d6a9e72b0a2cb2289d674ec16559d0bd10b8007fe092347b56b085"
+      },
+      "preview": "leica-m9-ccd/preview.jpg",
+      "description": "突出红色与深蓝色。",
+      "featuredPreview": {
+        "before": "leica-m9-ccd/scene-v1.jpg",
+        "after": "leica-m9-ccd/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-chrome",
+      "name": "Leica Chrome",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "film"
+      ],
+      "files": {
+        "unit01": "leica-chrome/u01.bin",
+        "gamma": "leica-chrome/gamma.bin",
+        "unit0d": "leica-chrome/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "c07d95a0253cb71f8eb1b13c9868c9ee2d5d144ce5144a1b7e79b464929b7898",
+        "gamma": "9e90e65bc9c3df262906a6ffc2e8f0e2b48cfee766db1a18d48307a22e67f1c0",
+        "unit0d": "bdeb8e50757867f22ba0a6b38b320509eeffdcb93d94b38da3329ea95247c1a5"
+      },
+      "preview": "leica-chrome/preview.jpg",
+      "description": "低饱和的纪实色彩。",
+      "featuredPreview": {
+        "before": "leica-chrome/scene-v1.jpg",
+        "after": "leica-chrome/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-brass",
+      "name": "Leica Brass",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "film"
+      ],
+      "files": {
+        "unit01": "leica-brass/u01.bin",
+        "gamma": "leica-brass/gamma.bin",
+        "unit0d": "leica-brass/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "15f4204abc770599c95adc4f18398e70645f84597e83bf0a2eede95810523c14",
+        "gamma": "4eb44a0c6cf110c86c28e34c6f00ebdfa738a5d5486a169d98ae941d4ccb4e0f",
+        "unit0d": "1d15bdef6f1ef192ea5dae2887fef1a7cb559f9a681ae436d27541675a2ec6c5"
+      },
+      "preview": "leica-brass/preview.jpg",
+      "description": "强调琥珀色和暖调。",
+      "featuredPreview": {
+        "before": "leica-brass/scene-v1.jpg",
+        "after": "leica-brass/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-teal",
+      "name": "Leica Teal",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "film"
+      ],
+      "files": {
+        "unit01": "leica-teal/u01.bin",
+        "gamma": "leica-teal/gamma.bin",
+        "unit0d": "leica-teal/u0d.bin"
+      },
+      "sha256": {
+        "unit01": "eddc31b05edb37e0c7db5f30bb8fa0410dd161fd5b009e4989787162175cf74f",
+        "gamma": "ffacb8ca46568a2aae2f12484c6bbdfb525ad0bc13132d6a95d621b1ba0d3722",
+        "unit0d": "454b38af31bfd263d5fff2e38ba304d6a4d14bfee0a6551bbe27c7362a8cdcbe"
+      },
+      "preview": "leica-teal/preview.jpg",
+      "description": "青色暗部与暖色高光。",
+      "featuredPreview": {
+        "before": "leica-teal/scene-v1.jpg",
+        "after": "leica-teal/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
+      }
+    },
+    {
+      "id": "leica-mono-hc",
+      "name": "Leica Mono HC",
+      "series": "Wildcard",
+      "author": "Mehanna98",
+      "credits": "Project Wildcard 87605a3 / GPL-3.0",
+      "devices": [
+        "a6700"
+      ],
+      "tags": [
+        "leica",
+        "monochrome"
+      ],
+      "files": {
+        "unit01": "leica-mono-hc/u01.bin",
+        "gamma": "leica-mono-hc/gamma.bin"
+      },
+      "sha256": {
+        "unit01": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+        "gamma": "aad1902e2f8abd629789245eee51e5037bcb2f5261763aa5e5e3b70ff76cc124"
+      },
+      "preview": "leica-mono-hc/preview.jpg",
+      "description": "高反差黑白，突出轮廓。",
+      "featuredPreview": {
+        "before": "leica-mono-hc/scene-v1.jpg",
+        "after": "leica-mono-hc/look-v1.jpg",
+        "photographer": "Himpq",
+        "license": "All Rights Reserved"
       }
     }
   ],
