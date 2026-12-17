@@ -1,3 +1,21 @@
+# Pilot Module SDK
+
+Header-only, zero-`PilotApi`-ABI-change utilities for building independent Pilot `.so` modules.
+
+## Header Overview
+
+| Header | Purpose |
+| --- | --- |
+| `pilot_sdk.h` | Main config (`PilotConfigSchema`) + optional CP memory service binding (`pilot_sdk_bind` / `pilot_sdk_bind_cp`) |
+| `pilot_config.h` / `pilot_compat.h` | Plain-text `key=value` config reader & `PilotApi` struct-size compatibility macros |
+| `pilot_mod_util.h` | Camera-agnostic AArch64 AP helpers (`pm_rd_u16`/`32`, I/D-cache, page patching utilities) |
+| `pilot_ap_hook.h` | Process-wide near-RX trampoline pool (`PILOT_AP_HOOK_HUB_V1`) & AArch64 `B`/`BL`/`ADRP` helpers |
+| `pilot_cpmem_alloc.h` | Cross-DSO CP code/state cave allocator (`cp_alloc.lock`) & L2 `RO/X` arena (`sdk->cpmem`) |
+| `pilot_pm_hook.h` | Shared WBI suspend/resume lifecycle hub (`PILOT_PM_HUB_V1`) & declarative CP patch auto-reinjection |
+| `pilot_general_hook.h` | Shared CP still-capture triple-site hook hub (`MainEnc` / `SCN` / `THM`), ICDT DMA, DMM `0x649`, Global Domain |
+| `pilot_media_db.h` | Target-guarded `sidb` / `mpr::Delete` media DB registration helper |
+| `pilot_target_select.h` | Compile-time camera/firmware target selector generated from `sdk/targets/*.json` |
+
 # Pilot SDK configuration
 
 Include `pilot_sdk.h` in a module. Bind once in `pilot_module_init`, before publishing callbacks or starting workers. This is a header-only module helper, not a change to `PilotApi`.
@@ -90,4 +108,57 @@ Run the PM hub host test from the repository root:
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_pm_hook.c -o /tmp/pilot-pm-hook-test -pthread
 /tmp/pilot-pm-hook-test
+```
+
+### Usage snippets
+
+```c
+#include "pilot_pm_hook.h"
+
+/* Layer 1: AP + CP custom recovery */
+static void on_suspend(uint32_t suspend_count, void *ud) {
+    /* < 1 ms synchronous pre-suspend: flip pause flag / park AP hooks (NO CP/UIPC I/O) */
+}
+static void on_resume(const PilotPmResumeInfo *info, void *ud) {
+    if (!info->cp_ready || pilot_pm_is_interrupted(info->hub, info->epoch))
+        return;
+    /* Wait step & AP/CP readiness already satisfied on shared PM worker */
+}
+
+PilotPmHub *pm = pilot_pm_hub_acquire(api);
+PilotPmListenerSpec spec = {
+    .name = "my_mod", .priority = PILOT_PM_PRIO_DEFAULT,
+    .on_suspend = on_suspend, .on_resume = on_resume, .user_data = ctx,
+};
+int pm_id = pm ? pm->register_listener(pm, &spec) : -1;
+
+/* Layer 2: Declarative static CP spans (auto-verified in 256 B chunks on wake) */
+static const PilotPmCpSpan spans[] = {
+    { 0x00501234u, stock_bytes, patched_bytes, sizeof(patched_bytes) },
+};
+PilotPmCpPatchSpec pspec = {
+    .name = "my_cp_mod", .api = api, .spans = spans, .span_count = 1u,
+    .flags = PILOT_PM_CP_PATCH_ABORT_ON_CONFLICT,
+};
+int set_id = pm ? pm->register_cp_patch_set(pm, &pspec) : -1;
+```
+
+### Adding a new camera / firmware target
+
+1. Add a single target JSON under `sdk/targets/<model>_<fw>.json` (using `a6700_fw200.json` as template).
+2. Run `python3 sdk/targets/gen_target.py` to regenerate `sdk/pilot_target_<id>.h` and `sdk/pilot_target_select.h`.
+3. `ap_appfw.pm` (and `engine_state_off` / `engine_mgr_ptr_off`) is optional: targets omitting `"pm"` or builds targeting another `-DPILOT_MODEL_*` compile cleanly with zero warnings (`-Wall -Wextra -Werror`) and `pilot_pm_hub_acquire()` safely reports `suspend_hooked = 0` / `resume_hooked = 0` via `pilot_pm_target_matches_model()` without touching A6700 offsets.
+
+# General CP Still Capture Hook Hub
+
+Header-only CP still pipeline hook coordinator (`pilot_general_hook.h`) sharing ONE CP triple-site hook (`Stage_MainEnc` / `Stage_EncodeJpeg_SCN` / `Stage_EncodeJpeg_THM`), ONE mutually-excluded AP DMM `0x649` pool, unified ICDT DMA (`icdt_copy`), automatic `SCN`/`THM` preview sync (`publish_preview_uyvy`), cross-module KV/locks (`global_*` / `exclusive_*`), and automatic `pilot_pm_hook.h` integration:
+
+- On suspend: `on_pm_suspend` stops 2 ms CP DMA slot polling immediately (zero UIPC traffic during WBI sleep).
+- On resume: `on_pm_resume` verifies/re-arms the triple-site hook, restores the CP control line, and resets `run_count` tracking; when `pilot_pm_hook` is unavailable or resume defers recovery, it falls back cleanly to its periodic `PILOT_STILL_HEALTH_TICKS` CP wipe check.
+
+Run the host test from the repository root:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_general_hook.c -o /tmp/pilot-general-hook-test -pthread
+/tmp/pilot-general-hook-test
 ```
