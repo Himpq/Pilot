@@ -38,6 +38,9 @@ export interface PilotModuleItem {
   modifiedAt: string;
   hasModuleLog: boolean;
   moduleLogBytes: number;
+  version: string;
+  versionSource: string;
+  metaCaps: string;
 }
 
 export interface PilotModelProfile {
@@ -108,6 +111,12 @@ export interface ModuleI18nText {
   description?: string;
 }
 
+export interface ModuleCompatRule {
+  minVersion: string;
+  reason: string;
+  i18n?: Record<string, string>;
+}
+
 export interface OfficialModuleEntry {
   id: string;
   name: string;
@@ -118,6 +127,7 @@ export interface OfficialModuleEntry {
   modules: string[];
   artifacts?: Record<string, string>;
   requires: string[];
+  compat?: Record<string, ModuleCompatRule>;
   repo: string;
   releases: string;
   downloadUrl?: string;

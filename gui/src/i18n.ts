@@ -106,6 +106,9 @@ export const MESSAGES = {
     noPortsMatch: "暂无匹配的机身移植",
     tagUpToDate: "已最新",
     tagUpdateAvail: "可更新",
+    tagLocalNewer: (v: string) => `本地新版 v${v}`,
+    tagLocalSameCustom: (v: string) => `本地自编译 v${v}`,
+    tagLocalCustom: "本地自定义",
     labelModel: "机型",
     labelDeps: "依赖",
     labelNote: "注意",
@@ -115,13 +118,38 @@ export const MESSAGES = {
     btnDownload: "下载",
     btnInstall: "安装",
     btnUpdate: "更新",
+    btnReplace: "覆写安装",
     btnUpToDate: "已是最新",
     btnInstalling: "安装中...",
-    tipUpToDate: "卡内模块哈希与最新版本一致",
+    btnUpdateAll: (n: number) => `全部更新 (${n})`,
+    tipUpToDate: "卡内模块版本与最新版本一致",
+    tipLocalNewer: (v: string) => `本地版本 v${v} 高于或不同于目录版本`,
     tipInstallTo: (d: string) => `下载并校验后安装到 ${d}\\pilot`,
     tipInsertSd: "请先插入 SD 卡",
     downloadingMsg: (name: string) => `正在下载并校验 ${name}...`,
     installedMsg: (name: string, d: string) => `已下载校验并安装 ${name} 到 ${d}\\pilot`,
+    updatingAllMsg: (idx: number, total: number, name: string) =>
+      `[${idx}/${total}] 正在安装/更新 ${name}...`,
+    updatedAllDone: (n: number) => `已完成 ${n} 个模块的安装/更新`,
+    compatModalTitle: "模块依赖与版本兼容性提醒",
+    compatModalIntro: (name: string, ver: string) =>
+      `准备安装/更新「${name} v${ver}」，检测到当前 SD 卡存在以下依赖或版本匹配提示：`,
+    compatBtnWithDeps: (n: number) =>
+      n > 1 ? `一并安装/更新全部 (${n})` : "自动修复并继续",
+    compatBtnContinueOnly: "仅继续当前操作",
+    compatMissingDep: (src: string, target: string, ver?: string) =>
+      `• 「${src}」依赖「${target}」${ver ? ` (v${ver})` : ""}，但卡上尚未安装`,
+    compatDisabledDep: (src: string, target: string) =>
+      `• 「${src}」依赖「${target}」，但该模块目前处于关闭状态`,
+    compatOutdated: (src: string, target: string, cur: string, req: string, reason?: string) =>
+      `• 「${src}」要求共存的「${target}」不低于 v${req}（当前为 v${cur}）${reason ? `：${reason}` : ""}`,
+    compatUnknown: (src: string, target: string, req: string, reason?: string) =>
+      `• 检测到「${target}」（未携带版本标识的旧版或本地构建），「${src}」建议至少使用 v${req}${reason ? `：${reason}` : "，否则可能不兼容（如为自编译新版可选择仅继续）"}`,
+    compatReverse: (src: string, target: string, cur: string, req: string, reason?: string) =>
+      `• 已安装的「${src}」要求「${target}」不低于 v${req}（当前目标为 v${cur}）${reason ? `：${reason}` : ""}`,
+    sdCompatBannerTitle: (n: number) => `检测到 ${n} 项已启用模块的依赖或版本兼容性问题`,
+    btnFixAll: "一键修复",
+    fixingCompatMsg: "正在自动启用或更新兼容模块...",
 
     // Logs page
     refreshLog: "刷新日志",
@@ -314,6 +342,9 @@ export const MESSAGES = {
     noPortsMatch: "No matching camera ports",
     tagUpToDate: "Latest",
     tagUpdateAvail: "Update",
+    tagLocalNewer: (v: string) => `Local v${v}`,
+    tagLocalSameCustom: (v: string) => `Custom v${v}`,
+    tagLocalCustom: "Custom build",
     labelModel: "Camera",
     labelDeps: "Requires",
     labelNote: "Note",
@@ -323,13 +354,38 @@ export const MESSAGES = {
     btnDownload: "Download",
     btnInstall: "Install",
     btnUpdate: "Update",
+    btnReplace: "Overwrite",
     btnUpToDate: "Up to date",
     btnInstalling: "Installing...",
-    tipUpToDate: "Local module SHA-256 matches latest release",
+    btnUpdateAll: (n: number) => `Update All (${n})`,
+    tipUpToDate: "Local module version matches latest release",
+    tipLocalNewer: (v: string) => `Local v${v} is newer than or differs from catalog release`,
     tipInstallTo: (d: string) => `Download, verify SHA-256, and install to ${d}\\pilot`,
     tipInsertSd: "Insert an SD card first",
     downloadingMsg: (name: string) => `Downloading and verifying ${name}...`,
     installedMsg: (name: string, d: string) => `Installed ${name} to ${d}\\pilot`,
+    updatingAllMsg: (idx: number, total: number, name: string) =>
+      `[${idx}/${total}] Installing/updating ${name}...`,
+    updatedAllDone: (n: number) => `Completed install/update for ${n} module(s)`,
+    compatModalTitle: "Dependency & Compatibility Warning",
+    compatModalIntro: (name: string, ver: string) =>
+      `Before installing/updating ${name} v${ver}, the following dependency or version compatibility notes were detected on your SD card:`,
+    compatBtnWithDeps: (n: number) =>
+      n > 1 ? `Install / Update All (${n})` : "Fix & Continue",
+    compatBtnContinueOnly: "Continue This Only",
+    compatMissingDep: (src: string, target: string, ver?: string) =>
+      `• ${src} requires ${target}${ver ? ` (v${ver})` : ""}, which is not installed on the card`,
+    compatDisabledDep: (src: string, target: string) =>
+      `• ${src} requires ${target}, which is currently disabled on the card`,
+    compatOutdated: (src: string, target: string, cur: string, req: string, reason?: string) =>
+      `• ${src} requires ${target} >= v${req} (found v${cur})${reason ? `: ${reason}` : ""}`,
+    compatUnknown: (src: string, target: string, req: string, reason?: string) =>
+      `• Found ${target} (legacy or unversioned local build); ${src} recommends >= v${req}${reason ? `: ${reason}` : " (choose Continue Only if this is your own newer build)"}`,
+    compatReverse: (src: string, target: string, cur: string, req: string, reason?: string) =>
+      `• Installed ${src} requires ${target} >= v${req} (selected v${cur})${reason ? `: ${reason}` : ""}`,
+    sdCompatBannerTitle: (n: number) => `Detected ${n} dependency or version compatibility issue(s) across enabled modules`,
+    btnFixAll: "Fix All",
+    fixingCompatMsg: "Enabling / updating compatible modules...",
 
     refreshLog: "Refresh",
     mainLog: "Main Log (pilot/log.txt)",

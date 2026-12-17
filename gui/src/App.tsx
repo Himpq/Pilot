@@ -33,6 +33,18 @@ import {
   toggleModule,
 } from "./api";
 import { type Lang, MESSAGES, loadInitialLang } from "./i18n";
+import {
+  type CompatCheckResult,
+  type CompatIssue,
+  checkInstallCompat,
+  collectUpdatableModules,
+  findLocalForOfficial,
+  getEntryDisplayName,
+  getTargetSoName,
+  isOfficialModelSupported,
+  resolveModuleVersionState,
+  scanInstalledIssues,
+} from "./moduleCompat";
 import type {
   CameraDevice,
   CommunityCatalog,
@@ -40,6 +52,7 @@ import type {
   FilterCatalogEntry,
   GuiUpdateInfo,
   InstalledFilterItem,
+  OfficialModuleEntry,
   PatchOverview,
   PatchRunResult,
   PilotModuleItem,
@@ -59,7 +72,7 @@ type PageId =
   | "settings";
 type CommunityTab = "official" | "community" | "ports";
 
-const APP_VERSION = "0.1.2";
+const APP_VERSION = "0.1.3";
 const PILOT_REPO_URL = "https://github.com/Himpq/Pilot";
 
 const BUILD_STACK = [
@@ -273,6 +286,12 @@ export function App() {
   const [commTab, setCommTab] = useState<CommunityTab>("official");
   const [commQuery, setCommQuery] = useState("");
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [compatModal, setCompatModal] = useState<{
+    target: OfficialModuleEntry;
+    targetDisplayName: string;
+    targetSo?: string;
+    compat: CompatCheckResult;
+  } | null>(null);
   const [dragHover, setDragHover] = useState(false);
   const [driverStatus, setDriverStatus] = useState<ServiceDriverStatus | null>(null);
   const [driverBusy, setDriverBusy] = useState(false);
@@ -388,7 +407,7 @@ export function App() {
   }, [inTauri]);
 
   useEffect(() => {
-    if (page === "community" && !catalog && !commLoading) {
+    if ((page === "community" || page === "modules") && !catalog && !commLoading) {
       void loadCommunity();
     }
   }, [page, catalog, commLoading, loadCommunity]);
@@ -880,6 +899,68 @@ export function App() {
     }
     return map;
   }, [modules]);
+  const installedByFile = useMemo(() => {
+    const map = new Map<string, PilotModuleItem>();
+    for (const m of modules) {
+      map.set(m.name, m);
+    }
+    return map;
+  }, [modules]);
+  const installedIssues = useMemo(() => {
+    if (!activeSd || !catalog?.officialModules) {
+      return { issues: [], actionQueue: [], enableFiles: [] };
+    }
+    return scanInstalledIssues(
+      modules,
+      catalog.officialModules,
+      selectedModelId,
+      lang
+    );
+  }, [activeSd, catalog, modules, selectedModelId, lang]);
+  const updatableModules = useMemo(() => {
+    if (!activeSd || !catalog?.officialModules) return [];
+    return collectUpdatableModules(
+      modules,
+      catalog.officialModules,
+      selectedModelId
+    );
+  }, [activeSd, catalog, modules, selectedModelId]);
+
+  const formatCompatIssue = (issue: CompatIssue): string => {
+    switch (issue.kind) {
+      case "missing_dep":
+        return t.compatMissingDep(
+          issue.sourceName,
+          issue.targetLabel,
+          issue.requiredVersion
+        );
+      case "disabled_dep":
+        return t.compatDisabledDep(issue.sourceName, issue.targetLabel);
+      case "compat_outdated":
+        return t.compatOutdated(
+          issue.sourceName,
+          issue.targetLabel,
+          issue.currentVersion || "?",
+          issue.requiredVersion || "?",
+          issue.reason
+        );
+      case "compat_unknown":
+        return t.compatUnknown(
+          issue.sourceName,
+          issue.targetLabel,
+          issue.requiredVersion || "?",
+          issue.reason
+        );
+      case "reverse_compat":
+        return t.compatReverse(
+          issue.sourceName,
+          issue.targetLabel,
+          issue.currentVersion || "?",
+          issue.requiredVersion || "?",
+          issue.reason
+        );
+    }
+  };
 
   const openUrl = (url: string) => {
     if (!url) return;
@@ -891,7 +972,9 @@ export function App() {
     label: string,
     downloadUrl: string,
     sha256?: string,
-    fileName?: string
+    fileName?: string,
+    version?: string,
+    moduleId?: string
   ) => {
     if (!activeSd || downloadingId) return;
     setDownloadingId(id);
@@ -901,7 +984,9 @@ export function App() {
         activeSd.drive,
         downloadUrl,
         sha256 ?? "",
-        fileName
+        fileName,
+        version,
+        moduleId
       );
       setModules(updated);
       setStatusMsg({ text: t.installedMsg(label, activeSd.drive) });
@@ -910,6 +995,83 @@ export function App() {
     } finally {
       setDownloadingId(null);
     }
+  };
+
+  const runModuleQueue = async (
+    entries: OfficialModuleEntry[],
+    enableFiles: string[],
+    startMsg?: string
+  ) => {
+    if (!activeSd || downloadingId) return;
+    const total = entries.length + enableFiles.length;
+    if (total === 0) return;
+    setDownloadingId(entries[0]?.id ?? "__batch__");
+    if (startMsg) setStatusMsg({ text: startMsg });
+    try {
+      let latestModules = modules;
+      for (const so of enableFiles) {
+        latestModules = await toggleModule(activeSd.drive, so, true);
+      }
+      let idx = 0;
+      for (const entry of entries) {
+        idx += 1;
+        const name = getEntryDisplayName(entry, lang);
+        const targetSo = getTargetSoName(entry, selectedModelId);
+        setStatusMsg({ text: t.updatingAllMsg(idx, entries.length, name) });
+        latestModules = await downloadAndInstallModule(
+          activeSd.drive,
+          entry.downloadUrl!,
+          entry.sha256 ?? "",
+          targetSo,
+          entry.version,
+          entry.id
+        );
+      }
+      setModules(latestModules);
+      setStatusMsg({
+        text:
+          entries.length === 1 && enableFiles.length === 0
+            ? t.installedMsg(getEntryDisplayName(entries[0], lang), activeSd.drive)
+            : t.updatedAllDone(entries.length + enableFiles.length),
+      });
+    } catch (e) {
+      setStatusMsg({ err: true, text: String(e) });
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const onOfficialInstallClick = (
+    m: OfficialModuleEntry,
+    displayName: string,
+    targetSo?: string
+  ) => {
+    if (!activeSd || downloadingId) return;
+    const compat = checkInstallCompat(
+      m,
+      modules,
+      catalog?.officialModules ?? [],
+      selectedModelId,
+      lang
+    );
+    if (compat.issues.length === 0) {
+      void onDirectInstall(
+        m.id,
+        displayName,
+        m.downloadUrl!,
+        m.sha256,
+        targetSo,
+        m.version,
+        m.id
+      );
+      return;
+    }
+    setCompatModal({
+      target: m,
+      targetDisplayName: displayName,
+      targetSo,
+      compat,
+    });
   };
 
   const onInstallWinusb = () => {
@@ -1255,7 +1417,47 @@ export function App() {
                   <p>{t.noModulesDesc}</p>
                 </div>
               ) : (
-                <div className="group-box">
+                <>
+                  {installedIssues.issues.length > 0 && (
+                    <div
+                      className="meta-strip"
+                      style={{
+                        border: "1px solid var(--warn)",
+                        background: "rgba(210, 153, 34, 0.12)",
+                        borderRadius: 8,
+                        padding: "9px 12px",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 12,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ color: "var(--warn)", fontWeight: 600, marginBottom: 3 }}>
+                          {t.sdCompatBannerTitle(installedIssues.issues.length)}
+                        </div>
+                        <div style={{ fontSize: 12, color: "#d5d8e0", whiteSpace: "pre-line" }}>
+                          {installedIssues.issues.map(formatCompatIssue).join("\n")}
+                        </div>
+                      </div>
+                      {(installedIssues.actionQueue.length > 0 ||
+                        installedIssues.enableFiles.length > 0) && (
+                        <button
+                          className="btn primary"
+                          disabled={!!downloadingId || busy || !inTauri}
+                          onClick={() =>
+                            void runModuleQueue(
+                              installedIssues.actionQueue,
+                              installedIssues.enableFiles,
+                              t.fixingCompatMsg
+                            )
+                          }
+                        >
+                          {downloadingId ? t.btnInstalling : t.btnFixAll}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div className="group-box">
                   <table>
                     <thead>
                       <tr>
@@ -1279,7 +1481,20 @@ export function App() {
                             />
                           </td>
                           <td className="mono" title={m.name}>
-                            {m.name}
+                            <span>{m.name}</span>
+                            {m.version && (
+                              <span
+                                className="tag muted mono"
+                                style={{ marginLeft: 6 }}
+                                title={
+                                  m.metaCaps
+                                    ? `${m.versionSource}: ${m.metaCaps}`
+                                    : m.versionSource
+                                }
+                              >
+                                v{m.version}
+                              </span>
+                            )}
                           </td>
                           <td>
                             {!m.onDisk ? (
@@ -1320,6 +1535,7 @@ export function App() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
           </>
@@ -1368,6 +1584,15 @@ export function App() {
                   value={commQuery}
                   onChange={(e) => setCommQuery(e.target.value)}
                 />
+                {commTab === "official" && activeSd && updatableModules.length > 0 && (
+                  <button
+                    className="btn primary"
+                    disabled={!!downloadingId || !inTauri}
+                    onClick={() => void runModuleQueue(updatableModules, [])}
+                  >
+                    {downloadingId ? t.btnInstalling : t.btnUpdateAll(updatableModules.length)}
+                  </button>
+                )}
               </div>
 
               {commLoading && !catalog ? (
@@ -1396,22 +1621,16 @@ export function App() {
                       return <div className="info-row muted">{t.noOfficialMatch}</div>;
                     }
                     return list.map((m) => {
-                      const targetSo =
-                        m.artifacts?.[selectedModelId] || m.modules[0];
-                      const modelSupported =
-                        m.devices.length === 0 ||
-                        m.devices.includes(selectedModelId);
-                      const localSha = [
-                        ...(targetSo ? [targetSo] : []),
-                        ...m.modules,
-                      ]
-                        .map((so) => installedShaMap.get(so))
-                        .find((v) => v !== undefined);
-                      const installed = localSha !== undefined;
-                      const upToDate =
-                        installed &&
-                        !!m.sha256 &&
-                        localSha === m.sha256.toLowerCase();
+                      const targetSo = getTargetSoName(m, selectedModelId);
+                      const modelSupported = isOfficialModelSupported(m, selectedModelId);
+                      const localItem = findLocalForOfficial(
+                        m,
+                        installedByFile,
+                        selectedModelId
+                      );
+                      const verState = resolveModuleVersionState(m, localItem);
+                      const upToDate = verState.status === "up_to_date";
+                      const updateAvail = verState.status === "update_available";
                       const loc = lang === "zh-CN" ? m.i18n?.["zh-CN"] : undefined;
                       const displayName = loc?.name || m.name;
                       const preview = m.previewUrl || modulePreviews[m.id];
@@ -1468,10 +1687,31 @@ export function App() {
                                   {t.modelUnsupportedBadge(selectedModelId)}
                                 </span>
                               )}
-                              {upToDate ? (
+                              {verState.status === "up_to_date" ? (
                                 <span className="tag ok">{t.tagUpToDate}</span>
-                              ) : installed ? (
-                                <span className="tag warn">{t.tagUpdateAvail}</span>
+                              ) : verState.status === "update_available" ? (
+                                <span
+                                  className="tag warn"
+                                  title={`v${verState.localVersion} → v${m.version}`}
+                                >
+                                  {t.tagUpdateAvail} (v{verState.localVersion})
+                                </span>
+                              ) : verState.status === "local_newer" ? (
+                                <span
+                                  className="tag ok"
+                                  title={t.tipLocalNewer(verState.localVersion)}
+                                >
+                                  {t.tagLocalNewer(verState.localVersion)}
+                                </span>
+                              ) : verState.status === "local_same_custom" ? (
+                                <span
+                                  className="tag muted"
+                                  title={t.tipLocalNewer(verState.localVersion)}
+                                >
+                                  {t.tagLocalSameCustom(verState.localVersion)}
+                                </span>
+                              ) : verState.status === "local_unknown" ? (
+                                <span className="tag muted">{t.tagLocalCustom}</span>
                               ) : null}
                             </div>
                             <div className="comm-desc">{displayDesc}</div>
@@ -1496,7 +1736,13 @@ export function App() {
                             )}
                             {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
                               <button
-                                className={upToDate ? "btn" : "btn primary"}
+                                className={
+                                  upToDate
+                                    ? "btn"
+                                    : verState.status === "not_installed" || updateAvail
+                                      ? "btn primary"
+                                      : "btn"
+                                }
                                 disabled={
                                   !activeSd ||
                                   !!downloadingId ||
@@ -1512,22 +1758,18 @@ export function App() {
                                       : t.tipInsertSd
                                 }
                                 onClick={() =>
-                                  onDirectInstall(
-                                    m.id,
-                                    displayName,
-                                    m.downloadUrl!,
-                                    m.sha256,
-                                    targetSo
-                                  )
+                                  onOfficialInstallClick(m, displayName, targetSo)
                                 }
                               >
                                 {downloadingId === m.id
                                   ? t.btnInstalling
                                   : upToDate
                                     ? t.btnUpToDate
-                                    : installed
+                                    : updateAvail
                                       ? t.btnUpdate
-                                      : t.btnInstall}
+                                      : verState.status === "not_installed"
+                                        ? t.btnInstall
+                                        : t.btnReplace}
                               </button>
                             ) : (
                               m.repo && (
@@ -1616,7 +1858,15 @@ export function App() {
                                       : t.tipInsertSd
                                 }
                                 onClick={() =>
-                                  onDirectInstall(m.id, m.name, m.downloadUrl!, m.sha256, soName)
+                                  onDirectInstall(
+                                    m.id,
+                                    m.name,
+                                    m.downloadUrl!,
+                                    m.sha256,
+                                    soName,
+                                    m.version,
+                                    m.id
+                                  )
                                 }
                               >
                                 {downloadingId === m.id
@@ -2469,6 +2719,70 @@ export function App() {
               >
                 {t.confirmExec}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {compatModal && (
+        <div className="modal-mask" onClick={() => setCompatModal(null)}>
+          <div
+            className="modal-card"
+            style={{ width: 480 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">{t.compatModalTitle}</div>
+            <div className="modal-body">
+              {t.compatModalIntro(
+                compatModal.targetDisplayName,
+                compatModal.target.version
+              )}
+              {"\n\n"}
+              {compatModal.compat.issues.map(formatCompatIssue).join("\n")}
+            </div>
+            <div className="modal-foot">
+              <button className="btn" onClick={() => setCompatModal(null)}>
+                {t.cancel}
+              </button>
+              <button
+                className="btn"
+                disabled={!!downloadingId}
+                onClick={() => {
+                  const modal = compatModal;
+                  setCompatModal(null);
+                  void onDirectInstall(
+                    modal.target.id,
+                    modal.targetDisplayName,
+                    modal.target.downloadUrl!,
+                    modal.target.sha256,
+                    modal.targetSo,
+                    modal.target.version,
+                    modal.target.id
+                  );
+                }}
+              >
+                {t.compatBtnContinueOnly}
+              </button>
+              {(compatModal.compat.actionQueue.length > 1 ||
+                compatModal.compat.enableFiles.length > 0) && (
+                <button
+                  className="btn primary"
+                  disabled={!!downloadingId}
+                  onClick={() => {
+                    const modal = compatModal;
+                    setCompatModal(null);
+                    void runModuleQueue(
+                      modal.compat.actionQueue,
+                      modal.compat.enableFiles
+                    );
+                  }}
+                >
+                  {t.compatBtnWithDeps(
+                    compatModal.compat.actionQueue.length +
+                      compatModal.compat.enableFiles.length
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>

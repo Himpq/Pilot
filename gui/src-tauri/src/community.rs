@@ -30,6 +30,17 @@ pub struct ModuleI18nText {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ModuleCompatRule {
+    #[serde(default, alias = "min_version")]
+    pub min_version: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub i18n: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OfficialModuleEntry {
     pub id: String,
     pub name: String,
@@ -47,6 +58,8 @@ pub struct OfficialModuleEntry {
     pub artifacts: HashMap<String, String>,
     #[serde(default)]
     pub requires: Vec<String>,
+    #[serde(default)]
+    pub compat: HashMap<String, ModuleCompatRule>,
     #[serde(default)]
     pub repo: String,
     #[serde(default)]
@@ -515,6 +528,24 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
         cmd.spawn()
             .map_err(|e| format!("打开浏览器失败: {}", e))?;
     }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {}", e))?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {}", e))?;
+    }
     Ok(())
 }
 
@@ -523,6 +554,8 @@ pub fn download_and_install_module(
     download_url: &str,
     expected_sha256: &str,
     file_name: Option<&str>,
+    version: Option<&str>,
+    module_id: Option<&str>,
 ) -> Result<Vec<PilotModuleItem>, String> {
     if !download_url.starts_with("https://github.com/")
         && !download_url.starts_with("https://objects.githubusercontent.com/")
@@ -586,21 +619,64 @@ pub fn download_and_install_module(
         let _ = fs::remove_file(&tmp_file);
         format!("读取下载文件失败: {}", e)
     })?;
+    let actual_sha = format!("{:x}", Sha256::digest(&bytes));
 
     if !expected_sha256.trim().is_empty() {
-        let actual = format!("{:x}", Sha256::digest(&bytes));
         let want = expected_sha256.trim().to_lowercase();
-        if actual != want {
+        if actual_sha != want {
             let _ = fs::remove_file(&tmp_file);
             return Err(format!(
                 "SHA-256 校验失败，已中止安装 (期望 {}..., 实际 {}...)",
                 &want[..want.len().min(12)],
-                &actual[..actual.len().min(12)]
+                &actual_sha[..actual_sha.len().min(12)]
             ));
         }
     }
 
     let res = sdcard::install_module(drive, &tmp_file.to_string_lossy(), true);
     let _ = fs::remove_file(&tmp_file);
-    res
+    let items = res?;
+    if let Some(ver) = version.map(str::trim).filter(|s| !s.is_empty()) {
+        sdcard::record_installed_meta(drive, derived_name, ver, &actual_sha, module_id);
+        return sdcard::list_modules(drive);
+    }
+    Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_official_entry_with_and_without_compat() {
+        let legacy_json = r#"{
+            "id": "menu_ui",
+            "name": "Menu UI",
+            "version": "0.4.0",
+            "modules": ["pilot_menu_ui.so"],
+            "requires": []
+        }"#;
+        let legacy: OfficialModuleEntry = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.compat.is_empty());
+
+        let compat_json = r#"{
+            "id": "video_modes",
+            "name": "Video Modes",
+            "version": "0.1.5",
+            "modules": ["pilot_video_modes.so"],
+            "requires": ["pilot_menu_ui.so"],
+            "compat": {
+                "pilot_utils.so": {
+                    "min_version": "0.1.2",
+                    "reason": "Shares WBI PM Hub",
+                    "i18n": { "zh-CN": "共用 WBI 休眠恢复 Hub" }
+                }
+            }
+        }"#;
+        let modern: OfficialModuleEntry = serde_json::from_str(compat_json).unwrap();
+        let rule = modern.compat.get("pilot_utils.so").expect("compat rule");
+        assert_eq!(rule.min_version, "0.1.2");
+        assert_eq!(rule.reason, "Shares WBI PM Hub");
+        assert_eq!(rule.i18n.get("zh-CN").map(String::as_str), Some("共用 WBI 休眠恢复 Hub"));
+    }
 }

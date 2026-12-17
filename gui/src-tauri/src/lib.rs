@@ -179,6 +179,8 @@ async fn download_and_install_module(
     download_url: String,
     expected_sha256: String,
     file_name: Option<String>,
+    version: Option<String>,
+    module_id: Option<String>,
 ) -> Result<Vec<PilotModuleItem>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         community::download_and_install_module(
@@ -186,6 +188,8 @@ async fn download_and_install_module(
             &download_url,
             &expected_sha256,
             file_name.as_deref(),
+            version.as_deref(),
+            module_id.as_deref(),
         )
     })
     .await

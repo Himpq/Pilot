@@ -161,13 +161,17 @@ export async function downloadAndInstallModule(
   drive: string,
   downloadUrl: string,
   expectedSha256: string,
-  fileName?: string
+  fileName?: string,
+  version?: string,
+  moduleId?: string
 ): Promise<PilotModuleItem[]> {
   return invoke<PilotModuleItem[]>("download_and_install_module", {
     drive,
     downloadUrl,
     expectedSha256,
     fileName: fileName ?? null,
+    version: version ?? null,
+    moduleId: moduleId ?? null,
   });
 }
 
