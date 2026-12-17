@@ -17,4 +17,4 @@ The local output defaults to `build/pilot_a7c2.so`. This target uses 4 KiB ELF s
 
 ## Scope and validation
 
-This is an AP target for review, not a camera installation guide. A matching stock image was verified offline: all four original windows and the resulting image SHA-256 match. The DSO was cross-built, but boot, installation, and rollback on a physical camera were not tested from this branch. The downstream CP patch and model-specific modules are outside this change.
+This is an AP target for review, not a camera installation guide. A matching stock image was verified offline: all four original windows and the resulting image SHA-256 match. The DSO was cross-built, but boot, installation, and rollback on a physical camera were not tested from this branch. The CP UIPC v4 patch sources live under `cp/uipc_v4/`; model-specific modules are outside this change.

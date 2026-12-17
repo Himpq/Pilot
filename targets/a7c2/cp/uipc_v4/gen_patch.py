@@ -2,10 +2,10 @@
 """Build the `cp.patch` entry for ILCE-7CM2 2.01 from a stock cpapp-b.bin.
 
 Usage:
-    python patch/cp/a7c2_uipc_v4/gen_patch.py --cpapp <cpapp-b.bin> --out <cp.json>
+    python targets/a7c2/cp/uipc_v4/gen_patch.py --cpapp <cpapp-b.bin> --out <cp.json>
 
 The two payloads come from `build.sh` in this directory:
-    patch.bin   868 B  -> written at VA 0x00C63EA4 (file 0x00B5BEA4)
+    patch.bin   884 B  -> written at VA 0x00C63EA4 (file 0x00B5BEA4)
     branch.bin    4 B  -> replaces the hook at file 0x003ABB0A
 
 Every window is verified against the stock image before the spec is written, so
@@ -26,6 +26,9 @@ HOOK_VA = 0x004B3B0A
 HOOK_BEFORE = bytes.fromhex("307818b1")
 CAVE_OFF = 0x00B5BEA4
 CAVE_VA = 0x00C63EA4
+FLAG_OFF = 0x000004EC
+FLAG_BEFORE = bytes.fromhex("0d30a0e3")
+FLAG_AFTER = bytes.fromhex("0f30a0e3")
 
 TARGET = {
     "model": "Sony ILCE-7CM2 (A7C II)",
@@ -55,6 +58,9 @@ def main() -> int:
     if branch != bytes.fromhex("b0f3cbb1"):
         print(f"branch.bin must be b0f3cbb1, got {branch.hex()}", file=sys.stderr)
         return 1
+    if bytes(image[FLAG_OFF:FLAG_OFF + 4]) != FLAG_BEFORE:
+        print(f"readonly exec flag site {FLAG_OFF:#x} does not hold 0d30a0e3", file=sys.stderr)
+        return 1
     if bytes(image[HOOK_OFF:HOOK_OFF + 4]) != HOOK_BEFORE:
         print(f"hook site {HOOK_VA:#x} does not hold 307818b1", file=sys.stderr)
         return 1
@@ -65,6 +71,7 @@ def main() -> int:
 
     original_sha = digest(image)
 
+    image[FLAG_OFF:FLAG_OFF + 4] = FLAG_AFTER
     image[HOOK_OFF:HOOK_OFF + 4] = branch
     image[CAVE_OFF:CAVE_OFF + len(patch)] = patch
     patched_sha = digest(image)
@@ -76,6 +83,8 @@ def main() -> int:
         "target": dict(TARGET, sha256=original_sha,
                        patched_sha256=patched_sha, size_bytes=len(image)),
         "patches": [
+            {"id": "readonly-exec-flag", "offset": FLAG_OFF,
+             "before": FLAG_BEFORE.hex(), "after": FLAG_AFTER.hex()},
             {"id": "receiver-hook", "offset": HOOK_OFF,
              "before": HOOK_BEFORE.hex(), "after": branch.hex()},
             {"id": "uipc-v4-handler", "offset": CAVE_OFF,

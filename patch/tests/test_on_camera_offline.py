@@ -164,7 +164,7 @@ class OnCameraOfflineTests(unittest.TestCase):
 
     def _a7c2_map(self):
         # Build the map from the registry so this public test does not depend
-        # on research-only files such as patch.a7c2.json.
+        # on research-only files such as targets/a7c2/patch.json.
         return {"schema": "pilot.patch-map.v1",
                 "runtime": pilot_models.runtime_block("a7c2")}
 

@@ -42,7 +42,7 @@ class ModelRegistryTests(unittest.TestCase):
                          "/usr/lib/pilot.so")
 
     def test_a7c2_patch_map_runtime_and_island_match_registry(self):
-        patch_map = json.loads((ROOT / "patch.a7c2.json").read_text(encoding="utf-8"))
+        patch_map = json.loads((ROOT / "targets" / "a7c2" / "patch.json").read_text(encoding="utf-8"))
         self.assertEqual(patch_map["runtime"], models.runtime_block("a7c2"))
         island_patch = next(p for p in patch_map["patches"]
                             if p["id"] == "post_fsys_mount_dlopen_island")

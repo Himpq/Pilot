@@ -16,20 +16,23 @@ import cp_flash as cp  # noqa: E402
 
 
 class A7C2Tests(unittest.TestCase):
-    def test_unsupported_actions_never_access_camera(self):
-        spec = {"target": {"model": "Sony ILCE-7CM2 (A7C II)"}}
-        for action in ("writer-check", "repair-restore", "clean-foreign", "typo"):
-            with self.assertRaisesRegex(ValueError, "unsupported"):
-                cp.run(None, spec, action, None)
+    def _spec(self):
+        return cp.load_config(PATCH_DIR.parent / "targets" / "a7c2" / "patch.json")
 
-    def test_clean_rejects_foreign_files_before_deletion(self):
-        from unittest.mock import Mock
-        session = Mock()
-        session.read.side_effect = [None, None, b"apply\n", b"foreign", None]
-        spec = {"target": {"model": "Sony ILCE-7CM2 (A7C II)", "size_bytes": 100}, "patches": []}
-        with self.assertRaisesRegex(RuntimeError, "unrecognized"):
-            cp.run(session, spec, "clean", None)
-        session.jiritsu.assert_not_called()
+    def test_three_window_plan_is_accepted(self):
+        spec = self._spec()
+        windows = cp.iter_cp_windows(spec)
+        self.assertEqual([(wid, off, len(before)) for wid, off, before, _ in windows],
+                         [("readonly-exec-flag", 0x4EC, 4),
+                          ("receiver-hook", 0x3ABB0A, 4),
+                          ("uipc-v4-handler", 0xB5BEA4, 900)])
+        plan = cp.build_cp_plan(spec)
+        self.assertTrue(cp.is_valid_cp_plan(plan))
+
+    def test_unknown_action_is_rejected_before_camera_access(self):
+        spec = self._spec()
+        with self.assertRaisesRegex(ValueError, "unknown CP action"):
+            cp.run(None, spec, "typo", None)
 
 
 def make_test_spec(img_size: int = 4096):

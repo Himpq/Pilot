@@ -87,21 +87,25 @@ class ProfileTests(unittest.TestCase):
 
 
 class ShippedMapTests(unittest.TestCase):
-    def test_a7c2_writer_and_cp_layout(self):
+    def test_a7c2_hardened_writer_and_cp_layout(self):
         import cp_flash
         import on_camera as oc
-        from unittest.mock import patch
-        path = REPO / "patch.a7c2.json"
+        import prepare_ap
+        path = REPO / "targets" / "a7c2" / "patch.json"
         spec = cp_flash.load_config(path)
         self.assertEqual(len(spec["patches"]), 3)
         config = json.loads(path.read_text(encoding="utf-8-sig"))
-        with patch.object(oc, "FLASH_MODULE_PATH"), patch.object(oc, "configure_model", return_value=config["runtime"]), patch.object(oc, "configure_flash_header"):
-            oc.configure_ap(config, None)
-            self.assertIn(b"A7C2PILOTFLASH\n", oc.load_writer(config, require_hardened=True))
+        runtime = oc.configure_model(config)
+        self.assertEqual(runtime["model_id"], "a7c2")
+        plan = prepare_ap.plan_from_config(config)
+        self.assertTrue(oc.is_valid_pilot_plan(plan))
+        self.assertTrue(plan.endswith(b"A7C2PILOTFLASH\n"))
+        self.assertEqual(prepare_ap.flash_header_for(config), b"A7C2PILOTFLASH\n")
+        self.assertIn(b"pilot_ap_hardened_v2\0", oc.load_writer(config, require_hardened=True))
 
     def test_a7c2_map_declares_the_fl23_source(self):
         patch_map = json.loads(
-            (REPO / "patch.a7c2.json").read_text(encoding="utf-8-sig"))
+            (REPO / "targets" / "a7c2" / "patch.json").read_text(encoding="utf-8-sig"))
         validate(patch_map)
         rows = {row["profile"]: row for row in source_profiles(patch_map)}
         self.assertIn("stock", rows)
