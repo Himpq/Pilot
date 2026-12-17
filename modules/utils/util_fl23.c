@@ -46,9 +46,7 @@
 #define FL23_C5_SLOT       23u
 #define FL23_C6_SLOT       25u
 #define FL23_RID_C5_SHORT  0x020006BFu
-#define FL23_RID_C5_TITLE  0x02008B89u
 #define FL23_RID_C6_SHORT  0x020006C0u
-#define FL23_RID_C6_TITLE  0x02008BCEu
 #define FL23_RID_C5_VIRT   0x02FF0005u
 #define FL23_RID_C6_VIRT   0x02FF0006u
 #define FL23_AP_LOOK_RID_HOOK_OFF 0x22D0520ULL
@@ -198,20 +196,16 @@ static int apply_title_overrides(uint64_t ap_base, const char *c5_name, const ch
     int ro = 1;
     if (c5_name) {
         if (pilot_ui_set_rid_override(FL23_RID_C5_SHORT, c5_name) != PILOT_STATUS_OK) ro = 0;
-        if (pilot_ui_set_rid_override(FL23_RID_C5_TITLE, c5_name) != PILOT_STATUS_OK) ro = 0;
         if (pilot_ui_set_rid_override(FL23_RID_C5_VIRT,  c5_name) != PILOT_STATUS_OK) ro = 0;
     } else {
         (void)pilot_ui_set_rid_override(FL23_RID_C5_SHORT, NULL);
-        (void)pilot_ui_set_rid_override(FL23_RID_C5_TITLE, NULL);
         (void)pilot_ui_set_rid_override(FL23_RID_C5_VIRT,  NULL);
     }
     if (c6_name) {
         if (pilot_ui_set_rid_override(FL23_RID_C6_SHORT, c6_name) != PILOT_STATUS_OK) ro = 0;
-        if (pilot_ui_set_rid_override(FL23_RID_C6_TITLE, c6_name) != PILOT_STATUS_OK) ro = 0;
         if (pilot_ui_set_rid_override(FL23_RID_C6_VIRT,  c6_name) != PILOT_STATUS_OK) ro = 0;
     } else {
         (void)pilot_ui_set_rid_override(FL23_RID_C6_SHORT, NULL);
-        (void)pilot_ui_set_rid_override(FL23_RID_C6_TITLE, NULL);
         (void)pilot_ui_set_rid_override(FL23_RID_C6_VIRT,  NULL);
     }
     update_title_hook(ap_base, c5_name != NULL, c6_name != NULL);
