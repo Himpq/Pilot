@@ -57,9 +57,16 @@ jobs:
           cp -R tools "$RUNTIME_DIR/pilot/tools"
           cp -R patch "$RUNTIME_DIR/pilot/patch"
           cp -R targets "$RUNTIME_DIR/pilot/targets"
-          if [ -d build ]; then
-            cp -R build "$RUNTIME_DIR/pilot/build"
-          fi
+          # The clean checkout has no local build/ directory.
+          MANIFEST=targets/a6700/pilot.json
+          DSO="$RUNTIME_DIR/pilot/build/pilot.so"
+          mkdir -p "$(dirname "$DSO")"
+          URL=$(jq -er '.download_url' "$MANIFEST")
+          TAG=$(jq -er '.release_tag' "$MANIFEST")
+          [[ "$URL" == "https://github.com/Himpq/Pilot/releases/download/$TAG/pilot.so" ]]
+          curl -fsSL --retry 3 "$URL" -o "$DSO"
+          [[ $(stat -f%z "$DSO") == "$(jq -er '.size_bytes' "$MANIFEST")" ]]
+          echo "$(jq -er '.sha256' "$MANIFEST")  $DSO" | shasum -a 256 -c -
           cp models.json "$RUNTIME_DIR/pilot/models.json"
           if [ -f community.json ]; then
             cp community.json "$RUNTIME_DIR/pilot/community.json"
@@ -73,6 +80,21 @@ jobs:
       - name: Build Tauri macOS bundle
         working-directory: gui
         run: npm run tauri build -- --target ${{ inputs.arch }} --config src-tauri/tauri.macos.conf.json
+
+      - name: Verify packaged Pilot runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          apps=(gui/src-tauri/target/${{ inputs.arch }}/release/bundle/macos/*.app)
+          [[ ${#apps[@]} == 1 ]]
+          runtime="${apps[0]}/Contents/Resources/runtime"
+          cmp gui/src-tauri/runtime/pilot/build/pilot.so "$runtime/pilot/build/pilot.so"
+          test -f "$runtime/pilot/patch/pilot_ap_flash.so"
+          test -f "$runtime/pilot/patch/pilot_cp_flash.so"
+          test -f "$runtime/pilot/targets/a6700/patch.json"
+          test -f "$runtime/pilot/tools/pilot.py"
+          test -x "$runtime/python/bin/python3"
+          echo "Verified bundled Pilot runtime for ${{ inputs.arch }}"
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
