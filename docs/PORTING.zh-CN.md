@@ -20,7 +20,7 @@ Pilot 将**框架引导层配置**与**模块 SDK 层目标配置**拆开，让�
 | 机型 | 固件 | 第一层（`targets/` 与 `models.json`） | 第二层（`sdk/targets/` 与 `sdk/cp_targets/`） | 当前说明 |
 |---|---|---|---|---|
 | **Sony α6700**（`ILCE-6700`） | `2.00` | 已实机验证（`targets/a6700/`） | 已就绪（`a6700_fw200.json`） | 主力基线机型，全部官方模块均已支持 |
-| **Sony α7C II**（`ILCE-7CM2`） | `2.01` | 已合入（`targets/a7c2/`、`patch.a7c2.json`、`patch/cp/a7c2_uipc_v4/`） | 待补齐 | AP 刷写兼容 `stock` 与 `fl23` 源镜像（`patch/on_camera_profiles.py`）；社区移植 [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) 已收录至 `community.json` |
+| **Sony α7C II**（`ILCE-7CM2`） | `2.01` | 已合入（`targets/a7c2/patch.json`、`targets/a7c2/cp/uipc_v4/`） | 待补齐 | AP 刷写兼容 `stock` 与 `fl23` 源镜像（`patch/on_camera_profiles.py`）；社区移植 [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) 已收录至 `community.json` |
 | **Sony FX30**（`ILME-FX30`） | `6.01` | 已合入（`targets/fx30/`、`pilot_fx30.so`） | 待补齐 | `menu_ui` 已完成移植（`modules/menu_ui/targets/fx30.h`）；`cp_flash.py` 已接入 FX30 6.01 |
 
 ## 3. 移植第一层：机型身份与 AP / CP 引导

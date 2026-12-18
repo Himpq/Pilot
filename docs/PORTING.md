@@ -20,7 +20,7 @@ In addition, standalone modules that hook menu tables directly (for example [`mo
 | Camera | Firmware | Layer 1 (`targets/` & `models.json`) | Layer 2 (`sdk/targets/` & `sdk/cp_targets/`) | Notes |
 |---|---|---|---|---|
 | **Sony α6700** (`ILCE-6700`) | `2.00` | Verified (`targets/a6700/`) | Ready (`a6700_fw200.json`) | Baseline camera; all official modules supported |
-| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Merged (`targets/a7c2/`, `patch.a7c2.json`, `patch/cp/a7c2_uipc_v4/`) | Pending | Supports both `stock` and `fl23` source profiles (`patch/on_camera_profiles.py`); community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) listed in `community.json` |
+| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Merged (`targets/a7c2/patch.json`, `targets/a7c2/cp/uipc_v4/`) | Pending | Supports both `stock` and `fl23` source profiles (`patch/on_camera_profiles.py`); community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) listed in `community.json` |
 | **Sony FX30** (`ILME-FX30`) | `6.01` | Merged (`targets/fx30/`, `pilot_fx30.so`) | Pending | `menu_ui` ported (`modules/menu_ui/targets/fx30.h`); `cp_flash.py` supports FX30 6.01 |
 
 ## 3. Porting Layer 1: Model Identity & AP/CP Boot
@@ -31,7 +31,7 @@ One Pilot build targets exactly one camera body so foreign binaries cannot be fl
 
 1. Add an entry in [`models.json`](../models.json) with `camera`, `firmware`, `build_macro` (`PILOT_MODEL_<ID>`), `dso_soname`, `dso_path`, `boot_trace_path`, `marker_symbol`, `mount_callback_symbol`, `get_api_symbol`, `module_model_symbol` (`pilot_module_model_<id>`), `flash_header`, and `island_strings` (`0x400`..`0x490`, constrained by `island_string_slots`).
 2. Add the matching `#elif defined(PILOT_MODEL_<ID>)` branch and `PILOT_MODEL_IDS` entry in [`patch/pilot_model.h`](../patch/pilot_model.h).
-3. Verify zero drift between `models.json`, `patch/pilot_model.h`, and `patch.a7c2.json`:
+3. Verify zero drift between `models.json`, `patch/pilot_model.h`, and `targets/a7c2/patch.json`:
 
    ```sh
    python tools/pilot_tool/models.py --check

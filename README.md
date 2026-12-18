@@ -43,7 +43,7 @@ Feel free to open an issue to report bugs, suggest new ideas, or share your succ
 | Camera | Firmware | AP Boot & DSO | CP UIPC v4 | SDK Target (`sdk/targets/`) | Modules & Notes |
 |---|---|---|---|---|---|
 | **Sony α6700** (`ILCE-6700`) | `2.00` | Verified on hardware (`targets/a6700/`, `pilot.so`, `PilotManager`) | Verified on hardware (`targets/a6700/patch.json`) | Ready (`a6700_fw200.json`) | All official modules (`modules/README.md`) + `sample` |
-| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Target & flasher merged (`targets/a7c2/`, `patch.a7c2.json`, `stock` / `fl23` profiles) | Patch & delta writer merged (`patch/cp/a7c2_uipc_v4/`, `cp_flash_a7c2.py`) | Pending | Community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) & `a7c2-open-gate` in `community.json`; `sample` builds; official modules pending |
+| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Target & flasher merged (`targets/a7c2/patch.json`, `stock` / `fl23` profiles) | Patch & writer merged (`targets/a7c2/cp/uipc_v4/`, `patch/cp_flash.py`) | Pending | Community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) & `a7c2-open-gate` in `community.json`; `sample` builds; official modules pending |
 | **Sony FX30** (`ILME-FX30`) | `6.01` | Target & map merged (`targets/fx30/`, `pilot_fx30.so`) | Map & writer support merged (`targets/fx30/cp/uipc_v4/`, `cp_flash.py`) | Pending | `menu_ui` ported (`targets/fx30.h`, `pilot_menu_ui_fx30.so`) + `sample` builds; other official modules pending |
 
 See [docs/PORTING.md](docs/PORTING.md) and [models.json](models.json) for how model isolation and target configs work.
