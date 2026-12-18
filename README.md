@@ -38,8 +38,10 @@ Feel free to open an issue to report bugs, suggest new ideas, or share your succ
 | Camera | FW | AP / CP | SDK Target | Modules |
 |---|---|---|---|---|
 | **α6700** | 2.00 | Verified | Ready | All official modules |
-| **α7C II** | 2.01 | Merged | Pending | Community port ([`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2)) |
+| **α7C II** | 2.01 | Merged | Pending | Debugging the ported module |
 | **FX30** | 6.01 | Merged | Pending | `menu_ui` ported |
+
+We welcome all potential porting targets, as well as experienced enthusiasts, to join us in the process of porting modules to these devices.
 
 See [docs/PORTING.md](docs/PORTING.md) and [models.json](models.json) for target configs and porting details.
 
