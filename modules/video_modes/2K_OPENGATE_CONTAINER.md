@@ -1,19 +1,19 @@
 # 2K OpenGate container height fix
 
-This branch attempts to fix the 2K OpenGate MP4 container dimensions on the
-camera, instead of repairing every clip after offload. The change moves one
-already known `libmpr.so` instruction patch from the optional 320M patch into
-the plain 2K OpenGate path.
+This branch fixes the 2K OpenGate MP4 container dimensions on the camera,
+instead of repairing every clip after offload. The change moves one already
+known `libmpr.so` instruction patch from the optional 320M patch into the
+plain 2K OpenGate path.
 
-> [!WARNING]
-> This is an untested hypothesis, not a verified fix. The module builds and
-> its unmodified baseline matches the official release closely, but nobody
-> has loaded this exact change on a camera yet. A short test clip is what
-> decides whether the offset is really the container writer site.
+The fix is hardware-verified for XAVC S HD on the ILCE-6700. Clips at
+23.976p, 29.97p, and 59.94p now carry 1920x1280 in the stream and in both
+container fields, and a normal HD clip shot after switching OpenGate off
+still says 1920x1080. See [the results](#hardware-results) below. S-I HD,
+PAL, and 320M itself were not tested.
 
 [`tools/fix_opengate_container.py`](../../tools/fix_opengate_container.py)
-(from PR #56) is still the right tool for clips that already exist. Even if
-this branch works, it can only change what the camera writes from now on.
+(from PR #56) is still the right tool for clips that already exist. This
+branch only changes what the camera writes from now on.
 
 ## The bug
 
@@ -34,7 +34,8 @@ What the evidence rules out:
   correct containers.
 - It is not one stray field. Both `tkhd` and `avc1` say 1080, which points
   at a shared height value in the writer rather than a single missed table
-  row. That last step is inference, and the test clip is what confirms it.
+  row. The test clips confirmed that reading: patching the one immediate
+  below corrected both fields at once.
 
 ## Why 4K and 6K do not have this problem
 
@@ -89,6 +90,60 @@ to 1080 and quietly undo the fix. With one owner, the lifecycle stays simple:
 320M can only run inside 2K OpenGate (`service_og2k_320m()` requires
 `VMODE_OG2K`), and `run_og2k()` tears 320M down before it restores the plain
 2K patches, so the writer height follows the mode and nothing else.
+
+## Hardware results
+
+Tested on an ILCE-6700 running the test module described in
+[Branch base and test binary provenance](#branch-base-and-test-binary-provenance).
+Every clip is NTSC XAVC S HD, H.264. The readings come from `ffprobe` for the
+stream, plus the raw `tkhd` and `avc1` boxes read directly out of each file,
+since those two fields are the ones that used to be wrong.
+
+| Clip | Stream | `tkhd` | `avc1` | Result |
+|---|---|---|---|---|
+| 2K OpenGate 23.976p | 1920x1280, 3:2 | 1920x1280 | 1920x1280 | Correct |
+| 2K OpenGate 29.97p | 1920x1280, 3:2 | 1920x1280 | 1920x1280 | Correct |
+| 2K OpenGate 59.94p | 1920x1280, 3:2 | 1920x1280 | 1920x1280 | Correct |
+| Normal HD 59.94p, OpenGate off | 1920x1080, 16:9 | 1920x1080 | 1920x1080 | No regression |
+
+Before the change, the same camera wrote 1920x1080 into both container
+fields for 2K OpenGate at 24p and 60p, while the stream inside was already
+1920x1280. That before and after pair is the whole claim: one instruction
+was the container stamp for this slot, and plain 2K never applied it.
+
+The normal HD clip matters as much as the other three. It shows the writer
+height restores cleanly when 2K OpenGate is disabled, so the fix does not
+leak into Stock HD.
+
+### Not tested
+
+Three cases remain open, and none of them is covered by the clips above.
+
+- **S-I HD may need a second site.** The 4K path needed two immediates,
+  `0x1EC1B8` and `0x1EC2E8`, roughly `0x130` apart. The 320M patch only ever
+  touched one HD immediate, which makes sense if that option only affects the
+  XAVC S HD slot. An S-I counterpart in the second function may exist and
+  nobody has located it, because nobody needed it. With the firmware binary
+  in hand, searching that function for the same `mov w5, #1080` pattern should
+  be mechanical. The firmware binary is not in this repository, so this branch
+  rests on reading Pilot's code and on clip evidence, not on disassembling
+  Sony's writer.
+- **PAL was not tested.** The test camera runs NTSC, so 25p, 50p, and 100p
+  have no clips behind them here. The patch sits in the plain 2K path rather
+  than a frame rate branch, so there is no obvious reason for PAL to behave
+  differently, but that is reasoning rather than a test.
+- **320M itself was not tested,** because the test card is V30 and cannot
+  sustain 320 Mbps; it freezes the camera. 320M should be unaffected by
+  construction, since the site it used to own now applies unconditionally
+  whenever 2K OpenGate is active, and 320M can only run inside 2K OpenGate.
+  Mark that as reasoning rather than a test. Someone with a faster card could
+  settle it by toggling 320M on and off while 2K OpenGate stays active, which
+  is exactly the case the move is designed to protect.
+
+One smaller thing is worth a look before release: playback on the camera.
+`og_playback.c` already patches `CompareResolution`, and the two changes
+should not fight each other, but nobody has checked in-camera playback of a
+clip with a corrected container yet.
 
 ## Branch base and test binary provenance
 
@@ -196,22 +251,19 @@ for being unofficial; it only fails if it genuinely cannot load.
    records each module's load result, and a failed `dlopen` names the missing
    symbol, which makes a toolchain mistake informative instead of mysterious.
 4. Switch to 2K OpenGate and shoot a short clip at a normal bitrate, XAVC S
-   HD rather than 320M. A low bitrate clip is the whole point of the
-   experiment, since it tests the writer patch without asking the card to
-   sustain 320 Mbps. Check the container with `ffprobe` or QuickTime.
-   1920x1280 means the fix works. 1920x1080 means the immediate is not the
-   container stamp, or something else also writes the height.
+   HD rather than 320M. A low bitrate clip tests the writer patch without
+   asking the card to sustain 320 Mbps. Check the container with `ffprobe`,
+   and read the raw `tkhd` and `avc1` boxes if you want to be sure, since a
+   player may trust the SPS and hide a bad container. Expect 1920x1280
+   everywhere, which is what the test camera produced at 23.976p, 29.97p,
+   and 59.94p.
 5. Shoot one more clip after switching back to Stock, and confirm normal HD
-   still says 1920x1080. A fix that breaks Stock is not a fix.
+   still says 1920x1080. A fix that breaks Stock is not a fix. The test
+   camera passed this too.
 
-Worth covering before anyone calls this done:
-
-- XAVC S HD at 24p and 60p, since both frame rates showed the bug.
-- A 320M toggle on and off while 2K OpenGate stays active, on a card that
-  can actually sustain it. This is the case the move is designed to protect.
-- S-I HD, which may have its own writer site (see below).
-- Playback on the camera, since `og_playback.c` already patches
-  `CompareResolution` and the two changes should not fight each other.
+Still worth covering, because the clips above do not: S-I HD, PAL frame
+rates, a 320M toggle on a card that can sustain it, and in-camera playback
+of a corrected clip. See [Not tested](#not-tested).
 
 ### Backing out
 
@@ -225,34 +277,14 @@ module package, and if a boot dies partway through loading, that exact
 package gets quarantined and will not be retried. That is protective rather
 than annoying, because changing any file changes the hash.
 
-## What is not proven
+## Relationship to PR #56
 
-- **Nobody has run this module on a camera.** Symbol parity makes a load
-  failure unlikely, but unlikely is not verified.
-- **The offset is still a hypothesis.** `0x1EC180` is the HD twin of the 4K
-  and 6K writer sites, and the 4K precedent says one descriptor immediate
-  plausibly feeds both `tkhd` and `avc1`. Nobody has demonstrated that for
-  HD. The firmware binary is not in this repository, so this branch rests on
-  reading Pilot's code and on clip evidence, not on disassembling Sony's
-  writer.
-- **S-I HD may need a second site.** The 4K path needed two immediates,
-  `0x1EC1B8` and `0x1EC2E8`, roughly `0x130` apart. The 320M patch only ever
-  touched one HD immediate, which makes sense if that option only affects the
-  XAVC S HD slot. An S-I counterpart in the second function may exist and
-  nobody has located it, because nobody needed it. With the binary in hand,
-  searching that function for the same `mov w5, #1080` pattern should be
-  mechanical.
-- **The `cmp w0, #1080` at `0x1EBDA4` stays in the 320M patch.** It travels
-  with bit depth, chroma, and AVC level validation changes, and the encoder
-  already accepts 1280 in plain 2K, so it probably does not matter for the
-  container. If the test clip still says 1080, that compare is the next
-  suspect.
+PR #56 added the offload repair tool, and its description predicted that the
+HD path probably misses a table. Close: it missed an instruction. Both pieces
+should stay. The tool repairs clips people have already shot, while this
+change stops the camera writing bad containers in the first place.
 
-## If the test clip comes back 1920x1280
-
-The natural next step is a pull request against `main`, separate from PR #56.
-That one is merged and closed, and the offload tool should stay regardless,
-because it repairs clips people have already shot. A useful pull request
-description would include the container readings before and after, the frame
-rates and formats covered, the Stock regression clip, and an honest note
-about S-I HD if it was not tested.
+The `cmp w0, #1080` at `0x1EBDA4` stays in the 320M patch, untouched. It
+travels with bit depth, chroma, and AVC level validation changes, and the
+test clips show it does not matter for the container, since plain 2K writes
+1280 without it.

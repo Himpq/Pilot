@@ -49,4 +49,4 @@
 
 ## 2K OpenGate 容器尺寸
 
-2K OpenGate 的 MP4 容器高度问题、相机端修复尝试、构建方法与测试步骤见 [2K_OPENGATE_CONTAINER.md](2K_OPENGATE_CONTAINER.md)（英文）。该修复尚未在实机上验证。
+2K OpenGate 的 MP4 容器高度问题、相机端修复、实机测试结果、构建方法与复现步骤见 [2K_OPENGATE_CONTAINER.md](2K_OPENGATE_CONTAINER.md)（英文）。该修复已在 ILCE-6700 实机上验证：XAVC S HD 的 23.976p、29.97p 与 59.94p 均写出正确的 1920×1280 容器，关闭 OpenGate 后的普通 HD 仍为 1920×1080。S-I HD、PAL 与 320M 本身尚未测试。
