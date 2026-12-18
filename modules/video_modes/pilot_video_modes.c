@@ -1031,13 +1031,9 @@ static const char *apply_og2k_ap(int enable) {
         if (strcmp(rc, "APPLY_OK") != 0) return rc;
     }
 
-    /* HD writer height: libmpr.so+0x1EC180 mov w5, #1080 -> #1280.
-     * This immediate previously lived only in the optional 320M patch, so
-     * plain 2K OpenGate recorded a genuine 1920x1280 stream inside a
-     * container that still said 1920x1080. The 4K/6K paths patch their
-     * twin writer sites (0x1EC1B8/0x1EC2E8) unconditionally; do the same
-     * here. The 320M table no longer owns this site, so toggling 320M off
-     * cannot revert it while 2K OpenGate stays active. */
+    /* HD container writer height (0x1EC180), twin of the 4K/6K sites
+     * 0x1EC1B8/0x1EC2E8. Owned here rather than by the 320M table, so plain
+     * 2K gets it and a 320M toggle-off cannot revert it. */
     static const u8 writer_stock[4] = {0x05, 0x87, 0x80, 0x52}; /* mov w5, #1080 */
     static const u8 writer_patch[4] = {0x05, 0xA0, 0x80, 0x52}; /* mov w5, #1280 */
     {
