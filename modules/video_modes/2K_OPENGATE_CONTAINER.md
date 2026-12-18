@@ -99,6 +99,18 @@ whatever format it is. 4K OpenGate has always behaved this way, so corrected
 playback regression. Reviewing clips while you're still in the mode you shot
 in, which is the natural thing to do, looks correct.
 
+This is the behavior Himpq already identified in
+[#42](https://github.com/Himpq/Pilot/issues/42#issuecomment-7709871537). After
+closing that issue with the v0.1.4 decode fix on December 14, 2026, he noted
+(in Chinese): "We've released a new VideoModes version that fixes 4K OpenGate
+playback, but if the camera is in Stock state, playback may stretch the picture
+to 16:9. We may try to solve that in a future version." The testing above just
+confirms corrected 2K now matches 4K in each mode. The doc spells the mode
+dependence out because the v0.1.3 release notes still describe "always-on 3:2
+in-camera playback for 2K and 4K OpenGate across all modes," and nothing since
+has walked that back, so users may otherwise read a squeezed Stock-mode clip as
+a bad build.
+
 The lying container was the odd one out. It happened to play as 3:2 in camera
 while Finder, QuickTime, and VLC cropped it, which is why #56 exists.
 
