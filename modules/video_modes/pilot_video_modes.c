@@ -1031,6 +1031,22 @@ static const char *apply_og2k_ap(int enable) {
         if (strcmp(rc, "APPLY_OK") != 0) return rc;
     }
 
+    /* HD writer height: libmpr.so+0x1EC180 mov w5, #1080 -> #1280.
+     * This immediate previously lived only in the optional 320M patch, so
+     * plain 2K OpenGate recorded a genuine 1920x1280 stream inside a
+     * container that still said 1920x1080. The 4K/6K paths patch their
+     * twin writer sites (0x1EC1B8/0x1EC2E8) unconditionally; do the same
+     * here. The 320M table no longer owns this site, so toggling 320M off
+     * cannot revert it while 2K OpenGate stays active. */
+    static const u8 writer_stock[4] = {0x05, 0x87, 0x80, 0x52}; /* mov w5, #1080 */
+    static const u8 writer_patch[4] = {0x05, 0xA0, 0x80, 0x52}; /* mov w5, #1280 */
+    {
+        const char *rc = apply_libmpr_item(base + 0x1EC180ULL, 0x1EC180ULL,
+                                           enable ? writer_stock : writer_patch,
+                                           enable ? writer_patch : writer_stock, 4u, NULL);
+        if (strcmp(rc, "APPLY_OK") != 0) return rc;
+    }
+
     /* Patch appFw.so VDT output pin dimensions:
      * - 0x34B481C: FHD/HS Proxy height #0x438 (1080) <-> #0x500 (1280)
      * - 0x34B4878: S HD 6M Proxy width  #0x500 (1280) <-> #0x480 (1152)
@@ -1139,7 +1155,7 @@ static const char *apply_og2k_320m_raw(int enable, u32 *applied) {
         { 0x27E654ULL, 0x04380780u, 0x05000780u }, /* 4:2:2 10-bit HD height 1080 -> 1280 */
         { 0x1EC178ULL, 0x52800103u, 0x52800143u }, /* mov w3, #8 -> #10 (10-bit) */
         { 0x1EC17CULL, 0x52800024u, 0x52800044u }, /* mov w4, #1 -> #2 (4:2:2) */
-        { 0x1EC180ULL, 0x52808705u, 0x5280A005u }, /* mov w5, #1080 -> #1280 */
+        /* 0x1EC180 (mov w5, #1080 -> #1280) moved to apply_og2k_ap() */
         { 0x2850C0ULL, 0x000186A0u, 0x0004E200u }, /* 100,000 kbps -> 320,000 kbps */
         { 0x1EBDA4ULL, 0x7110E01Fu, 0x7114001Fu }, /* cmp w0, #1080 -> #1280 */
         { 0x1EF534ULL, 0x54FFFC80u, 0x54FFFDC1u }, /* AVC Level 5.1 (0x33) validation */
