@@ -37,6 +37,10 @@ extern const PilotUtilTool g_util_sd_speed;
 extern const PilotUtilTool g_util_shutter_off;
 extern const PilotUtilTool g_util_fl23;
 
+/* Native Creative Look short labels shared by FL23 and Fn setup. */
+#define FL23_RID_C5_SHORT  0x020006BFu
+#define FL23_RID_C6_SHORT  0x020006C0u
+
 void fl23_init_presets(const PilotApi *api);
 size_t fl23_get_choice_count(void);
 const char *const *fl23_get_choice_labels(void);

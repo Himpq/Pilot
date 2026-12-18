@@ -136,7 +136,16 @@ typedef struct PilotUiOption {
         size_t choice_count;
         size_t sub_count;
     };
-    const char *action_text;
+    union {
+        const char *action_text; /* ACTION and SUBMENU */
+        /* BOOL and ENUM share the v1 pointer slot on 64-bit targets. */
+        struct {
+            uint16_t fn_id;         /* 0 disables Fn, 1..254 are module-local IDs */
+            uint8_t fn_modes;       /* 0 defaults to both banks */
+            uint8_t fn_format;      /* 0 uses the option label and choices */
+            uint32_t fn_setup_rid; /* 0 uses the value caption */
+        };
+    };
     void (*on_change)(struct PilotUiOption *opt, void *user);
     void *user;
 } PilotUiOption;
@@ -277,6 +286,8 @@ static inline const char *pilot_ui_get_language_code(void)
  * MenuUI resolves the active language at render time, enabling instant
  * language switching across modules without MenuUI hardcoding module strings.
  *
+ * v2 accepts inline Fn metadata without changing the option array stride.
+ * v1 renders the same options without Fn support.
  * When running against an older pilot_menu_ui.so that lacks
  * pilot_ui_register_menu_v1, this wrapper automatically falls back to applying
  * the startup language once and calling pilot_ui_register_options_v1.
@@ -310,6 +321,7 @@ typedef struct PilotUiMenuSpec {
 } PilotUiMenuSpec;
 
 #define PILOT_UI_REGISTER_MENU_SYMBOL "pilot_ui_register_menu_v1"
+#define PILOT_UI_REGISTER_MENU_V2_SYMBOL "pilot_ui_register_menu_v2"
 
 typedef PilotStatus (*PilotUiRegisterMenuFn)(const char *module_name,
                                           const PilotUiMenuSpec *spec);
@@ -345,7 +357,8 @@ static inline void pilot_ui_apply_lang_texts_fallback(
                 options[i].sub_options, options[i].sub_count,
                 items[i].sub_texts, items[i].sub_text_count, depth + 1);
         }
-        if (items[i].action_text)
+        if (items[i].action_text && (options[i].kind == PILOT_UI_OPT_ACTION ||
+                                     options[i].kind == PILOT_UI_OPT_SUBMENU))
             options[i].action_text = items[i].action_text;
     }
 }
@@ -363,7 +376,9 @@ static inline PilotStatus pilot_ui_register_menu(const char *module_name,
         void *object;
         PilotUiRegisterMenuFn function;
     } resolved;
-    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_MENU_SYMBOL);
+    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_MENU_V2_SYMBOL);
+    if (!resolved.object)
+        resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_MENU_SYMBOL);
     if (resolved.object)
         return resolved.function(module_name, spec);
 

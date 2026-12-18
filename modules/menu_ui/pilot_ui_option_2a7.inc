@@ -378,6 +378,13 @@ static void pilot_bind_list_val_row(size_t row, const char *val_str)
 #endif
 }
 
+static PilotUiOption *fn_picker;
+static uint32_t fn_return_item;
+#ifdef APPFW_ACC_SLOT_FN_LIST
+static _Atomic int fn_ready;
+static void *fn_title(void *desc, uint32_t group, const uintptr_t *caller);
+#endif
+
 static void *pilot_acc_get_group_desc_hook(void *self, uint32_t group_id)
 {
     if (g_in_pilot_293 || g_pilot_2a7_active) {
@@ -391,6 +398,13 @@ static void *pilot_acc_get_group_desc_hook(void *self, uint32_t group_id)
         void *orig = g_orig_acc_get_group_desc(self, group_id);
         return pilot_native_ext_materialize(ext, orig);
     }
+#ifdef APPFW_ACC_SLOT_FN_LIST
+    if (fn_ready && (uintptr_t)__builtin_return_address(0) == g_appfw_base + APPFW_FN_TITLE_DESC_RETURN) {
+        const uintptr_t *frame = __builtin_frame_address(0);
+        return fn_title(g_orig_acc_get_group_desc(self, group_id), group_id,
+                        (const uintptr_t *)frame[0]);
+    }
+#endif
     return g_orig_acc_get_group_desc(self, group_id);
 }
 
@@ -667,12 +681,15 @@ static uint32_t pilot_2a7_confirm_hook(void *ctrl, void *ev)
             uint32_t key = focused ? *focused : 0u;
             if (is_pilot_opt_choice_key(key)) {
                 uint32_t choice_idx = key - PILOT_OPT_CHOICE_KEY_BASE;
-                pilot_2a7_apply_selection(choice_idx);
+                if (fn_picker) {
+                    if (pilot_apply_choice(fn_picker, choice_idx)) ui_log("PILOT_FN_DISPATCH");
+                } else pilot_2a7_apply_selection(choice_idx);
             }
             g_pilot_2a7_active = 0;
             uint32_t *item_p = pilot_menu_id_ptr(APPFW_GET_CUR_ITEM_OFF);
             if (item_p)
-                *item_p = PILOT_ITEM_ID_BASE + (uint32_t)g_pilot_2a7_row_idx;
+                *item_p = fn_picker ? fn_return_item : PILOT_ITEM_ID_BASE + (uint32_t)g_pilot_2a7_row_idx;
+            fn_picker = NULL;
             ctrl_2a7_close_fn close_fn =
                 (ctrl_2a7_close_fn)(g_appfw_base + APPFW_2A7_CLOSE_OFF);
             if (close_fn)
@@ -716,6 +733,10 @@ static uint32_t pilot_2a7_confirm_hook(void *ctrl, void *ev)
     }
     return g_orig_2a7_confirm ? g_orig_2a7_confirm(ctrl, ev) : 1u;
 }
+
+#ifdef APPFW_ACC_SLOT_FN_LIST
+#include "pilot_fn_native.inc"
+#endif
 
 static int install_pilot_option_2a7(void)
 {
@@ -780,6 +801,29 @@ static int install_pilot_option_2a7(void)
     vt[APPFW_ACC_SLOT_GET_ROW_STRUCT]   = (uintptr_t)pilot_acc_get_row_struct_hook;
     vt[APPFW_ACC_SLOT_GET_GROUP_STRUCT] = (uintptr_t)pilot_acc_get_group_struct_hook;
 
+#ifdef APPFW_ACC_SLOT_FN_LIST
+    PilotStatus fn_status = pilot_fn_load(&g_fn_map, g_api->file);
+    char fn_report[96];
+    snprintf(fn_report, sizeof(fn_report), "PILOT_FN_LOAD status=%d first=%u movie=%u",
+             fn_status, g_fn_map.slots[0].id, g_fn_map.slots[PILOT_FN_BANK].id);
+    ui_log(fn_report);
+    /* Never overwrite an unreadable map with a new, empty one. */
+    int fn_installed = (fn_status == PILOT_STATUS_OK || fn_status == PILOT_STATUS_NOT_FOUND) &&
+        vt[APPFW_ACC_SLOT_FN_LIST] == g_appfw_base + APPFW_FN_LIST_OFF &&
+        vt[APPFW_FN_PAGE_SLOT] == g_appfw_base + APPFW_FN_PAGE_LAST &&
+        patch_got_ptr(g_appfw_base + APPFW_FN_PANEL_CONFIRM_GOT, g_appfw_base + APPFW_FN_PANEL_CONFIRM,
+                      (uintptr_t)fn_panel_confirm) == PILOT_STATUS_OK &&
+        patch_got_ptr(g_appfw_base + APPFW_FN_SLOT_CONFIRM_GOT, g_appfw_base + APPFW_FN_SLOT_CONFIRM,
+                      (uintptr_t)fn_slot_confirm) == PILOT_STATUS_OK &&
+        patch_got_ptr(g_appfw_base + APPFW_FN_PICK_GOT, g_appfw_base + APPFW_FN_PICK,
+                      (uintptr_t)fn_pick) == PILOT_STATUS_OK;
+    if (fn_installed) {
+        g_orig_fn_page = (fn_page_fn)vt[APPFW_FN_PAGE_SLOT];
+        vt[APPFW_FN_PAGE_SLOT] = (uintptr_t)fn_page;
+        g_orig_fn_list = (fn_list_fn)vt[APPFW_ACC_SLOT_FN_LIST];
+        vt[APPFW_ACC_SLOT_FN_LIST] = (uintptr_t)pilot_fn_list_hook;
+    }
+#endif
     g_orig_2a7_confirm = (ctrl_event_fn)got_2a7_confirm;
 
     if (patch_got_ptr(g_appfw_base + APPFW_GOT_ISNAV_TABLE, got_acc,
@@ -790,6 +834,18 @@ static int install_pilot_option_2a7(void)
         return 0;
     }
 
+#ifdef APPFW_ACC_SLOT_FN_LIST
+    if (fn_installed) {
+        fn_text_init();
+        if (patch_got_ptr(g_appfw_base + APPFW_FN_PANEL_UPDATE_SLOT,
+                          g_appfw_base + APPFW_FN_PANEL_UPDATE, (uintptr_t)fn_update_panel) != PILOT_STATUS_OK ||
+            patch_got_ptr(g_appfw_base + APPFW_FN_SETUP_UPDATE_SLOT,
+                          g_appfw_base + APPFW_FN_SETUP_UPDATE, (uintptr_t)fn_update_setup) != PILOT_STATUS_OK)
+            ui_log("PILOT_FN_ICON unavailable");
+        fn_ready = 1;
+        ui_log("PILOT_FN_LIST installed");
+    }
+#endif
     ui_log("PILOT_UI_2A7_READY group=0x536 screen=0x2a7");
     return 1;
 }

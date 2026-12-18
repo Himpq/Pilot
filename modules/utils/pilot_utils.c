@@ -18,7 +18,7 @@
 #include "pilot_mod_util.h"
 #include "pilot_pm_hook.h"
 #include "pilot_sdk.h"
-#include "pilot_ui.h"
+#include "pilot_ui_fn.h"
 #include "localization.h"
 
 #include <pthread.h>
@@ -146,12 +146,16 @@ static PilotUiOption g_utils_options[] = {
         .kind      = PILOT_UI_OPT_ENUM,
         .value     = 0,
         .on_change = on_c5_look_change,
+        .fn_id     = 1,
+        .fn_setup_rid = FL23_RID_C5_SHORT,
     },
     {
         .label     = "Custom 6+ST",
         .kind      = PILOT_UI_OPT_ENUM,
         .value     = 0,
         .on_change = on_c6_look_change,
+        .fn_id     = 2,
+        .fn_setup_rid = FL23_RID_C6_SHORT,
     },
 };
 

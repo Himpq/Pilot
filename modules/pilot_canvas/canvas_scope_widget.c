@@ -11,7 +11,7 @@
  *   - Controlled via tap-to-cycle, drag-to-move, or Pilot Menu options */
 
 #include "pilot_canvas_internal.h"
-#include "pilot_ui.h"
+#include "pilot_ui_fn.h"
 #include "localization.h"
 
 #define SCOPE_PANEL_W 336
@@ -603,6 +603,8 @@ static PilotUiOption g_sub_mon_opts[] = {
         .choices      = k_onoff_choices,
         .choice_count = 2,
         .on_change    = on_mon_enabled_opt,
+        .fn_id        = 1,
+        .fn_format    = PILOT_FN_FORMAT_MONITOR,
     },
     {
         .label        = "样式",
@@ -1140,10 +1142,12 @@ void canvas_scope_widget_init(void)
      * tables and the current values need syncing with the widget state. */
     mon_menu_sync_from_widget();
 
-    (void)pilot_ui_register_options(
-        "pilot_canvas.so",
-        g_scope_options,
-        sizeof(g_scope_options) / sizeof(g_scope_options[0]));
+    const PilotUiMenuSpec menu = {
+        .struct_size = sizeof(PilotUiMenuSpec),
+        .options = g_scope_options,
+        .option_count = sizeof(g_scope_options) / sizeof(g_scope_options[0]),
+    };
+    (void)pilot_ui_register_menu("pilot_canvas.so", &menu);
 }
 
 void canvas_scope_widget_tick_label(void)
