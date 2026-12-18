@@ -10,13 +10,6 @@ Pilot is a modular extension framework for Sony cameras. It supports runtime acc
 
 **[Usage](docs/USAGE.md) · [Development](docs/DEVELOPMENT.md) · [Research Credits](NOTICE.md)**
 
-<table>
-  <tr>
-    <td width="50%"><img width="100%" alt="Pilot Manager Module Marketplace" src="gui/assets/market.png" /></td>
-    <td width="50%"><img width="100%" alt="Pilot Manager Filter Marketplace" src="gui/assets/filters.png" /></td>
-  </tr>
-</table>
-
 ## Features
 
 - **Video** — [2K / 4K / 5.76K OpenGate, 6K recording and oversampled 1080p](modules/video_modes/) · [Shutter angle control](modules/shutter_angle/)
