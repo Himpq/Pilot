@@ -6,22 +6,8 @@
  *   - Debounced persistent layout/state config (SD:/pilot/modules/pilot_canvas/layout.cfg) */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_target.h"
 
-#define APPFW_GOT_POST_MOUSE_MOVE    0x4F200A8ull
-#define APPFW_GOT_POST_MOUSE_PRESS   0x4F208D0ull
-#define APPFW_GOT_POST_MOUSE_RELEASE 0x4F1FF70ull
-
-#define APPFW_GOT_LV_LCD_DISP_KEY    0x4E8C730ull
-#define APPFW_FN_LV_LCD_DISP_KEY     0x2932B5Cull
-#define APPFW_GOT_LV_EVF_DISP_KEY    0x4EE6348ull
-#define APPFW_FN_LV_EVF_DISP_KEY     0x2942B5Cull
-
-/* Exact live DISP mode .bss offsets proven via model::is_on_histogram_detection_mode_repeat
- * caller (0x3226068 / 0x3226074) in A6700 2.00 appFw.so:
- *   0x2F81B68 -> 0x8D3D968: PRM_disp_mode_shoot_monitor (0=ALL, 1=NO_INFO, 2=HIST, 3=LEVEL, 4=VF, 5=OFF)
- *   0x2F81B90 -> 0x8D3D97C: PRM_disp_mode_shoot_finder  (0=ALL, 1=NO_INFO, 2=HIST, 3=LEVEL) */
-#define APPFW_BSS_DISP_MODE_MONITOR  0x8D3D968ull
-#define APPFW_BSS_DISP_MODE_FINDER   0x8D3D97Cull
 #define PILOT_DISP_NO_INFO           1u
 
 #define CANVAS_MAX_FINGERS           16u
@@ -49,10 +35,13 @@ static volatile int g_panel_any_dirty = 0;
 
 static int canvas_read_disp_mode(int is_evf)
 {
-    uintptr_t base = canvas_appfw_base();
-    if (!base || !g_api || !g_api->memory_read)
+    const CanvasTarget *t = canvas_target_get();
+    if (!(t->caps & CANVAS_CAP_DISP) || !t->off)
         return -1;
-    uintptr_t off = is_evf ? APPFW_BSS_DISP_MODE_FINDER : APPFW_BSS_DISP_MODE_MONITOR;
+    uintptr_t off = is_evf ? t->off->disp_mode_evf_bss : t->off->disp_mode_lcd_bss;
+    uintptr_t base = canvas_appfw_base();
+    if (!off || !base || !g_api || !g_api->memory_read)
+        return -1;
     u32 val = 0xFFFFFFFFu;
     if (g_api->memory_read(base + off, &val, sizeof(val)) != PILOT_STATUS_OK)
         return -1;
@@ -619,6 +608,10 @@ int canvas_install_touch_hook(void)
 {
     if (g_touch_hooked)
         return 1;
+    const CanvasTarget *t = canvas_target_get();
+    if (!(t->caps & CANVAS_CAP_TOUCH) || !t->off ||
+        !t->off->mouse_move_got || !t->off->mouse_press_got || !t->off->mouse_release_got)
+        return 0;
     if (!canvas_appfw_base())
         return 0;
 
@@ -638,9 +631,9 @@ int canvas_install_touch_hook(void)
     g_orig_post_mouse_press   = u_press.f;
     g_orig_post_mouse_release = u_rel.f;
 
-    int ok_m = canvas_patch_appfw_got(APPFW_GOT_POST_MOUSE_MOVE, (void *)pilot_post_mouse_move_hook);
-    int ok_p = canvas_patch_appfw_got(APPFW_GOT_POST_MOUSE_PRESS, (void *)pilot_post_mouse_press_hook);
-    int ok_r = canvas_patch_appfw_got(APPFW_GOT_POST_MOUSE_RELEASE, (void *)pilot_post_mouse_release_hook);
+    int ok_m = canvas_patch_appfw_got(t->off->mouse_move_got, (void *)pilot_post_mouse_move_hook);
+    int ok_p = canvas_patch_appfw_got(t->off->mouse_press_got, (void *)pilot_post_mouse_press_hook);
+    int ok_r = canvas_patch_appfw_got(t->off->mouse_release_got, (void *)pilot_post_mouse_release_hook);
     mlogf("CANVAS_TOUCH_GOT move=%d press=%d rel=%d", ok_m, ok_p, ok_r);
     if (ok_m && ok_p && ok_r) {
         g_touch_hooked = 1;
@@ -788,6 +781,11 @@ int canvas_install_disp_hook(void)
 {
     if (g_disp_hooked)
         return 1;
+    const CanvasTarget *t = canvas_target_get();
+    if (!(t->caps & CANVAS_CAP_DISP) || !t->off ||
+        !t->off->lcd_disp_key_got || !t->off->lcd_disp_key_fn ||
+        !t->off->evf_disp_key_got || !t->off->evf_disp_key_fn)
+        return 0;
     uintptr_t base = canvas_appfw_base();
     if (!base)
         return 0;
@@ -799,14 +797,14 @@ int canvas_install_disp_hook(void)
     g_pilot_page[0] = (dm_lcd == (int)PILOT_DISP_NO_INFO) ? 1 : 0;
     g_pilot_page[1] = (dm_evf == (int)PILOT_DISP_NO_INFO) ? 1 : 0;
 
-    g_orig_lcd_disp_key = (fn_disp_key_handler)(base + APPFW_FN_LV_LCD_DISP_KEY);
-    g_orig_evf_disp_key = (fn_disp_key_handler)(base + APPFW_FN_LV_EVF_DISP_KEY);
+    g_orig_lcd_disp_key = (fn_disp_key_handler)(base + t->off->lcd_disp_key_fn);
+    g_orig_evf_disp_key = (fn_disp_key_handler)(base + t->off->evf_disp_key_fn);
 
-    int ok_lcd = canvas_patch_exact_got(APPFW_GOT_LV_LCD_DISP_KEY,
-                                        APPFW_FN_LV_LCD_DISP_KEY,
+    int ok_lcd = canvas_patch_exact_got(t->off->lcd_disp_key_got,
+                                        t->off->lcd_disp_key_fn,
                                         (void *)pilot_lcd_disp_key_hook);
-    int ok_evf = canvas_patch_exact_got(APPFW_GOT_LV_EVF_DISP_KEY,
-                                        APPFW_FN_LV_EVF_DISP_KEY,
+    int ok_evf = canvas_patch_exact_got(t->off->evf_disp_key_got,
+                                        t->off->evf_disp_key_fn,
                                         (void *)pilot_evf_disp_key_hook);
     mlogf("CANVAS_DISP_GOT lcd=%d evf=%d dm=%d/%d page=%d/%d",
           ok_lcd, ok_evf, dm_lcd, dm_evf, g_pilot_page[0], g_pilot_page[1]);

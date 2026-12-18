@@ -1,8 +1,7 @@
-/* Observe the A6700 2.00 appFw physical shutter contact. */
+/* Observe the physical shutter contact via osal_rcv_msg_tmo. */
 #include "pilot_canvas_internal.h"
+#include "canvas_target.h"
 
-#define APP_INPUT_RECEIVE_CALL 0x0190C5E0u
-#define APP_INPUT_RECEIVE_GOT  0x04F1FB78u
 #define APP_INPUT_QUEUE        0x005503E0u
 #define APP_INPUT_SHUTTER_HALF 0x01F1u
 
@@ -31,12 +30,16 @@ int canvas_install_shutter_input(void)
     static const u32 expected_call[] = {
         0x12800002u, 0xAA1303E1u, 0x52807C00u, 0x72A00AA0u, 0x97F97BC4u,
     };
+    const CanvasTarget *t = canvas_target_get();
+    if (!(t->caps & CANVAS_CAP_SHUTTER) || !t->off ||
+        !t->off->shutter_rcv_call || !t->off->shutter_rcv_got)
+        return 0;
     uintptr_t base = canvas_appfw_base();
     if (!base || !g_api || !g_api->memory_read || !g_api->memory_patch)
         return 0;
 
     u32 call[sizeof(expected_call) / sizeof(expected_call[0])];
-    if (g_api->memory_read(base + APP_INPUT_RECEIVE_CALL, call, sizeof(call)) != PILOT_STATUS_OK ||
+    if (g_api->memory_read(base + t->off->shutter_rcv_call, call, sizeof(call)) != PILOT_STATUS_OK ||
         memcmp(call, expected_call, sizeof(call)) != 0) {
         mlogf("CANVAS_FOCUS_INPUT unsupported receiver");
         return 0;
@@ -50,7 +53,7 @@ int canvas_install_shutter_input(void)
     }
     uintptr_t original = (uintptr_t)g_receive;
     uintptr_t replacement = (uintptr_t)observe_input;
-    PilotStatus rc = g_api->memory_patch(base + APP_INPUT_RECEIVE_GOT, &original,
+    PilotStatus rc = g_api->memory_patch(base + t->off->shutter_rcv_got, &original,
                                          &replacement, sizeof(replacement));
     mlogf("CANVAS_FOCUS_INPUT install=%d queue=%x key=%x", rc,
           APP_INPUT_QUEUE, APP_INPUT_SHUTTER_HALF);

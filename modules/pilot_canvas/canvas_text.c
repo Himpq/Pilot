@@ -2,13 +2,11 @@
  * widget via Widget::initNode, plus UI-thread frame flush hook. */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_target.h"
 
 #define PILOT_CANVAS_MAX_TEXTS      8u
 #define PILOT_TEXT_FONT_RID         0x0207A018u
 #define PILOT_TEXT_DEFAULT_FONT_RID 0x0207A000u
-
-#define APPFW_GOT_UPDATE_FRAME      0x4F20060ull /* WidgetSystem::updateFrame() */
-#define APPFW_GOT_DRAW_FB           0x4F20228ull /* GraphicsEngine::drawFramebuffer() */
 
 struct canvas_text_slot {
     int used;
@@ -68,6 +66,10 @@ int canvas_install_frame_hook(void)
 {
     if (g_frame_hooked)
         return 1;
+    const CanvasTarget *t = canvas_target_get();
+    if (!(t->caps & CANVAS_CAP_FRAME) || !t->off ||
+        !t->off->update_frame_got || !t->off->draw_fb_got)
+        return 0;
     if (!canvas_appfw_base())
         return 0;
 
@@ -77,8 +79,8 @@ int canvas_install_frame_hook(void)
     g_orig_update_frame = u_upd.f;
     g_orig_draw_fb      = u_draw.f;
 
-    int ok_upd  = u_upd.p  ? canvas_patch_appfw_got(APPFW_GOT_UPDATE_FRAME, (void *)pilot_update_frame_hook) : 0;
-    int ok_draw = u_draw.p ? canvas_patch_appfw_got(APPFW_GOT_DRAW_FB, (void *)pilot_draw_fb_hook) : 0;
+    int ok_upd  = u_upd.p  ? canvas_patch_appfw_got(t->off->update_frame_got, (void *)pilot_update_frame_hook) : 0;
+    int ok_draw = u_draw.p ? canvas_patch_appfw_got(t->off->draw_fb_got, (void *)pilot_draw_fb_hook) : 0;
     mlogf("CANVAS_FRAME_GOT upd=%d draw=%d", ok_upd, ok_draw);
     if (ok_upd || ok_draw) {
         g_frame_hooked = 1;

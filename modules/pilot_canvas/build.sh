@@ -7,11 +7,18 @@ BUILD_DIR="$ROOT/build"
 SYSROOT="${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}"
 CC="${AARCH64_CC:-aarch64-linux-gnu-gcc-11}"
 OUT="${1:-$BUILD_DIR/pilot_canvas.so}"
+EXTRA_CFLAGS=()
+if [[ "${PILOT_MODEL:-}" == "a7c2" ]]; then
+    EXTRA_CFLAGS+=("-DPILOT_MODEL_A7C2")
+fi
 TMP="$(mktemp -d /tmp/pilot-canvas.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
 SRCS=(
     pilot_canvas.c
+    canvas_target.c
+    targets/target_a6700.c
+    targets/target_a7c2.c
     canvas_core.c
     canvas_text.c
     canvas_panel.c
@@ -28,8 +35,10 @@ mkdir -p "$(dirname "$OUT")"
 OBJS=()
 for src in "${SRCS[@]}"; do
     obj="$TMP/${src%.c}.o"
+    mkdir -p "$(dirname "$obj")"
     "$CC" --sysroot="$SYSROOT" -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
         -fno-stack-protector -fPIC -fvisibility=hidden -Wall -Wextra -Werror \
+        "${EXTRA_CFLAGS[@]}" \
         -I "$ROOT/patch" -I "$ROOT/modules/menu_ui" -I "$MODULE_DIR" \
         -c "$MODULE_DIR/$src" -o "$obj"
     OBJS+=("$obj")

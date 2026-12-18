@@ -134,6 +134,7 @@ void         pilot_canvas_draw_grid_v1(PilotCanvas *c, int pad, int cols, int ro
                                        u32 rgba);
 void         pilot_canvas_draw_osd_text_v1(PilotCanvas *c, int x, int y, int scale,
                                            u32 fg_rgba, u32 bg_rgba, const char *txt);
+int          pilot_canvas_is_active_v1(void);
 PilotStatus  pilot_canvas_attach_v2(void *widget, int is_evf);
 
 void mlog(const char *s);

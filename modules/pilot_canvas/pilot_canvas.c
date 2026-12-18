@@ -9,6 +9,12 @@
  */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_target.h"
+
+#if defined(PILOT_MODEL_A7C2)
+__attribute__((visibility("default"), used))
+const char pilot_module_model_a7c2[] = "a7c2";
+#endif
 
 static pthread_mutex_t g_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_started;
@@ -16,13 +22,20 @@ static int g_started;
 static void *worker(void *arg)
 {
     (void)arg;
-    canvas_mon_widget_init();
-    canvas_scope_widget_init();
-    canvas_focal_widget_init();
-    canvas_status_widget_init();
-    canvas_focus_distance_widget_init();
+    const CanvasTarget *target = canvas_target_init();
+    int has_cp = (target->caps & CANVAS_CAP_CP_SENSORS) != 0u;
+
+    if (has_cp) {
+        canvas_mon_widget_init();
+        canvas_scope_widget_init();
+        canvas_focal_widget_init();
+        canvas_status_widget_init();
+        canvas_focus_distance_widget_init();
+    }
     canvas_config_load();
     (void)pilot_canvas_probe_v1();
+    if (target->install_host_hooks)
+        (void)target->install_host_hooks();
     (void)canvas_install_touch_hook();
     (void)canvas_install_disp_hook();
     (void)canvas_install_frame_hook();
@@ -32,16 +45,18 @@ static void *worker(void *arg)
      * (1x 576B DMA); flush debounced layout.cfg saves. */
     u32 tick = 0u;
     for (;;) {
-        canvas_scope_widget_tick_label();
-        canvas_focal_widget_tick();
-        if ((tick % 2u) == 0u)
-            canvas_focus_distance_widget_tick();
-        if ((tick % 3u) == 0u)
-            canvas_scope_widget_tick_opd();
-        if ((tick % 30u) == 0u)
-            canvas_status_widget_tick();
-        if ((tick % 30u) == 0u)
-            canvas_mon_widget_tick();
+        if (has_cp) {
+            canvas_scope_widget_tick_label();
+            canvas_focal_widget_tick();
+            if ((tick % 2u) == 0u)
+                canvas_focus_distance_widget_tick();
+            if ((tick % 3u) == 0u)
+                canvas_scope_widget_tick_opd();
+            if ((tick % 30u) == 0u)
+                canvas_status_widget_tick();
+            if ((tick % 30u) == 0u)
+                canvas_mon_widget_tick();
+        }
         canvas_config_flush_if_dirty();
         ++tick;
         struct timespec ts = { 0, 33000000l };
