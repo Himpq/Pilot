@@ -1,24 +1,65 @@
-<img src="docs/assets/pilot-banner.jpg" alt="Pilot" width="100%" />
+<p align="center">
+  <img src="docs/assets/pilot-hero.jpg" alt="Pilot" width="100%" />
+</p>
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Platform: BIONZ XR](https://img.shields.io/badge/Platform-BIONZ%20XR-blue)](docs/USAGE.md)
-[![Sony α6700](https://img.shields.io/badge/Sony-%CE%B16700-EA5B0C)](docs/USAGE.md)
-[![Firmware 2.00](https://img.shields.io/badge/Firmware-2.00-555555)](docs/USAGE.md)
-[![Downloads](https://img.shields.io/github/downloads/Himpq/Pilot/total)](https://github.com/Himpq/Pilot/releases) &nbsp; · &nbsp; English · [中文](README.zh-CN.md)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/GPLv3-52788A?label=license&labelColor=26292b&style=flat" alt="License: GPL v3" /></a>
+  &nbsp;
+  <a href="docs/USAGE.md"><img src="https://img.shields.io/badge/BIONZ_XR-986D50?label=platform&labelColor=26292b&style=flat" alt="Platform: BIONZ XR" /></a>
+  &nbsp;
+  <a href="https://github.com/Himpq/Pilot/releases"><img src="https://img.shields.io/github/downloads/Himpq/Pilot/total?label=downloads&labelColor=26292b&color=527E70&style=flat" alt="Downloads" /></a>
+  &nbsp;
+  <a href="https://github.com/Himpq/Pilot/stargazers"><img src="https://img.shields.io/github/stars/Himpq/Pilot?label=stars&labelColor=26292b&color=94835B&style=flat" alt="GitHub stars" /></a>
+</p>
 
-Pilot is a modular extension framework for Sony cameras. It supports runtime access to AP / CP memory, writing to code regions, and loading feature modules from the SD card.
+<p align="center">
+  <strong>A modular extension framework for Sony cameras.</strong>
+</p>
 
-**[Usage](docs/USAGE.md) · [Development](docs/DEVELOPMENT.md) · [Porting](docs/PORTING.md) · [Research Credits](NOTICE.md)**
+<p align="center">
+  Pilot supports runtime access to AP / CP memory, writing to code regions, and loading feature modules from the SD card.
+</p>
+
+<p align="center">
+  <strong><a href="docs/USAGE.md">Usage</a> · <a href="docs/DEVELOPMENT.md">Development</a> · <a href="docs/PORTING.md">Porting</a> · <a href="NOTICE.md">Research Credits</a></strong>
+  &nbsp; | &nbsp;
+  English · <a href="README.zh-CN.md">中文</a>
+</p>
+
+---
 
 ## Features
 
-- **Video** — [2K / 4K / 5.76K OpenGate, 6K recording and oversampled 1080p](modules/video_modes/) · [Shutter angle control](modules/shutter_angle/)
-- **Monitoring** — [Anamorphic de-squeeze](modules/desqueeze/) · [Live waveform](modules/pilot_canvas/) · [Handheld stability indicator](modules/handheld_assist/)
-- **Photography** — [Picture Profile LUTs (PPLUT1–4) for stills](modules/pplut_still/)
-- **Pilot Utils** — [FL2 / FL3 Creative Looks, SD card speed check bypass and shutter closing at power-off](modules/utils/) · [Browse and contribute filters](filters/)
-- **Extensions** — [Manage modules in the camera menu](modules/menu_ui/) · [Wireless debugging](modules/sdb/)
+<p align="center">
+  <img src="docs/assets/pilot-features-osd.jpg" alt="Pilot OSD feature showcase" width="96%" />
+</p>
 
-[All modules](modules/README.md) · [Community modules](community.json) · [Downloads](https://github.com/Himpq/Pilot/releases)
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Video</strong><br />
+      <sub><a href="modules/video_modes/">2K / 4K / 5.76K OpenGate, 6K recording &amp; oversampled 1080p</a> · <a href="modules/shutter_angle/">Shutter angle control</a></sub>
+    </td>
+    <td width="50%">
+      <strong>Monitoring</strong><br />
+      <sub><a href="modules/desqueeze/">Anamorphic de-squeeze</a> · <a href="modules/pilot_canvas/">Live waveform</a> · <a href="modules/handheld_assist/">Handheld stability indicator</a></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Photography &amp; Utils</strong><br />
+      <sub><a href="modules/pplut_still/">PPLUT1–4 for stills</a> · <a href="modules/utils/">FL2 / FL3, SD speed bypass &amp; shutter close</a> · <a href="filters/">Filters</a></sub>
+    </td>
+    <td width="50%">
+      <strong>Extensions</strong><br />
+      <sub><a href="modules/menu_ui/">Manage modules in the camera menu</a> · <a href="modules/sdb/">Wireless debugging</a></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <a href="modules/README.md">All modules</a> · <a href="community.json">Community modules</a> · <a href="https://github.com/Himpq/Pilot/releases">Downloads</a>
+</p>
 
 ## Discussion
 Feel free to open an issue to report bugs, suggest new ideas, or share your success stories. See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for PRs and adding your plugin to [community.json](community.json).
