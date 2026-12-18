@@ -1,0 +1,14 @@
+{
+  "name": "sample",
+  "description": "Minimal reference Pilot module demonstrating PilotSdk config, MenuUI bilingual options, model isolation, and logging",
+  "version": "0.1.0",
+  "abi": 2,
+  "devices": ["a6700", "a7c2", "fx30"],
+  "modules": ["pilot_sample.so"],
+  "artifacts": {
+    "a6700": "pilot_sample.so",
+    "a7c2": "pilot_sample_a7c2.so",
+    "fx30": "pilot_sample_fx30.so"
+  },
+  "requires": ["pilot_menu_ui.so"]
+}
