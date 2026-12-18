@@ -46,3 +46,9 @@
 ## 停用
 
 在 Pilot 菜单中将 **Video Mode** 切回 **Stock**，或从 `/pilot/modules.json` 中移除 `pilot_video_modes.so` 后完整断电重启。
+
+## 2K OpenGate 容器尺寸
+
+相机端容器高度修复、实机测试结果、构建方法与复现步骤见 [2K_OPENGATE_CONTAINER.md](2K_OPENGATE_CONTAINER.md)（英文）。该修复已在 ILCE-6700 实机上验证：XAVC S HD 的 23.976p、29.97p 与 59.94p 均写出正确的 `1920×1280` 容器，关闭 OpenGate 后的普通 HD 仍为 `1920×1080`。S-I HD、PAL 与 320M 本身尚未测试。
+
+相机内回放的画幅取决于当前选中的模式，与文件无关。处于 OpenGate 模式时，修正后的 2K 与 4K OpenGate 素材都正确显示 3:2；切到普通视频模式后，两者都会被压成 16:9。因此该修复没有引入回放退化，修正后的 2K 在两种模式下的表现都与 4K 一致。把内嵌 XML 与 sidecar XML 一并改成 1280／3:2 不改变任何一种模式下的结果，4K 的 XML 同样写着错误高度，所以回放画幅不由元数据决定。
