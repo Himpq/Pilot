@@ -46,3 +46,7 @@
 ## 停用
 
 在 Pilot 菜单中将 **Video Mode** 切回 **Stock**，或从 `/pilot/modules.json` 中移除 `pilot_video_modes.so` 后完整断电重启。
+
+## 2K OpenGate 容器尺寸
+
+2K OpenGate 的 MP4 容器高度问题、相机端修复尝试、构建方法与测试步骤见 [2K_OPENGATE_CONTAINER.md](2K_OPENGATE_CONTAINER.md)（英文）。该修复尚未在实机上验证。
