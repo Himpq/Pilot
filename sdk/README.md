@@ -1,5 +1,7 @@
 # Pilot Module SDK
 
+English · [中文](README.zh-CN.md)
+
 Header-only, zero-`PilotApi`-ABI-change utilities for building independent Pilot `.so` modules.
 
 ## Header Overview
@@ -145,8 +147,8 @@ int set_id = pm ? pm->register_cp_patch_set(pm, &pspec) : -1;
 
 ### Adding a new camera / firmware target
 
-1. Add a single target JSON under `sdk/targets/<model>_<fw>.json` (using `a6700_fw200.json` as template).
-2. Run `python3 sdk/targets/gen_target.py` to regenerate `sdk/pilot_target_<id>.h` and `sdk/pilot_target_select.h`.
+1. Add a single target JSON under `sdk/targets/<model>_<fw>.json` (using `a6700_fw200.json` as template), and optionally a CP target JSON under `sdk/cp_targets/<model>_<fw>.json`.
+2. Run `python3 sdk/targets/gen_target.py` to regenerate `sdk/pilot_target_<id>.h` and `sdk/pilot_target_select.h`, and `python3 sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_target_<id>.h` if CP caves are used.
 3. `ap_appfw.pm` (and `engine_state_off` / `engine_mgr_ptr_off`) is optional: targets omitting `"pm"` or builds targeting another `-DPILOT_MODEL_*` compile cleanly with zero warnings (`-Wall -Wextra -Werror`) and `pilot_pm_hub_acquire()` safely reports `suspend_hooked = 0` / `resume_hooked = 0` via `pilot_pm_target_matches_model()` without touching A6700 offsets.
 
 # General CP Still Capture Hook Hub

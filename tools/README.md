@@ -1,5 +1,7 @@
 # Pilot 通用补丁工具
 
+[English](README.en.md) · 中文
+
 公开代码与本机研究资料分开使用。Python 工具只依赖标准库，构建 RAM 模块时需要 AArch64 编译器和目标 sysroot。
 
 | 内容 | 位置 |

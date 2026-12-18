@@ -1,69 +1,129 @@
-# 新机型 / 固件移植指南
+# Camera & Firmware Porting Guide
 
-本文档面向希望将 **Pilot 框架本身** 移植到新 Sony BIONZ XR 机型或新固件版本的开发者。若只需在已支持机型上开发功能模块，请直接阅读 [DEVELOPMENT.md](DEVELOPMENT.md)。
+English · [中文](PORTING.zh-CN.md)
 
-当前官方目标目录结构可参考 `targets/a6700/` 与 `sdk/` 下的目标头文件。
+This guide explains how to port **Pilot itself** (and its target definitions) to a new Sony BIONZ XR camera body or firmware version. If you only want to write feature modules for already supported cameras, start with [DEVELOPMENT.md](DEVELOPMENT.md).
 
-## 移植总览
+## 1. Two-Layer Target Architecture
 
-将 Pilot 移植到一台新机型（或同一机型的新固件）需要完成以下 4 个部分：
+Pilot separates **boot/framework targets** from **module SDK targets** so simple modules can run across bodies without needing every firmware address:
 
-1. **AP 补丁描述**：`targets/<model>/patch.json`
-2. **CP UIPC v4 补丁**（如需 CP 内存读写）：`targets/<model>/cp/uipc_v4/`
-3. **SDK 目标头文件**：`sdk/pilot_target_<model>_<fw>.h`、`sdk/cp_target_<model>_<fw>.h` 与 `sdk/pilot_target_select.h`
-4. **实机预检与验证**
+| Layer | Files | Controls | Required For |
+|---|---|---|---|
+| **Layer 1: Framework & Boot** | [`models.json`](../models.json), [`patch/pilot_model.h`](../patch/pilot_model.h), `targets/<model>/patch.json`, `targets/<model>/cp/uipc_v4/` | DSO path/symbols, boot island strings, `appFw.so` `DT_INIT` hook, `cpapp-b.bin` UIPC v4 handler, and `pilot_module_model_<id>` isolation | Booting Pilot on the body & building model-tagged `.so` modules |
+| **Layer 2: Module SDK Targets** | `sdk/targets/<target_id>.json`, `sdk/cp_targets/<target_id>.json`, generated headers via `gen_target.py` & `gen_cp_target.py` | AP offsets for `pilot_pm_hook.h` / `pilot_general_hook.h` / `pilot_media_db.h`, and CP caves / `rodata_unlock` L1 bits for `pilot_cpmem_alloc.h` / `sdk->cpmem` | Modules that use `pilot_target_select.h` or `sdk->cpmem` (`pilot_pm_hook`, still-capture hooks, etc.) |
 
-## 1. AP 侧适配：`targets/<model>/patch.json`
+In addition, standalone modules that hook menu tables directly (for example [`modules/menu_ui/`](../modules/menu_ui/)) store per-body AP offsets under `modules/<mod>/targets/<model>.h` (see `modules/menu_ui/targets/fx30.h`).
 
-参考 `targets/a6700/patch.json`，为目标固件准备对应的补丁描述文件：
+## 2. Current Porting Matrix
 
-- **`target` 元信息**：填写 `model`、`firmware`、`binary_size`、`binary_sha256`、`coordinate_rule` 等，确保 `tools/pilot.py flash prepare-ap` 能精确匹配目标 AP 二进制。
-- **`segment` 与 `preconditions`**：核对 `PT_LOAD` 段映射关系与写入前校验条件，避免偏移错位。
-- **`patches`**：定位新固件上的 AP 引导 Hook 点（`pilot.so` 加载入口）及相关权限/初始化补丁位点。
+| Camera | Firmware | Layer 1 (`targets/` & `models.json`) | Layer 2 (`sdk/targets/` & `sdk/cp_targets/`) | Notes |
+|---|---|---|---|---|
+| **Sony α6700** (`ILCE-6700`) | `2.00` | Verified (`targets/a6700/`) | Ready (`a6700_fw200.json`) | Baseline camera; all official modules supported |
+| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Merged (`targets/a7c2/`, `patch.a7c2.json`, `patch/cp/a7c2_uipc_v4/`) | Pending | Supports both `stock` and `fl23` source profiles (`patch/on_camera_profiles.py`); community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) listed in `community.json` |
+| **Sony FX30** (`ILME-FX30`) | `6.01` | Merged (`targets/fx30/`, `pilot_fx30.so`) | Pending | `menu_ui` ported (`modules/menu_ui/targets/fx30.h`); `cp_flash.py` supports FX30 6.01 |
 
-> **注意**：仓库不分发任何索尼原厂固件；所有哈希、偏移校验和回滚备份均在 `prepare-ap` 阶段直接从目标相机通过 USB 读取。
+## 3. Porting Layer 1: Model Identity & AP/CP Boot
 
-## 2. CP 侧适配：`targets/<model>/cp/uipc_v4/`
+### Step 1: Register the Body in `models.json` & `patch/pilot_model.h`
 
-如果目标机型需要支持 `PilotCpMemApi`（CP 内存读写、Patch 与 `CPMEM` 远程调试），需适配 `targets/<model>/cp/uipc_v4/`：
+One Pilot build targets exactly one camera body so foreign binaries cannot be flashed or loaded by mistake:
 
-- `hook.S`：CP 侧拦截入口汇编。
-- `link.ld`：目标 CP 固件空余代码/数据段链接地址。
-- `patch_handler.c`：UIPC v4 路由（`0x90030001`）与 DACR 权限处理逻辑，以及状态标志位地址。
+1. Add an entry in [`models.json`](../models.json) with `camera`, `firmware`, `build_macro` (`PILOT_MODEL_<ID>`), `dso_soname`, `dso_path`, `boot_trace_path`, `marker_symbol`, `mount_callback_symbol`, `get_api_symbol`, `module_model_symbol` (`pilot_module_model_<id>`), `flash_header`, and `island_strings` (`0x400`..`0x490`, constrained by `island_string_slots`).
+2. Add the matching `#elif defined(PILOT_MODEL_<ID>)` branch and `PILOT_MODEL_IDS` entry in [`patch/pilot_model.h`](../patch/pilot_model.h).
+3. Verify zero drift between `models.json`, `patch/pilot_model.h`, and `patch.a7c2.json`:
 
-如果暂不适配 CP 侧，AP 侧模块仍可正常加载，但调用 `PilotCpMemApi` 会返回 `PILOT_STATUS_UNSUPPORTED`。
-
-## 3. SDK 目标头文件：`sdk/`
-
-为了让现有模块（如 `menu_ui`、`desqueeze`、`pilot_canvas` 等）能在新机型上按宏切换编译：
-
-1. 新增 `sdk/pilot_target_<model>_<fw>.h`（参考 `sdk/pilot_target_a6700_fw200.h`），定义 AP 侧相关地址与兼容常量。
-2. 如有 CP 目标地址依赖，新增 `sdk/cp_target_<model>_<fw>.h`（参考 `sdk/cp_target_a6700_fw200.h`）。
-3. 更新 `sdk/pilot_target_select.h`，增加 `-DPILOT_TARGET_<ID>=1` 的条件分支（保持与现有生成结构一致）。
-
-## 4. 实机验证清单
-
-完成上述文件后，建议按以下顺序验证：
-
-1. **只读预检（不写机身）**：
    ```sh
-   python tools/pilot.py flash prepare-ap --map targets/<model>/patch.json --pilot ./pilot.so --output-dir ./ap-plan
+   python tools/pilot_tool/models.py --check
+   python -m unittest tools/tests/test_models.py tools/tests/test_profiles.py
    ```
-   检查生成的 `preflight-report.json`，确认所有位点期望字节与相机实际固件一致。
-2. **只读 Flasher 自检**：
+
+### Step 2: Author `targets/<model>/patch.json` (AP Map)
+
+Use `targets/a6700/patch.json`, `targets/a7c2/patch.json`, and `targets/fx30/patch.json` as references:
+
+- **`target`**: set `model`, `firmware`, `binary_size`, `binary_sha256`, `patched_binary_sha256`, and `coordinate_rule`.
+  - If a body legitimately runs modified stock images (like `a7c2` `fl23`) that leave all Pilot hook windows and headers untouched, add them under `target.accepted_sources` (validated by `patch/on_camera_profiles.py`).
+- **`segment`**: verify `PT_LOAD[0]` `p_filesz` / `p_memsz` extension offsets (`0x60` / `0x68`) and confirm `island_va` + `island_size` do not overlap the next `PT_LOAD` segment.
+- **`patches`**: encode the `DT_INIT` epilogue branch (`post_fsys_mount_branch`), the AArch64 loader island (`post_fsys_mount_dlopen_island` with inline strings matching `models.json` `island_strings`), and the two `PT_LOAD[0]` size patches.
+- **Note**: the repository distributes zero Sony firmware binaries. All SHA-256 checks, pre-write backups, and readback verification happen over USB during `prepare-ap` / `flash`.
+
+### Step 3: Port CP UIPC v4 (`targets/<model>/cp/uipc_v4/`)
+
+Required if modules on the new body need `PilotCpMemApi` (`api->cp_mem`) or `pilot_sdb` `CPMEM`:
+
+- **`hook.S` & `link.ld`**: thumb/ARM hook entry and free CP code/data cave addresses.
+- **`patch_handler.c`**: UIPC v4 route (`0x90030001`) + DACR patcher + status slot VA.
+- **`cp.patch` (`pilot.patch.v1`)**: attach the `cpapp-b.bin` SHA-256, `patched_sha256`, `size_bytes`, and `receiver-hook` / `uipc-v4-handler` byte windows inside `targets/<model>/patch.json` (and wire writer validation in `patch/cp_flash.py` if adding a new CP target).
+
+If CP UIPC v4 is not ported yet, AP-only modules still load and `api->cp_mem` calls return `PILOT_STATUS_UNSUPPORTED`.
+
+## 4. Porting Layer 2: Module SDK Target JSONs (`sdk/`)
+
+To allow SDK-based modules (using `pilot_pm_hook.h`, `pilot_general_hook.h`, `pilot_media_db.h`, or `sdk->cpmem`) to compile for a new body with `-DPILOT_TARGET_<ID>=1`:
+
+### AP & Still-Capture Target (`sdk/targets/<model>_fw<ver>.json`)
+
+Follow [`sdk/targets/a6700_fw200.json`](../sdk/targets/a6700_fw200.json) (`schema: "pilot.still-target.v1"`):
+
+- `target_id` (e.g. `fx30_fw601`), `macro_name` (`PILOT_TARGET_FX30_FW601`), `model`, `firmware`.
+- `ap_appfw.pm`: `suspend_bl_off` / `resume_bl_off` + original instructions/targets + `engine_state_off` / `engine_mgr_ptr_off` (required by `pilot_pm_hook.h`).
+- `cp_still_sites`, `ap_appfw.dmm`, and `ap_appfw.media_db` (required by `pilot_general_hook.h` / `pilot_media_db.h`).
+
+Regenerate `sdk/pilot_target_<id>.h` and `sdk/pilot_target_select.h`:
+
+```sh
+python sdk/targets/gen_target.py
+```
+
+### CP Memory Cave Target (`sdk/cp_targets/<model>_fw<ver>.json`)
+
+Follow [`sdk/cp_targets/a6700_fw200.json`](../sdk/cp_targets/a6700_fw200.json) (`schema: "pilot.cp-target.v1"`):
+
+- `cp_image_sha256`, `cp_base_va`, `uipc_v4` (`hook_site_va`, `handler_va`, `status_slot_va`, `scratch_va`, `trigger_site_va`, etc.).
+- `rodata_unlock`: L1 descriptor range if any code caves sit in `.rodata` (`XN=1`).
+- `code_caves` and `state_caves`: audited unused `.text` / `.rodata` / `.bss` spans.
+
+Generate `sdk/cp_target_<id>.h`:
+
+```sh
+python sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_target_<id>.h
+```
+
+## 5. Module Compatibility Declarations (`module.json` & `build.sh`)
+
+- In `modules/<mod>/module.json`, list supported `devices`, `abi: 2`, `requires`, and per-model `artifacts` (see [`modules/menu_ui/module.json`](../modules/menu_ui/module.json) and [`modules/sample/module.json`](../modules/sample/module.json)).
+- In `modules/<mod>/build.sh`, accept `PILOT_MODEL` (`a6700`, `fx30`, `a7c2`, ...), pass `-D$model_macro`, and assert via `readelf -sW` that `pilot_module_model_<id>` is exported.
+
+## 6. On-Camera Verification Checklist
+
+1. **Cross-build DSO & run offline checks**:
    ```sh
-   python tools/pilot.py flash writer-check ...
+   PILOT_MODEL=<model> PILOT_SYSROOT=/path/to/sysroot bash patch/build_pilot_dso.sh
+   python tools/pilot_tool/models.py --check
+   python -m unittest discover -s patch/tests -p 'test_*.py'
+   python -m unittest discover -s tools/tests -p 'test_*.py'
    ```
-3. **刷入并检查启动日志**：
-   刷入后开机，检查 SD 卡 `/pilot/log.txt` 中框架是否正常加载模块。
-4. **CP 路由验证**（如已适配 UIPC v4）：
-   运行 `cp-check` / `cp-install` 后，通过 `pilot_sdb` 或测试模块确认 `PilotCpMemApi` 读写正常。
-5. **回滚验证**：
-   确认 `flash restore` 能完整恢复原始字节。
+2. **Read-only AP preflight (no flash writes)**:
+   ```sh
+   python tools/pilot.py flash prepare-ap --map targets/<model>/patch.json --pilot ./build/<dso_soname> --output-dir ./ap-plan
+   ```
+   Confirm `preflight-report.json` matches every stock window byte on the camera.
+3. **Read-only flasher check**:
+   ```sh
+   python tools/pilot.py flash writer-check --map ./ap-plan/patch.json --writer <writer.so> --pilot ./ap-plan/<dso_soname>
+   ```
+4. **Flash AP & inspect SD boot log**: install, cold power-cycle (remove battery >= 5s), and verify `/pilot/log.txt` loads `pilot_menu_ui` / `pilot_sample` cleanly.
+5. **Verify CP UIPC v4 (if ported)**: run `cp-check` → `cp-install` → verify `PilotCpMemApi` via `pilot_sdb` (`cpmem read`) or an SDK test module.
+6. **Verify rollback**: confirm `flash restore` and `cp-restore` cleanly restore stock SHA-256 checksums.
 
-## 提交社区移植
+## 7. Submitting a Community Port
 
-移植验证通过后，欢迎提交 PR（详见 [CONTRIBUTING.md](CONTRIBUTING.md)），并在 PR 中附上：
-- 实机型号与固件版本号
-- `prepare-ap` 预检通过情况及实机启动日志摘要
-- 如适配了社区模块，可同步补充到根目录 `community.json`
+Open a PR ([CONTRIBUTING.md](CONTRIBUTING.md)) with:
+
+- Camera model and firmware version
+- `models.py --check` / offline unit test results and read-only `prepare-ap` summary
+- Cold-boot `/pilot/log.txt` snippet and rollback confirmation
+- Optional entry in [`community.json`](../community.json) (`ports[]`) if distributing standalone prebuilt binaries
+
+[Back to README](../README.md)

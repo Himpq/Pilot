@@ -8,7 +8,7 @@
 
 Pilot is a modular extension framework for Sony cameras. It supports runtime access to AP / CP memory, writing to code regions, and loading feature modules from the SD card.
 
-**[Usage](docs/USAGE.md) · [Development](docs/DEVELOPMENT.md) · [Research Credits](NOTICE.md)**
+**[Usage](docs/USAGE.md) · [Development](docs/DEVELOPMENT.md) · [Porting](docs/PORTING.md) · [Sample Module](modules/sample/) · [Research Credits](NOTICE.md)**
 
 ## Features
 
@@ -25,16 +25,28 @@ Feel free to open an issue to report bugs, suggest new ideas, or share your succ
 
 ## Develop
 
-- **Module loading**: SD-card manifest (`/pilot/modules.json`) with dependency ordering.
+- **Module loading**: SD-card manifest (`/pilot/modules.json`) with dependency ordering and per-model isolation (`models.json` / `patch/pilot_model.h`).
 - **Memory ops**: AP/CP read/write via `PilotApi`, async UIPC v4 batching, CP alloc helpers.
-- **Hook SDK**: `sdk/pilot_general_hook.h` & `sdk/pilot_mod_util.h` for zero-boilerplate patching.
+- **Hook & SDK**: `sdk/pilot_sdk.h`, `sdk/pilot_ap_hook.h`, `sdk/pilot_cpmem_alloc.h`, `sdk/pilot_pm_hook.h`, `sdk/pilot_general_hook.h`, and `sdk/pilot_mod_util.h` for safe patching and lifecycle management.
 - **Logging**: SD-card I/O plus isolated framework (`log`) and per-module (`mlog`) logs.
 - **SD-card loaded & crash-safe**: Only a minimal boot hook lives on the AP. Modules and `/pilot/modules.json` stay on the SD card—if a module misbehaves, pull the card or disable it in `modules.json` to recover without touching internal flash.
 - **RAM-only patching**: Modules patch AP/CP memory at runtime instead of baking feature changes into persistent firmware binaries, keeping installs clean and reversible.
-- **Wireless debugging (`sdb`)**: Run shell commands, push/pull SD card files, inspect logs, and access CP memory over Wi-Fi via `pilot_sdb` without repeated card swaps and cold reboots.  
----
-- [Porting to a new camera / firmware](docs/PORTING.md) (中文)
-- [General patch tools](tools/README.md) (中文)
+- **Wireless debugging (`sdb`)**: Run shell commands, push/pull SD card files, inspect logs, and access AP/CP memory over Wi-Fi via [`pilot_sdb`](modules/sdb/) without repeated card swaps and cold reboots.
+
+- [Development & SDK Guide](docs/DEVELOPMENT.md) · [中文](docs/DEVELOPMENT.zh-CN.md)
+- [Sample Module Template (`modules/sample/`)](modules/sample/)
+- [Porting to a New Camera / Firmware](docs/PORTING.md) · [中文](docs/PORTING.zh-CN.md)
+- [General Patch Tools](tools/README.en.md) · [中文](tools/README.md)
+
+## Camera Porting Status
+
+| Camera | Firmware | AP Boot & DSO | CP UIPC v4 | SDK Target (`sdk/targets/`) | Modules & Notes |
+|---|---|---|---|---|---|
+| **Sony α6700** (`ILCE-6700`) | `2.00` | Verified on hardware (`targets/a6700/`, `pilot.so`, `PilotManager`) | Verified on hardware (`targets/a6700/patch.json`) | Ready (`a6700_fw200.json`) | All official modules (`modules/README.md`) + `sample` |
+| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Target & flasher merged (`targets/a7c2/`, `patch.a7c2.json`, `stock` / `fl23` profiles) | Patch & delta writer merged (`patch/cp/a7c2_uipc_v4/`, `cp_flash_a7c2.py`) | Pending | Community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) & `a7c2-open-gate` in `community.json`; `sample` builds; official modules pending |
+| **Sony FX30** (`ILME-FX30`) | `6.01` | Target & map merged (`targets/fx30/`, `pilot_fx30.so`) | Map & writer support merged (`targets/fx30/cp/uipc_v4/`, `cp_flash.py`) | Pending | `menu_ui` ported (`targets/fx30.h`, `pilot_menu_ui_fx30.so`) + `sample` builds; other official modules pending |
+
+See [docs/PORTING.md](docs/PORTING.md) and [models.json](models.json) for how model isolation and target configs work.
 
 ## Sponsors
 
