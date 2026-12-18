@@ -5,7 +5,7 @@ Usage:
     python targets/a7c2/cp/uipc_v4/gen_patch.py --cpapp <cpapp-b.bin> --out <cp.json>
 
 The two payloads come from `build.sh` in this directory:
-    patch.bin   884 B  -> written at VA 0x00C63EA4 (file 0x00B5BEA4)
+    patch.bin   900 B  -> written at VA 0x00C63EA4 (file 0x00B5BEA4)
     branch.bin    4 B  -> replaces the hook at file 0x003ABB0A
 
 Every window is verified against the stock image before the spec is written, so

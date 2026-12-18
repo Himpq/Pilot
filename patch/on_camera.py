@@ -217,7 +217,7 @@ KNOWN_PILOT_CP_WRITER_SHA256 = frozenset(
     {
         # hardened CP writer (15,408 B, 2026-11-28)
         "65802b98ec1efdbffdc60aea27eebb1da9e37704e77d5a667ae590cd955193cc",
-        # hardened CP writer with A7 C II 3-window support (15,616 B, 2026-12-17)
+        # hardened CP writer with A7 C II 3-window support (15,656 B, 2026-12-18)
         "10147e91eab2c25e59b849e8fd425ead53c94a33d7c269f2a1aa7f1aafbb6f9a",
     }
 )
