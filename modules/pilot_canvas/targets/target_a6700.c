@@ -18,6 +18,16 @@ static const CanvasTargetOffsets g_a6700_offsets = {
     .shutter_rcv_got   = A6700_INPUT_RECEIVE_GOT,
 };
 
+static const CanvasCpOffsets g_a6700_cp_offsets = {
+    .opd_table_va      = A6700_CP_OPD_TABLE_VA,
+    .opd_entry_stride  = A6700_CP_OPD_ENTRY_STRIDE,
+    .lens_info_base_va = A6700_CP_LENS_INFO_BASE_VA,
+    .wb_gain_off       = A6700_CP_WB_GAIN_OFF,
+    .syncrc_geom_va    = A6700_CP_SYNCRC_GEOM_VA,
+    .upm_telem_va      = A6700_CP_UPM_TELEM_VA,
+    .upm_telem_len     = A6700_CP_UPM_TELEM_LEN,
+};
+
 static int a6700_probe(uintptr_t base)
 {
     if (!base || !g_api || !g_api->memory_read)
@@ -42,6 +52,7 @@ const CanvasTarget g_canvas_target_a6700_fw200 = {
             CANVAS_CAP_CP_SENSORS |
             CANVAS_CAP_TEXT,
     .off = &g_a6700_offsets,
+    .cp  = &g_a6700_cp_offsets,
     .probe = a6700_probe,
     .install_host_hooks = NULL,
 };

@@ -28,4 +28,13 @@
 #define A6700_INPUT_RECEIVE_CALL      0x0190C5E0ull
 #define A6700_INPUT_RECEIVE_GOT       0x04F1FB78ull
 
+/* CP RAM live sensor addresses (A6700 2.00) */
+#define A6700_CP_OPD_TABLE_VA         0x015B6398ull
+#define A6700_CP_OPD_ENTRY_STRIDE     0x70u
+#define A6700_CP_LENS_INFO_BASE_VA    0x016A4998ull
+#define A6700_CP_WB_GAIN_OFF          0x334u
+#define A6700_CP_SYNCRC_GEOM_VA       0x01696490ull
+#define A6700_CP_UPM_TELEM_VA         0x011C6964ull
+#define A6700_CP_UPM_TELEM_LEN        0x240u
+
 #endif

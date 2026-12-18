@@ -38,9 +38,19 @@ typedef struct {
 } A7c2HostState;
 
 static const CanvasTargetOffsets g_a7c2_offsets = {
-    /* Verified in local firmware exports; keep caps=0 until runtime-validated. */
+    /* Verified in local firmware exports; keep caps=CANVAS_CAP_FRAME until others are validated. */
     .update_frame_got = LV_UPDATE_FRAME,
     .draw_fb_got      = LV_DRAW_FB,
+};
+
+static const CanvasCpOffsets g_a7c2_cp_offsets = {
+    .opd_table_va      = A7C2_CP_OPD_TABLE_VA,
+    .opd_entry_stride  = A7C2_CP_OPD_ENTRY_STRIDE,
+    .lens_info_base_va = A7C2_CP_LENS_INFO_BASE_VA,
+    .wb_gain_off       = A7C2_CP_WB_GAIN_OFF,
+    .syncrc_geom_va    = A7C2_CP_SYNCRC_GEOM_VA,
+    .upm_telem_va      = A7C2_CP_UPM_TELEM_VA,
+    .upm_telem_len     = A7C2_CP_UPM_TELEM_LEN,
 };
 
 static uintptr_t      g_a7c2_base;
@@ -272,6 +282,34 @@ static int a7c2_install_host_hooks(void)
     if (!a7c2_resolve_widget_ops())
         return 0;
 
+#if defined(PILOT_A7C2_CP_PROBE)
+    /* One-shot read-only WB (+0x280..+0x400) and GEOM (-0x40..+0x80) probe. */
+    if (g_api->cp_mem && g_api->cp_mem->read) {
+        u8 wb[0x180];
+        if (g_api->cp_mem->read(A7C2_CP_LENS_INFO_BASE_VA + 0x280ull, wb, sizeof(wb)) == PILOT_STATUS_OK) {
+            for (u32 off = 0u; off + 4u <= sizeof(wb); off += 4u) {
+                u16 r = (u16)wb[off] | ((u16)wb[off + 1u] << 8);
+                u16 b = (u16)wb[off + 2u] | ((u16)wb[off + 3u] << 8);
+                if (r >= 0x0080u && r <= 0x0C00u && b >= 0x0080u && b <= 0x0C00u)
+                    mlogf("A7C2_WB_CAND +0x%x r=%u(0x%x) b=%u(0x%x)", 0x280u + off, r, r, b, b);
+            }
+        }
+        u8 gm[0xC0];
+        if (g_api->cp_mem->read(A7C2_CP_SYNCRC_GEOM_VA - 0x40ull, gm, sizeof(gm)) == PILOT_STATUS_OK) {
+            for (u32 off = 0u; off + 16u <= sizeof(gm); off += 2u) {
+                u16 w = (u16)gm[off] | ((u16)gm[off + 1u] << 8);
+                u16 h = (u16)gm[off + 2u] | ((u16)gm[off + 3u] << 8);
+                if (w >= 1280u && w <= 7680u && h >= 720u && h <= 5120u && w > h) {
+                    u16 ow = (u16)gm[off + 12u] | ((u16)gm[off + 13u] << 8);
+                    u16 oh = (u16)gm[off + 14u] | ((u16)gm[off + 15u] << 8);
+                    mlogf("A7C2_GEOM_CAND off=%+d %ux%u out=%ux%u",
+                          (int)off - 0x40, w, h, ow, oh);
+                }
+            }
+        }
+    }
+#endif
+
     for (unsigned d = 0; d < PILOT_DISPLAY_COUNT; ++d)
         g_a7c2_orig[d] = (a7c2_update_fn)(g_a7c2_base + lv_bindings[d].update);
 
@@ -298,10 +336,11 @@ static int a7c2_install_host_hooks(void)
 
 const CanvasTarget g_canvas_target_a7c2_fw201 = {
     .name = "a7c2_fw201",
-    /* Frame hook enabled for RGBA4444 SharedCanvas + run_on_ui hardware test.
-     * Touch, DISP, shutter, CP sensors, and TextRM stay disabled. */
-    .caps = CANVAS_CAP_FRAME,
+    /* Frame hook and CP sensors (OPD/lens/UPM verified live via LV8/LV9) enabled.
+     * Touch, DISP, shutter, and TextRM stay disabled. */
+    .caps = CANVAS_CAP_FRAME | CANVAS_CAP_CP_SENSORS,
     .off = &g_a7c2_offsets,
+    .cp  = &g_a7c2_cp_offsets,
     .probe = a7c2_probe,
     .install_host_hooks = a7c2_install_host_hooks,
 };

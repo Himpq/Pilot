@@ -30,10 +30,21 @@ typedef struct {
     uintptr_t shutter_rcv_got;
 } CanvasTargetOffsets;
 
+typedef struct {
+    uintptr_t opd_table_va;
+    uint32_t  opd_entry_stride;
+    uintptr_t lens_info_base_va;
+    uint32_t  wb_gain_off;
+    uintptr_t syncrc_geom_va;
+    uintptr_t upm_telem_va;
+    uint32_t  upm_telem_len;
+} CanvasCpOffsets;
+
 typedef struct CanvasTarget {
     const char *name;
     uint32_t caps;
     const CanvasTargetOffsets *off;
+    const CanvasCpOffsets *cp;
 
     /* Returns non-zero when appFw.so matches this target profile. */
     int (*probe)(uintptr_t appfw_base);

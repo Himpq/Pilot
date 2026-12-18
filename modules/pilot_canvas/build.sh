@@ -11,6 +11,9 @@ EXTRA_CFLAGS=()
 if [[ "${PILOT_MODEL:-}" == "a7c2" ]]; then
     EXTRA_CFLAGS+=("-DPILOT_MODEL_A7C2")
 fi
+if [[ "${PILOT_CP_PROBE:-0}" == "1" ]]; then
+    EXTRA_CFLAGS+=("-DPILOT_A7C2_CP_PROBE")
+fi
 TMP="$(mktemp -d /tmp/pilot-canvas.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 

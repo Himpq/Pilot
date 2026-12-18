@@ -29,4 +29,19 @@ static const LvBinding lv_bindings[] = {
     {0x5afbc18,0x1d2f3d4,0x250,0x258,{0x400fee0,0x40171d8},565,556,43},
     {0x5b03db0,0x1dbf374,0x198,0x1a0,{0x3f26eb8,0x3f2bcb8},383,263,43}
 };
+
+/* CP RAM live sensor addresses (A7C II 2.01 cpapp-b.bin static-matched vs A6700 2.00):
+ *   OPD table:      5/5 movw/movt matches (+0x9B3A0, also in A7C2_CP_NOTES.md)
+ *   Lens info base: 16 votes across 121 exact refs (+0x9B2F8, pre_ok=True)
+ *   SyncRCCalc geom:26 votes in 0x4000 window (+0x9B1F0)
+ *   UPM telemetry:  7 votes across 31 exact refs (+0x306A8, pre_ok=True)
+ * Pending live read verification on hardware before enabling CANVAS_CAP_CP_SENSORS. */
+#define A7C2_CP_OPD_TABLE_VA          0x01651738ull
+#define A7C2_CP_OPD_ENTRY_STRIDE      0x70u
+#define A7C2_CP_LENS_INFO_BASE_VA     0x0173FC90ull
+#define A7C2_CP_WB_GAIN_OFF           0x334u
+#define A7C2_CP_SYNCRC_GEOM_VA        0x01731680ull
+#define A7C2_CP_UPM_TELEM_VA          0x011F700Cull
+#define A7C2_CP_UPM_TELEM_LEN         0x240u
+
 #endif
