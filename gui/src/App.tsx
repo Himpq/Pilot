@@ -610,6 +610,12 @@ export function App() {
     let unlisten: (() => void) | null = null;
     onPatchLog((ev) => {
       if (!active) return;
+      if (ev.stream === "usb-state") {
+        void scanCameras().then(
+          (cams) => { if (active) setCameras(cams); },
+          () => { if (active) setCameras([]); }
+        );
+      }
       if (ev.target === "ap_patch") {
         setApLog((prev) => (prev ? `${prev}\n${ev.line}` : ev.line));
       } else if (ev.target === "uipc") {

@@ -1,5 +1,6 @@
 """A wrapper to use libusb. Default on linux, on Windows you have to install a generic driver for your camera"""
 
+import sys
 import usb.core
 import usb.util
 
@@ -65,6 +66,10 @@ class UsbBackend(BaseUsbBackend):
   return self.dev.get_active_configuration()[(0, 0)]
 
  def reset(self):
+  # Darwin reports our own claim as an active driver. PyUSB claims are idempotent.
+  if sys.platform == 'darwin' and self.getId() in ((0x054c, 0x0e76), (0x054c, 0x0336)):
+   usb.util.claim_interface(self.dev, 0)
+   return
   try:
    if self.dev.is_kernel_driver_active(0):
     self.dev.detach_kernel_driver(0)

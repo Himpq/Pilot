@@ -29,13 +29,18 @@ jobs:
         with:
           targets: ${{ inputs.arch }}
 
-      - name: Prepare embedded Python + libusb runtime
+      - name: Prepare embedded runtime
         shell: bash
         run: |
           set -euo pipefail
           RUNTIME_DIR="gui/src-tauri/runtime"
           rm -rf "$RUNTIME_DIR"
           mkdir -p "$RUNTIME_DIR/python" "$RUNTIME_DIR/pilot"
+
+          # Match the minimum macOS version in tauri.macos.conf.json.
+          clang -fobjc-arc -mmacosx-version-min=11.0 \
+            -framework Foundation -framework IOKit -framework IOUSBHost \
+            gui/src-tauri/mac_usb.m -o "$RUNTIME_DIR/pilot-usb"
 
           # Download python-build-standalone (CPython 3.13)
           PY_TAG="20241206"
@@ -94,6 +99,7 @@ jobs:
           test -f "$runtime/pilot/targets/a6700/patch.json"
           test -f "$runtime/pilot/tools/pilot.py"
           test -x "$runtime/python/bin/python3"
+          test -x "$runtime/pilot-usb"
           echo "Verified bundled Pilot runtime for ${{ inputs.arch }}"
 
       - name: Upload DMG artifact

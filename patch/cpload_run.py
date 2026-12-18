@@ -1,5 +1,5 @@
 """Sony USB transport used by Pilot camera tools."""
-import os, sys, time
+import errno, os, sys, time, weakref
 from pathlib import Path
 try:
     # Resolve the bundled libusb-1.0.dll directory from the installed package: venv and conda
@@ -38,7 +38,12 @@ def dev_key(dev):
 
 
 def open_libusb():
-    return [pmca_libusb.MscContext(), pmca_libusb.VendorSpecificContext()]
+    contexts = [pmca_libusb.MscContext(), pmca_libusb.VendorSpecificContext()]
+    if sys.platform == "darwin":
+        for ctx in contexts:
+            # Do not keep disconnected devices alive across USB re-enumeration.
+            ctx.open_drivers = weakref.WeakSet()
+    return contexts
 
 
 def list_sony(ctxs, quiet=False):
@@ -47,7 +52,10 @@ def list_sony(ctxs, quiet=False):
         try:
             for dev in ctx.listDevices(SONY_ID_VENDOR):
                 try:
-                    found.append((dev, ctx, ctx.openDevice(dev)))
+                    drv = ctx.openDevice(dev)
+                    if sys.platform == "darwin":
+                        ctx.open_drivers.add(drv)
+                    found.append((dev, ctx, drv))
                 except Exception as e:
                     if not quiet:
                         log("     (open failed) %r" % (e,))
@@ -94,6 +102,8 @@ def auth_with_recover(ctxs, drv):
     try:
         return try_auth(drv), drv
     except Exception as e:
+        if sys.platform == "darwin" and getattr(e.__context__ or e, "errno", None) == errno.ENODEV:
+            raise RuntimeError("USB device disconnected. Select Mass Storage mode on the camera and try again") from e
         log("authentication failed (%r); USB reset and one retry ..." % (e,))
         try:
             usb_reset_dev(drv)
@@ -127,6 +137,15 @@ class Session:
     def __enter__(self):
         self.healthy = True
         self.ctxs = open_libusb()
+        try:
+            return self._connect()
+        except BaseException:
+            # Python does not call __exit__ if __enter__ raises.
+            if sys.platform == "darwin":
+                self.__exit__(*sys.exc_info())
+            raise
+
+    def _connect(self):
         devs = list_sony(self.ctxs)
         log("visible Sony devices: %d" % len(devs))
         for dev, ctx, drv in devs:
@@ -150,7 +169,9 @@ class Session:
                             log("MSC device: pid=0x%04X model=%s"
                                 % (drv.getId()[1], getattr(info, "model", "?")))
                             break
-                    except Exception:
+                    except Exception as exc:
+                        if sys.platform == "darwin":
+                            log("MSC probe failed: %r" % (exc.__cause__ or exc.__context__ or exc,))
                         continue
             if msc is None:
                 raise RuntimeError("no Sony MSC camera and no service identity; set the camera "
@@ -208,6 +229,14 @@ class Session:
                 self.auth.stop()
             except Exception:
                 pass
+        if sys.platform == "darwin":
+            self.healthy = False
+            for ctx in self.ctxs:
+                for drv in list(ctx.open_drivers):
+                    try:
+                        usb.util.dispose_resources(drv.backend.dev)
+                    except Exception as exc:
+                        log("USB close warning: %r" % (exc,))
 
     def call(self, fn, *args):
         if not self.healthy:

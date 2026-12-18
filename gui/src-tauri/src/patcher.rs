@@ -553,6 +553,84 @@ pub fn get_patch_overview(model_id: Option<String>) -> PatchOverview {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraUsb {
+    Storage(u64),
+    Msc,
+    Service,
+    Other,
+    Absent,
+}
+
+#[cfg(target_os = "macos")]
+impl CameraUsb {
+    fn probe(helper: &Path) -> Result<Self, String> {
+        let probe = Command::new(helper).arg("--probe").output()
+            .map_err(|e| format!("USB 检查失败 {e}"))?;
+        if !probe.status.success() {
+            return Err(format!("USB 检查失败 {} {}", probe.status, String::from_utf8_lossy(&probe.stderr)));
+        }
+        match String::from_utf8_lossy(&probe.stdout).trim() {
+            "msc" => Ok(Self::Msc),
+            "service" => Ok(Self::Service),
+            "other" => Ok(Self::Other),
+            "absent" => Ok(Self::Absent),
+            id => id.parse().map(Self::Storage).map_err(|_| "USB 设备标识无效".into()),
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Storage(_) | Self::Msc => "已检测到 α6700 大容量存储模式 (0E76)",
+            Self::Service => "仍检测到服务接口 (0336)，无法确认相机已退出服务模式",
+            Self::Other => "检测到 Sony 设备，但没有可用的相机接口。请在相机上选择大容量存储 (MSC)",
+            Self::Absent => "未检测到相机，请检查 USB 连接并选择大容量存储 (MSC)",
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn wait_camera_usb(after: bool, mut probe: impl FnMut() -> Result<CameraUsb, String>) -> Result<CameraUsb, String> {
+    use CameraUsb::*;
+    let mut last = probe()?;
+    for _ in 0..12 {
+        #[cfg(not(test))]
+        thread::sleep(std::time::Duration::from_millis(250));
+        let next = probe()?;
+        // Wait through the brief disconnect when the camera changes USB identity.
+        let ready = matches!(next, Storage(_) | Msc) || (!after && next == Service) || (after && next == Other);
+        if ready && next == last {
+            return Ok(next);
+        }
+        last = next;
+    }
+    if after {
+        Ok(last)
+    } else {
+        Err(format!("USB 尚未就绪。{}", last.message()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_camera_usb(helper: &Path) -> Result<(), String> {
+    let CameraUsb::Storage(registry_id) = wait_camera_usb(false, || CameraUsb::probe(helper))? else {
+        return Ok(());
+    };
+    let script = r#"on run argv
+        set cmd to quoted form of (item 1 of argv) & " " & quoted form of (item 2 of argv)
+        do shell script cmd with administrator privileges with prompt "Pilot Manager 需要安全卸载 α6700 已挂载的存储卷并临时接管 USB。完成后重新插线可恢复存储模式。"
+    end run"#;
+    let result = Command::new("/usr/bin/osascript")
+        .args(["-e", script]).arg(helper).arg(registry_id.to_string())
+        .output().map_err(|e| format!("USB 授权失败 {e}"))?;
+    if !result.status.success() {
+        return Err(format!("USB 接管未完成，请检查存储卷是否正在使用。{}",
+                           String::from_utf8_lossy(&result.stderr)));
+    }
+    Ok(())
+}
+
 fn spawn_and_stream(
     app: &AppHandle,
     target: &str,
@@ -560,6 +638,7 @@ fn spawn_and_stream(
     script: &Path,
     args: &[String],
     cwd: &Path,
+    _model: &str,
 ) -> Result<(i32, String), String> {
     let (python_bin, python_ok) = find_python_bin();
     if !python_ok {
@@ -567,6 +646,15 @@ fn spawn_and_stream(
     }
     if !script.is_file() {
         return Err(format!("脚本不存在: {}", script.display()));
+    }
+
+    #[cfg(target_os = "macos")]
+    let helper = cwd.with_file_name("pilot-usb");
+    #[cfg(target_os = "macos")]
+    let monitor_usb = _model == "a6700" && cwd.ends_with("Resources/runtime/pilot");
+    #[cfg(target_os = "macos")]
+    if monitor_usb {
+        prepare_camera_usb(&helper)?;
     }
 
     let cmd_preview = format!(
@@ -685,6 +773,17 @@ fn spawn_and_stream(
         },
     );
 
+    #[cfg(target_os = "macos")]
+    if monitor_usb {
+        let message = wait_camera_usb(true, || CameraUsb::probe(&helper))
+            .map(|state| state.message().to_owned())
+            .unwrap_or_else(|e| format!("无法确认操作后的 USB 状态。{e}"));
+        let _ = app.emit("patch-log", PatchLogEvent {
+            target: target.to_string(),
+            stream: "usb-state".to_string(),
+            line: format!("[USB] {message}"),
+        });
+    }
     Ok((code, full))
 }
 
@@ -1077,7 +1176,7 @@ pub fn run_ap_action(
         }
     }
 
-    let (code, output) = spawn_and_stream(app, "ap_patch", action, &cli, &args, &vendor)?;
+    let (code, output) = spawn_and_stream(app, "ap_patch", action, &cli, &args, &vendor, &profile.id)?;
     if (action == "clean" || action == "clean_foreign") && code == 0 && !output.contains("removed ") {
         let _ = app.emit(
             "patch-log",
@@ -1141,7 +1240,7 @@ pub fn run_uipc_action(
         args.push("--yes".to_string());
     }
 
-    let (code, output) = spawn_and_stream(app, "uipc", action, &cli, &args, &vendor)?;
+    let (code, output) = spawn_and_stream(app, "uipc", action, &cli, &args, &vendor, &profile.id)?;
     if (action == "cp_clean" || action == "cp_clean_foreign") && code == 0 && !output.contains("removed ") {
         let _ = app.emit(
             "patch-log",
@@ -1385,4 +1484,36 @@ pub fn sync_latest_pilot_dso(
         ),
         output: logs.join("\n"),
     })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod camera_usb_tests {
+    use super::{wait_camera_usb, CameraUsb::{self, *}};
+
+    fn poll(after: bool, sequence: &[CameraUsb]) -> Result<CameraUsb, String> {
+        let mut states = sequence.iter().copied();
+        wait_camera_usb(after, || Ok(states.next().unwrap_or(*sequence.last().unwrap())))
+    }
+
+    #[test]
+    fn verify_then_clean_waits_for_reenumeration() {
+        assert_eq!(poll(true, &[Service, Service, Absent, Storage(42), Storage(42)]), Ok(Storage(42)));
+        assert_eq!(poll(false, &[Absent, Other, Msc, Msc]), Ok(Msc));
+        assert_eq!(poll(false, &[Storage(1), Storage(2), Storage(2)]), Ok(Storage(2)));
+    }
+
+    #[test]
+    fn clean_then_verify_checks_the_current_mode() {
+        assert_eq!(poll(true, &[Service, Absent, Other]), Ok(Other));
+        assert!(poll(false, &[Other]).is_err());
+        assert!(poll(false, &[Absent]).is_err());
+        assert_eq!(poll(false, &[Storage(3)]), Ok(Storage(3)));
+        assert_eq!(poll(true, &[Service]), Ok(Service));
+        assert_eq!(poll(true, &[Absent]), Ok(Absent));
+    }
+
+    #[test]
+    fn probe_error_does_not_start_an_action() {
+        assert_eq!(wait_camera_usb(false, || Err("probe failed".into())), Err("probe failed".into()));
+    }
 }

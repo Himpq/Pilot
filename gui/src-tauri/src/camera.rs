@@ -347,6 +347,7 @@ fn collect_sony_usb_nodes(val: &serde_json::Value, out: &mut Vec<CameraDevice>) 
         serde_json::Value::Object(map) => {
             let vendor = map
                 .get("vendor_id")
+                .or_else(|| map.get("USBDeviceKeyVendorID"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_lowercase();
@@ -358,6 +359,7 @@ fn collect_sony_usb_nodes(val: &serde_json::Value, out: &mut Vec<CameraDevice>) 
                     .to_string();
                 let pid = map
                     .get("product_id")
+                    .or_else(|| map.get("USBDeviceKeyProductID"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
@@ -386,7 +388,7 @@ fn collect_sony_usb_nodes(val: &serde_json::Value, out: &mut Vec<CameraDevice>) 
 #[cfg(not(target_os = "windows"))]
 pub fn scan_sony_cameras() -> Vec<CameraDevice> {
     let out = match Command::new("system_profiler")
-        .args(["SPUSBDataType", "-json"])
+        .args(["SPUSBHostDataType", "SPUSBDataType", "-json"])
         .output()
     {
         Ok(o) if o.status.success() => o.stdout,
@@ -396,8 +398,31 @@ pub fn scan_sony_cameras() -> Vec<CameraDevice> {
         return Vec::new();
     };
     let mut cameras = Vec::new();
-    if let Some(tree) = json.get("SPUSBDataType") {
-        collect_sony_usb_nodes(tree, &mut cameras);
+    for report in ["SPUSBHostDataType", "SPUSBDataType"] {
+        collect_sony_usb_nodes(&json[report], &mut cameras);
+        if !cameras.is_empty() {
+            break;
+        }
     }
     cameras
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_sony_camera_on_both_usb_report_formats() {
+        for device in [
+            serde_json::json!({"_name":"ILCE-6700", "USBDeviceKeyVendorID":"0x054c", "USBDeviceKeyProductID":"0x0e76"}),
+            serde_json::json!({"_name":"ILCE-6700", "vendor_id":"0x054c (Sony)", "product_id":"0x0e76"}),
+        ] {
+            let tree = serde_json::json!([{"_items":[{"USBDeviceKeyVendorID":"0x0451", "_items":[device]}]}]);
+            let mut cameras = Vec::new();
+            collect_sony_usb_nodes(&tree, &mut cameras);
+            assert_eq!(cameras.len(), 1);
+            assert_eq!(cameras[0].name, "ILCE-6700");
+            assert_eq!(cameras[0].pnp_id, "VID_054C&PID_0E76");
+        }
+    }
 }

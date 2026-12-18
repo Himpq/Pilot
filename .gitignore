@@ -13,3 +13,5 @@ gui/dist/
 gui/dist-portable/
 gui/.cache/
 gui/src-tauri/target/
+gui/src-tauri/gen/schemas/
+gui/src-tauri/runtime/
