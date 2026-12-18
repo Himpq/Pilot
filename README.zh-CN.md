@@ -42,13 +42,13 @@ Pilot 是索尼相机的模块化扩展框架，支持运行时访问 AP / CP �
 
 ## 机型迁移进度
 
-| 机型 | 固件 | AP 引导与 DSO | CP UIPC v4 | SDK Target（`sdk/targets/`） | 模块适配与当前说明 |
-|---|---|---|---|---|---|
-| **Sony α6700**（`ILCE-6700`） | `2.00` | 已实机验证（`targets/a6700/`、`pilot.so`、`PilotManager`） | 已实机验证（`targets/a6700/patch.json`） | 已就绪（`a6700_fw200.json`） | 全部官方模块（[`modules/README.md`](modules/README.md)）+ `sample` 示例模块 |
-| **Sony α7C II**（`ILCE-7CM2`） | `2.01` | 已合入 AP 目标与刷写支持（`targets/a7c2/patch.json`，兼容 `stock` 与 `fl23` 基线） | 已合入补丁与刷写支持（`targets/a7c2/cp/uipc_v4/`、`patch/cp_flash.py`） | 待补齐 | 社区移植 [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) 与 `a7c2-open-gate` 已收录于 `community.json`；`sample` 支持编译；官方模块待合并 |
-| **Sony FX30**（`ILME-FX30`） | `6.01` | 已合入目标与映射（`targets/fx30/`、`pilot_fx30.so`） | 已合入映射与刷写支持（`targets/fx30/cp/uipc_v4/`、`cp_flash.py`） | 待补齐 | `menu_ui` 已完成移植（`targets/fx30.h`、`pilot_menu_ui_fx30.so`），`sample` 支持编译；其余官方业务模块待适配 |
+| 机型 | 固件 | AP / CP | SDK Target | 模块 |
+|---|---|---|---|---|
+| **α6700** | 2.00 | 已验证 | 已就绪 | 全部官方模块 |
+| **α7C II** | 2.01 | 已合入 | 待补齐 | 社区移植（[`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2)） |
+| **FX30** | 6.01 | 已合入 | 待补齐 | 已适配 `menu_ui` |
 
-机型隔离机制与 Target 配置格式详见 [新机型 / 固件移植指南](docs/PORTING.zh-CN.md) 与 [`models.json`](models.json)。
+Target 配置与移植细节详见 [docs/PORTING.zh-CN.md](docs/PORTING.zh-CN.md) 与 [`models.json`](models.json)。
 
 ## 赞助与致谢
 
