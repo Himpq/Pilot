@@ -11,6 +11,18 @@ container fields, and a normal HD clip shot after switching OpenGate off
 still says 1920x1080. See [the results](#hardware-results) below. S-I HD,
 PAL, and 320M itself were not tested.
 
+One tradeoff is worth stating up front, because a reviewer should not have
+to discover it. A 2K OpenGate clip with a correct container now plays
+squeezed to 16:9 in the camera's own player, where the old lying container
+accidentally played as correct 3:2. The files themselves are correct in
+Finder, QuickTime, VLC, and editors, which is the point of the fix, and 4K
+OpenGate already shows that correct files are what this project intends to
+write. The squeeze also loses nothing: the full frame is on screen in the
+wrong shape, so checking focus and exposure still works. The difference sits
+in Sony's HD playback path rather than in Pilot's patches, and
+[in-camera playback](#in-camera-playback-the-tradeoff) below gives the four
+cases and the test that ruled out the XML metadata.
+
 [`tools/fix_opengate_container.py`](../../tools/fix_opengate_container.py)
 (from PR #56) is still the right tool for clips that already exist. This
 branch only changes what the camera writes from now on.
@@ -18,8 +30,10 @@ branch only changes what the camera writes from now on.
 ## The bug
 
 2K OpenGate on the ILCE-6700 records a genuine 1920x1280 H.264 stream. The
-SPS says 1920x1280, the encoded picture really is 3:2, and the camera and
-mpv-based players such as IINA display it correctly.
+SPS says 1920x1280, the encoded picture really is 3:2, and mpv-based
+players such as IINA display it correctly. The camera's own player shows it
+as 3:2 too, though that turns out to depend on the container being wrong,
+which is the tradeoff described later.
 
 The MP4 container disagrees. Sony's writer stamps 1920x1080 into both the
 `tkhd` track dimensions and the `avc1` sample entry, so Finder, QuickTime,
@@ -115,6 +129,88 @@ The normal HD clip matters as much as the other three. It shows the writer
 height restores cleanly when 2K OpenGate is disabled, so the fix does not
 leak into Stock HD.
 
+## In-camera playback: the tradeoff
+
+Playing these clips back on the camera produced the one result that goes the
+other way, so it belongs here rather than in a footnote.
+
+| Clip | Container | On a Mac and in editors | In camera playback |
+|---|---|---|---|
+| 4K OpenGate | Correct from birth | Correct 3:2 | Correct 3:2 |
+| 2K OpenGate, before this branch | Lies, 1920x1080 | Cropped 16:9 | Correct 3:2 |
+| 2K OpenGate, shot with this branch or repaired by the #56 tool | Correct 1920x1280 | Correct 3:2 | Squeezed to 16:9 |
+| The same corrected 2K clip, with the XML metadata also fixed | Correct 1920x1280 | Correct 3:2 | Still squeezed to 16:9 |
+
+The 4K row is not new testing done for this branch. Unmodified 4K OpenGate
+files have always played as 3:2 both on the camera and on the Mac; 2K was
+the only mode that played cropped on the Mac. That long-standing fact is what
+makes the split informative, because it rules out any explanation where a
+correct tall container is inherently something the camera cannot show.
+
+### The XML test, and what it ruled out
+
+Sony's metadata has its own 1080. Even clips shot with this branch still
+carry `numOfVerticalLine="1080" aspectRatio="16:9"` in the NRT XML, since
+the writer immediate fixed `tkhd` and `avc1` and nothing else. That made the
+XML the obvious suspect for where the player gets its 16:9 assumption, and
+it was cheap to test without writing any code.
+
+One container-corrected clip was edited by hand so that both copies of the
+metadata told the truth: the embedded NRT XML and the `CxxxxM01.XML` sidecar
+on the card both became `numOfVerticalLine="1280" aspectRatio="3:2"`. The
+codec string (`AVC_1920_1080_HP@L41`) was left alone, since an invented enum
+might make the reader reject the file outright. The clip went back onto the
+card under its exact original filename, and it still plays squeezed.
+
+So the XML is not the cause. A metadata writer patch would make the file more
+truthful, and it may be worth doing on those grounds alone, but it would not
+fix playback. That is worth knowing before anyone spends an afternoon hunting
+the metadata writer's 1080 in the hope of fixing the player.
+
+### Where the difference lives
+
+Pilot's playback code treats HD and 4K symmetrically at every site that could
+plausibly diverge. `CompareResolution` relaxes both classes the same way, the
+aspect classifier folds 1280 into 1080 exactly as it folds 2560 into 2160,
+the format-ID function and decoder maximum dimensions follow the same pattern,
+the buffer pools are shared, and the VDF fit patches are identical bytes in
+both mode tables. Those fit patches are mode-active recording state in any
+case, not playback code.
+
+That symmetry is the argument. The container bug was a site Pilot patched for
+4K and missed for HD; here Pilot patches both formats or neither, and the
+camera still behaves differently. Whatever decides playback geometry, Sony
+wrote it. The UHD path has real reasons to fit by actual frame dimensions,
+since DCI widths and the anamorphic pipeline live up there, while HD playback
+is broadcast territory where 16:9 is a safe assumption everywhere Sony ships
+it. A container that says exactly 1920x1080 apparently lets the decoded
+1280-tall frame through with its real shape, and a container that says 1280
+falls into a branch that trusts the format class instead.
+
+One detail was not recorded during these tests: which mode the camera was in
+while each clip played, Stock or 2K OpenGate. The VDF fit patches are only
+resident while an OpenGate mode is selected, so anyone reproducing this
+should note the mode. The four cases above do not depend on guessing it.
+
+### What a playback fix would need
+
+This is a step up from the container fix. That patch moved an instruction
+someone had already identified; here nobody has mapped where Sony's HD player
+decides its layout, and this repository contains no binary and no offset for
+that branch. Fixing it means reverse engineering the HD playback layout code
+in the AP player.
+
+The scaffolding is good, at least. The `PbStart` hook in `og_playback.c`
+already reads the clip's real dimensions before playback begins, which makes
+it the natural place to apply a playback-only fit conditionally. What it
+would patch is the unknown part.
+
+I would treat that as separate work with its own pull request. Holding a
+verified container fix hostage to unmapped reverse engineering in Sony's
+player helps nobody, and the files are the product. A correct container works
+in every editor, while the lie broke Finder, QuickTime, and VLC, which is why
+#56 exists in the first place.
+
 ### Not tested
 
 Three cases remain open, and none of them is covered by the clips above.
@@ -140,10 +236,9 @@ Three cases remain open, and none of them is covered by the clips above.
   settle it by toggling 320M on and off while 2K OpenGate stays active, which
   is exactly the case the move is designed to protect.
 
-One smaller thing is worth a look before release: playback on the camera.
-`og_playback.c` already patches `CompareResolution`, and the two changes
-should not fight each other, but nobody has checked in-camera playback of a
-clip with a corrected container yet.
+In-camera playback has now been checked, and it is the one place the fix
+costs something. That result has its own section above rather than sitting in
+this list, since it is a known tradeoff and not an open question.
 
 ## Branch base and test binary provenance
 
@@ -262,8 +357,10 @@ for being unofficial; it only fails if it genuinely cannot load.
    camera passed this too.
 
 Still worth covering, because the clips above do not: S-I HD, PAL frame
-rates, a 320M toggle on a card that can sustain it, and in-camera playback
-of a corrected clip. See [Not tested](#not-tested).
+rates, and a 320M toggle on a card that can sustain it. See
+[Not tested](#not-tested). Expect a corrected 2K clip to play squeezed in
+camera; that is the known tradeoff described above, not a sign that your
+build is wrong.
 
 ### Backing out
 

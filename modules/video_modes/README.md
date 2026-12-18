@@ -49,4 +49,4 @@
 
 ## 2K OpenGate 容器尺寸
 
-2K OpenGate 的 MP4 容器高度问题、相机端修复、实机测试结果、构建方法与复现步骤见 [2K_OPENGATE_CONTAINER.md](2K_OPENGATE_CONTAINER.md)（英文）。该修复已在 ILCE-6700 实机上验证：XAVC S HD 的 23.976p、29.97p 与 59.94p 均写出正确的 1920×1280 容器，关闭 OpenGate 后的普通 HD 仍为 1920×1080。S-I HD、PAL 与 320M 本身尚未测试。
+2K OpenGate 的 MP4 容器高度问题、相机端修复、实机测试结果、构建方法与复现步骤见 [2K_OPENGATE_CONTAINER.md](2K_OPENGATE_CONTAINER.md)（英文）。该修复已在 ILCE-6700 实机上验证：XAVC S HD 的 23.976p、29.97p 与 59.94p 均写出正确的 1920×1280 容器，关闭 OpenGate 后的普通 HD 仍为 1920×1080。S-I HD、PAL 与 320M 本身尚未测试。有一项已知的取舍：容器修正后的 2K 素材在电脑与剪辑软件中完全正确，但在相机内回放会被压成 16:9，而旧的错误容器反而能正确显示 3:2。4K OpenGate 不受影响，相机与电脑上都是 3:2。实测表明把内嵌 XML 与卡上的 sidecar XML 一并改成 1280／3:2 仍然压扁，所以问题不在元数据，而在索尼自己的 HD 回放路径；Pilot 的回放补丁对 HD 与 4K 是完全对称的。修复回放需要逆向那段未被摸清的代码，适合单独一个 PR。
