@@ -8,7 +8,7 @@
 
 Pilot 是索尼相机的模块化扩展框架，支持运行时访问 AP / CP 内存、写入代码区，并从 SD 卡加载功能模块。
 
-**[使用指南](docs/USAGE.zh-CN.md) · [开发文档](docs/DEVELOPMENT.zh-CN.md) · [机型移植](docs/PORTING.zh-CN.md) · [示例模块](modules/sample/README.zh-CN.md) · [研究来源与致谢](NOTICE.md)**
+**[使用指南](docs/USAGE.zh-CN.md) · [开发文档](docs/DEVELOPMENT.zh-CN.md) · [机型移植](docs/PORTING.zh-CN.md) · [研究来源与致谢](NOTICE.md)**
 
 <table>
   <tr>
@@ -39,11 +39,6 @@ Pilot 是索尼相机的模块化扩展框架，支持运行时访问 AP / CP �
 - **卡载与防变砖**：机身 AP 只挂极简引导钩子，所有功能模块与 `/pilot/modules.json` 均放在 SD 卡上；模块异常时拔卡或在配置中禁用即可恢复，不伤及机身固件。
 - **纯内存热补丁（RAM-only）**：各功能由模块在运行时向 AP / CP 内存打补丁，不改写固化固件里的业务二进制，开关与卸载干净可逆。
 - **SDB 无线调试**：通过 [`pilot_sdb`](modules/sdb/README.zh-CN.md) 在 Wi-Fi 下直接执行命令、推拉 SD 卡文件、查看日志与访问 AP/CP 内存，无需反复插拔卡和冷启动。
-
-- [模块开发与 SDK 指南](docs/DEVELOPMENT.zh-CN.md) · [English](docs/DEVELOPMENT.md)
-- [示例模块模板（`modules/sample/`）](modules/sample/README.zh-CN.md)
-- [新机型 / 固件移植指南](docs/PORTING.zh-CN.md) · [English](docs/PORTING.md)
-- [通用补丁工具](tools/README.md) · [English](tools/README.en.md)
 
 ## 机型迁移进度
 
