@@ -47,8 +47,9 @@ struct cp_patch_window {
 };
 
 #define CP_WINDOW_COUNT 2u
+#define CP_WINDOW_COUNT_MAX 3u
 #define CP_MAX_WINDOW_SIZE 4096u
-#define CP_PLAN_MAX (24u + 16u * CP_WINDOW_COUNT + 2u * CP_WINDOW_COUNT * CP_MAX_WINDOW_SIZE)
+#define CP_PLAN_MAX (24u + 16u * CP_WINDOW_COUNT_MAX + 2u * CP_WINDOW_COUNT_MAX * CP_MAX_WINDOW_SIZE)
 #define CP_RESULT_CAP 512u
 #define CP_MAX_SIGNED_FILE_SIZE 0x7fffffffffffffffULL
 #define CP_WBI_HDR_SIZE 512UL
@@ -58,7 +59,8 @@ __attribute__((visibility("default"), used))
 const unsigned int pilot_cp_hardened_v2 = 0x50434832u;
 
 static unsigned char cp_plan[CP_PLAN_MAX];
-static struct cp_patch_window cp_windows[CP_WINDOW_COUNT];
+static unsigned int cp_window_count = CP_WINDOW_COUNT;
+static struct cp_patch_window cp_windows[CP_WINDOW_COUNT_MAX];
 static u64 cp_file_size;
 
 #ifndef PILOT_CP_FLASH_HOST_TEST
@@ -461,14 +463,16 @@ static int load_cp_plan(void)
 
     for (usize i = 0; i < sizeof(magic); ++i)
         if (cp_plan[i] != magic[i]) return 0;
-    if (plan_uint(cp_plan + 8, 4) != 1u ||
-        plan_uint(cp_plan + 12, 4) != CP_WINDOW_COUNT) return 0;
+    if (plan_uint(cp_plan + 8, 4) != 1u) return 0;
+    u64 plan_windows = plan_uint(cp_plan + 12, 4);
+    if (plan_windows != 2u && plan_windows != 3u) return 0;
+    cp_window_count = (unsigned int)plan_windows;
 
     cp_file_size = plan_uint(cp_plan + 16, 8);
     if (!cp_file_size || cp_file_size > CP_MAX_SIGNED_FILE_SIZE) return 0;
 
-    usize payload = 24u + 16u * CP_WINDOW_COUNT;
-    for (usize i = 0; i < CP_WINDOW_COUNT; ++i) {
+    usize payload = 24u + 16u * cp_window_count;
+    for (usize i = 0; i < cp_window_count; ++i) {
         const unsigned char *row = cp_plan + 24u + 16u * i;
         u64 offset = plan_uint(row, 8);
         u64 length = plan_uint(row + 8, 4);
@@ -488,11 +492,16 @@ static int load_cp_plan(void)
         cp_windows[i].after = cp_plan + payload + (usize)length;
         payload += (usize)length * 2u;
     }
-    /* Window 0 MUST be the 4-byte Thumb-2 receiver branch hook; Window 1 MUST be the handler body (>4 B). */
-    if (cp_windows[0].length != 4u || cp_windows[1].length <= 4u) return 0;
-    /* Before and after must differ on both windows. */
-    if (bytes_equal(cp_windows[0].before, cp_windows[0].after, cp_windows[0].length)) return 0;
-    if (bytes_equal(cp_windows[1].before, cp_windows[1].after, cp_windows[1].length)) return 0;
+    for (usize i = 0; i < cp_window_count; ++i)
+        if (bytes_equal(cp_windows[i].before, cp_windows[i].after, cp_windows[i].length)) return 0;
+    if (cp_window_count == 2u) {
+        /* A6700/FX30: Window 0 is the 4-byte branch hook, Window 1 the handler body. */
+        if (cp_windows[0].length != 4u || cp_windows[1].length <= 4u) return 0;
+    } else {
+        /* A7 C II: 0 = readonly exec flag, 1 = 4-byte receiver hook, 2 = handler body. */
+        if (cp_windows[0].length != 4u || cp_windows[1].length != 4u ||
+            cp_windows[2].length <= 4u) return 0;
+    }
     return payload == (usize)sz;
 }
 
@@ -567,7 +576,7 @@ static int inspect_cp_windows(long fd, unsigned int *mask_out)
 {
     unsigned char buf[CP_MAX_WINDOW_SIZE];
     unsigned int mask = 0;
-    for (usize i = 0; i < CP_WINDOW_COUNT; ++i) {
+    for (usize i = 0; i < cp_window_count; ++i) {
         if (!pread_exact(fd, buf, cp_windows[i].length, cp_windows[i].offset))
             return -1;
         if (bytes_equal(buf, cp_windows[i].after, cp_windows[i].length)) {
@@ -579,7 +588,7 @@ static int inspect_cp_windows(long fd, unsigned int *mask_out)
     }
     *mask_out = mask;
     if (mask == 0u) return 1;
-    if (mask == ((1u << CP_WINDOW_COUNT) - 1u)) return 2;
+    if (mask == ((1u << cp_window_count) - 1u)) return 2;
     return 3;
 }
 
@@ -587,7 +596,11 @@ static const char *state_name(int st, unsigned int mask)
 {
     if (st == 1) return "baseline";
     if (st == 2) return "patched";
-    if (st == 3) return (mask == 2u) ? "mixed_safe" : "mixed_danger_w0_only";
+    if (st == 3) {
+        if (cp_window_count == 2u)
+            return (mask == 2u) ? "mixed_safe" : "mixed_danger_w0_only";
+        return (mask == 5u) ? "mixed_safe" : "mixed_partial";
+    }
     return "unknown";
 }
 
@@ -624,12 +637,20 @@ static int write_and_verify_window(long fd, usize idx, int to_after, usize *byte
 static int rollback_windows(long fd, unsigned int before_mask, unsigned int modified_mask)
 {
     if (!modified_mask) return 1;
-    if (before_mask == 1u) {
+    if (cp_window_count == 2u && before_mask == 1u) {
         /* Starting from dangerous mixed state (W0 armed, W1 zeros): never roll back W1 to zeros! */
         return -1;
     }
-    for (usize step = 0; step < 2u; ++step) {
-        usize idx = ((before_mask & 1u) == 0u) ? step : (1u - step);
+    static const usize a7c2_apply_order[3] = { 0u, 2u, 1u };
+    static const usize a7c2_restore_order[3] = { 1u, 2u, 0u };
+    for (usize step = 0; step < cp_window_count; ++step) {
+        usize idx;
+        if (cp_window_count == 2u)
+            idx = ((before_mask & 1u) == 0u) ? step : (1u - step);
+        else if (before_mask & (1u << 1))
+            idx = a7c2_apply_order[step];   /* returning to a state with the hook armed */
+        else
+            idx = a7c2_restore_order[step];
         if (!(modified_mask & (1u << idx))) continue;
         int orig_is_after = (before_mask & (1u << idx)) != 0u;
         if (write_and_verify_window(fd, idx, orig_is_after, (usize *)0) != 0)
@@ -729,6 +750,7 @@ static void run_mutate(int is_apply, int force_restore)
 
     unsigned int before_mask = 0xFFu;
     int st = inspect_cp_windows(fd, &before_mask);
+    if (cp_window_count != 2u && st == 3 && before_mask != 5u) st = 0;
     if (st < 0) {
         (void)close_file(fd);
         emit_fail(mode_str, "pread_fail", st, 0xFFu, (const char *)0);
@@ -745,7 +767,7 @@ static void run_mutate(int is_apply, int force_restore)
 
     /* S3: If already at exact target state (idempotent, 0 writes), succeed cleanly
      * without requiring the WBI2 gate (still report wbi_status for visibility). */
-    unsigned int target_mask = is_apply ? 3u : 0u;
+    unsigned int target_mask = is_apply ? ((1u << cp_window_count) - 1u) : 0u;
     if (st != 0 && before_mask == target_mask) {
         (void)close_file(fd);
         char out[CP_RESULT_CAP];
@@ -779,17 +801,23 @@ static void run_mutate(int is_apply, int force_restore)
 
     int recovered_mixed = (st == 3) ? 1 : 0;
     int repaired_unknown = (st == 0 && force_restore) ? 1 : 0;
-    /* Strict two-stage order:
-     *   apply:         Stage 1 = Window 1 (568 B handler), Stage 2 = Window 0 (4 B branch).
-     *   restore/force: Stage 1 = Window 0 (4 B stock),     Stage 2 = Window 1 (568 B zeros). */
-    usize order[2];
-    order[0] = is_apply ? 1u : 0u;
-    order[1] = is_apply ? 0u : 1u;
+    /* Dependency-ordered writes:
+     *   2 windows (A6700/FX30): apply handler then branch; restore branch then handler.
+     *   3 windows (A7 C II): apply exec flag, handler, branch; restore in reverse. */
+    usize order[CP_WINDOW_COUNT_MAX];
+    if (cp_window_count == 2u) {
+        order[0] = is_apply ? 1u : 0u;
+        order[1] = is_apply ? 0u : 1u;
+    } else if (is_apply) {
+        order[0] = 0u; order[1] = 2u; order[2] = 1u;
+    } else {
+        order[0] = 1u; order[1] = 2u; order[2] = 0u;
+    }
 
     unsigned int modified_mask = 0u;
     usize bytes_written = 0u;
 
-    for (usize step = 0; step < 2u; ++step) {
+    for (usize step = 0; step < cp_window_count; ++step) {
         usize idx = order[step];
         unsigned int bit = 1u << idx;
         if (!force_restore && (before_mask & bit) == (target_mask & bit))

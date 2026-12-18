@@ -24,7 +24,7 @@
 #ifdef PILOT_MODEL_A7C2
 #define PILOT_CP_CODE_END     0x010C6B84ull
 #define PILOT_CP_SELF_START   0x00C63EA4ull
-#define PILOT_CP_SELF_END     0x00C64240ull
+#define PILOT_CP_SELF_END     0x00C64250ull
 #elif defined(PILOT_MODEL_FX30)
 #define PILOT_CP_CODE_END     0x01134000ull
 #define PILOT_CP_SELF_START   0x00B797B0ull
@@ -44,7 +44,7 @@
 #define PILOT_CP_UIPC_BYTES          20u
 #define PILOT_CP_UIPC_TIMEOUT        1000
 #ifdef PILOT_MODEL_A7C2
-#define PILOT_CP_UIPC_STAT_VA        0x00C64220ull
+#define PILOT_CP_UIPC_STAT_VA        0x00C64230ull
 #elif defined(PILOT_MODEL_FX30)
 #define PILOT_CP_UIPC_STAT_VA        0x00B79A20ull
 #else

@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 from pilot_tool.spec import hex_bytes, integer, validate_spec
 
 WRITER = PATCH_DIR / "pilot_cp_flash.so"
-WRITER_HASH = "65802b98ec1efdbffdc60aea27eebb1da9e37704e77d5a667ae590cd955193cc"
+WRITER_HASH = "10147e91eab2c25e59b849e8fd425ead53c94a33d7c269f2a1aa7f1aafbb6f9a"
 LEGACY_STAGING = tuple("/tmp/jiritsu/" + name for name in (
     "cpdelta-staged.so", "cpdelta.mode", "cp.delta", "cpdelta.result",
 ))
@@ -63,12 +63,6 @@ def load_config(path):
     if (spec["target"]["model"], spec["target"]["firmware"]) != (data["target"]["model"], data["target"]["firmware"]):
         raise ValueError("CP description does not match camera model and firmware")
     model_fw = (spec["target"]["model"], spec["target"]["firmware"])
-    if model_fw == ("Sony ILCE-7CM2 (A7C II)", "2.01"):
-        import cp_flash_a7c2
-        layout = [(o, len(b), len(a)) for o, b, a in cp_flash_a7c2.windows(spec)]
-        if layout != [(0x4EC, 4, 4), (0x3ABB0A, 4, 4), (0xB5BEA4, 884, 884)]:
-            raise ValueError("unexpected ILCE-7CM2 2.01 CP layout")
-        return spec
     layout = [(offset, len(before)) for _, offset, before, _ in iter_cp_windows(spec)]
     if model_fw == ("Sony ILCE-6700", "2.00"):
         if layout != [(0x39FE52, 4), (0xB0AD68, 568)]:
@@ -76,6 +70,9 @@ def load_config(path):
     elif model_fw == ("Sony ILME-FX30", "6.01"):
         if layout != [(0x359002, 4), (0xA717B0, 624)]:
             raise ValueError("CP patch must use the ILME-FX30 6.01 UIPC v4 hook and handler windows")
+    elif model_fw == ("Sony ILCE-7CM2 (A7C II)", "2.01"):
+        if layout != [(0x4EC, 4), (0x3ABB0A, 4), (0xB5BEA4, 900)]:
+            raise ValueError("CP patch must use the A7 C II 2.01 exec-flag, receiver-hook and handler windows")
     else:
         raise ValueError("the hardened CP writer supports Sony ILCE-6700 2.00, Sony ILME-FX30 6.01 and Sony ILCE-7CM2 2.01 only")
     return spec
@@ -90,8 +87,12 @@ def iter_cp_windows(spec: dict) -> list[tuple[str, int, bytes, bytes]]:
         if offset < 0 or len(before) == 0 or len(before) != len(after):
             raise ValueError(f"invalid CP patch window: {entry.get('id', 'unknown')}")
         windows.append((str(entry["id"]), offset, before, after))
-    # Window 0 MUST be the 4-byte branch hook; Window 1 MUST be the handler body.
-    if len(windows[0][2]) != 4 or len(windows[1][2]) <= 4:
+    model = spec["target"].get("model")
+    if model == "Sony ILCE-7CM2 (A7C II)":
+        # A7 C II: [exec flag, receiver branch hook, handler body]
+        if len(windows) != 3 or len(windows[0][2]) != 4 or len(windows[1][2]) != 4 or len(windows[2][2]) <= 4:
+            raise ValueError("A7 C II CP plan requires exec-flag and branch-hook windows plus handler body")
+    elif len(windows) < 2 or len(windows[0][2]) != 4 or len(windows[1][2]) <= 4:
         raise ValueError("CP patch window 0 must be 4-byte branch hook and window 1 handler body")
     return windows
 
@@ -114,7 +115,7 @@ def is_valid_cp_plan(data: bytes) -> bool:
     if len(data) < 56 or not data.startswith(b"PILOTCP1"):
         return False
     ver, count, file_size = struct.unpack_from("<IIQ", data, 8)
-    if ver != 1 or count != 2 or file_size == 0 or file_size > 0x7FFFFFFFFFFFFFFF:
+    if ver != 1 or count not in (2, 3) or file_size == 0 or file_size > 0x7FFFFFFFFFFFFFFF:
         return False
     payload = 24 + 16 * count
     lens = []
@@ -124,7 +125,11 @@ def is_valid_cp_plan(data: bytes) -> bool:
             return False
         lens.append(length)
         payload += length * 2
-    return payload == len(data) and lens[0] == 4 and lens[1] > 4
+    if payload != len(data):
+        return False
+    if count == 2:
+        return lens[0] == 4 and lens[1] > 4
+    return lens[0] == 4 and lens[1] == 4 and lens[2] > 4
 
 
 def classify_cp_image(data: bytes, spec: dict) -> tuple[str, int, list[dict]]:
@@ -175,13 +180,18 @@ def classify_cp_image(data: bytes, spec: dict) -> tuple[str, int, list[dict]]:
         if full_sha != target["sha256"]:
             return "unknown", 0xFF, details
         return "baseline", 0, details
-    if mask == 3:
+    full_mask = (1 << len(windows)) - 1
+    if mask == full_mask:
         if full_sha != target["patched_sha256"]:
             return "unknown", 0xFF, details
-        return "patched", 3, details
-    if mask == 2:
-        return "mixed_safe", 2, details
-    return "mixed_danger_w0_only", 1, details
+        return "patched", full_mask, details
+    if len(windows) == 2:
+        if mask == 2:
+            return "mixed_safe", 2, details
+        return "mixed_danger_w0_only", 1, details
+    if mask == 5:
+        return "mixed_safe", 5, details
+    return "mixed_partial", mask, details
 
 
 def print_wbi_remediation(reason: str, *, context: str = "rejected") -> None:
@@ -766,9 +776,6 @@ def cmd_mutate(session, spec: dict, writer: bytes, plan: bytes, state_dir: Path,
 
 
 def run(session, spec: dict, action: str, state_dir: Path) -> None:
-    if "7CM2" in spec["target"].get("model", ""):
-        import cp_flash_a7c2
-        return cp_flash_a7c2.run(session, spec, action, state_dir)
     if action == "check":
         cmd_check(session, spec)
         return

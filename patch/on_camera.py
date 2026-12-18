@@ -68,7 +68,7 @@ FLASH_POLL_SECONDS = 120
 
 # A map without a "runtime" block is the original, camera-verified A6700 2.00
 # description; keep its exact paths and writer header.  Model-specific maps
-# (for example patch.a7c2.json) carry a complete runtime block generated from
+# (for example targets/a7c2/patch.json) carry a complete runtime block generated from
 # models.json, so this utility needs no registry file of its own.
 LEGACY_RUNTIME = {
     "model_id": "a6700",
@@ -209,12 +209,16 @@ KNOWN_PILOT_AP_WRITER_SHA256 = frozenset(
         "1ebc1da73f7c7b258cd98534598cb8a6704160465e777d0f52f38b7a9c4c5a0f",
         # generic data-driven AP writer (11,352 B, 2026-11-24)
         "b44156141a753a0ff5a384feb87d9d4398609965a892df174746c985d02efebf",
+        # hardened AP writer with optional plan flash-header trailer (24,856 B, 2026-12-17)
+        "0cc4de23fd28cf05c7881f3911248b0f46884875e35de154769cc0285000d9b1",
     }
 )
 KNOWN_PILOT_CP_WRITER_SHA256 = frozenset(
     {
         # hardened CP writer (15,408 B, 2026-11-28)
         "65802b98ec1efdbffdc60aea27eebb1da9e37704e77d5a667ae590cd955193cc",
+        # hardened CP writer with A7 C II 3-window support (15,616 B, 2026-12-17)
+        "10147e91eab2c25e59b849e8fd425ead53c94a33d7c269f2a1aa7f1aafbb6f9a",
     }
 )
 
@@ -262,7 +266,16 @@ def is_valid_pilot_plan(data: bytes) -> bool:
         if reserved != 0 or length == 0 or length > 4096 or off + length > img_size:
             return False
         payload += length * 2
-    return payload == len(data)
+    if payload == len(data):
+        return True
+    if payload + 4 > len(data):
+        return False
+    header_length = struct.unpack_from("<I", data, payload)[0]
+    if header_length < 2 or header_length > 32 or payload + 4 + header_length != len(data):
+        return False
+    if data[-1:] != b"\n":
+        return False
+    return all(0x20 <= byte <= 0x7e for byte in data[payload + 4:payload + 4 + header_length - 1])
 
 
 def parse_writer_result(data: bytes) -> dict[str, str]:
@@ -378,15 +391,11 @@ def configure_ap(patch_map: dict, writer: Path | None) -> dict:
     global FLASH_MODULE_PATH
     runtime = configure_model(patch_map)
     configure_flash_header(patch_map)
-    if writer is None and runtime["model_id"] == "a7c2":
-        FLASH_MODULE_PATH = REPO_ROOT / "patch" / "pilot_ap_flash_a7c2.so"
     return runtime
 
 
 def load_writer(patch_map: dict, require_hardened: bool = False) -> bytes:
     writer = FLASH_MODULE_PATH.read_bytes()
-    if patch_map.get("runtime", {}).get("model_id") == "a7c2" and b"A7C2PILOTFLASH\n" not in writer:
-        raise RuntimeError("A7C II AP writer required")
     writer_meta = patch_map.get("flash_writer")
     if writer_meta is not None and (
         len(writer) != writer_meta.get("size_bytes")
@@ -1654,8 +1663,6 @@ def main() -> int:
         spec = cp_flash.load_config(MAP_PATH)
         cr = load_transport(paths.transport_root)
         action = args.cp_action or ("install" if args.cp_install else "restore" if args.cp_restore else "check")
-        if "7CM2" in spec["target"]["model"] and action not in ("check", "install", "restore", "clean"):
-            parser.error(f"unsupported A7C II CP action: {action}")
         with cr.Session(skip_hasp=True) as session:
             cp_flash.run(session, spec, action, STATE_DIR)
         return 0

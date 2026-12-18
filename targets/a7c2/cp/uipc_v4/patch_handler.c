@@ -37,17 +37,17 @@
 #define EXEC_START    0x00128000u   /* code/header start (live header)      */
 #define EXEC_END      0x010C6B84u   /* + readonly-data: XN=0 after the flag  */
 #define SELF_START    0x00C63EA4u
-/* 884-byte blob at SELF_START ends at 0x00C64218; the status page must sit
+/* 900-byte blob at SELF_START ends at 0x00C64228; the status page must sit
  * after it.  0x00C64180 (the old value) is inside cp_patch_apply itself --
  * the v4 branch entry -- so writing the status page there replaced live
  * instructions.  Keep STATUS_VA >= SELF_START + PATCH_BYTES or the handler
  * will clobber itself on the first frame. */
-#define PATCH_BYTES   884u
-#define SELF_END      0x00C64240u   /* status page (0x20) + guard */
+#define PATCH_BYTES   900u
+#define SELF_END      0x00C64250u   /* status page (0x20) + guard */
 #define DATA_START    0x010C7000u   /* initialized-data start (live header)  */
 #define DATA_END      0x01B85F5Cu   /* runtime-memory end (live header)      */
 
-#define STATUS_VA     0x00C64220u   /* SELF_START + PATCH_BYTES, 16-aligned */
+#define STATUS_VA     0x00C64230u   /* SELF_START + PATCH_BYTES, 16-aligned */
 #define STATUS_MAGIC  0x50544348u /* 'PTCH' */
 
 enum {
@@ -110,8 +110,10 @@ static uint32_t run_entries(const uint8_t *p, uint32_t len, int do_apply) {
     const uint8_t *end = p + len;
     uint32_t res = PATCH_OK;
     do {
-        if ((uint32_t)(end - p) < PATCH_V4_ENT)
-            return PATCH_BAD_LENGTH;
+        if ((uint32_t)(end - p) < PATCH_V4_ENT) {
+            res = PATCH_BAD_LENGTH;
+            break;
+        }
         uint32_t dst = read_u32(p);
         uint32_t sz = read_u16(p + 4u);
         p += PATCH_V4_ENT;
@@ -190,11 +192,9 @@ int cp_patch_apply(uint8_t *msg, uint32_t length) {
         if (read_u16(msg + 2u) != 0u)
             goto record_and_wipe;
         ent_buf = msg + PATCH_V4_HDR;
-        if (length == 0u) {
-            result = run_entries(ent_buf, ent_len, 0);
-        } else {
-            result = run_entries(ent_buf, length - PATCH_V4_HDR, 0);
-        }
+        if (length != 0u)
+            ent_len = length - PATCH_V4_HDR;
+        result = run_entries(ent_buf, ent_len, 0);
         if (result != PATCH_OK)
             goto record_and_wipe;
     } else {
@@ -228,10 +228,7 @@ int cp_patch_apply(uint8_t *msg, uint32_t length) {
         goto record_and_wipe;
     }
 
-    if (length == 0u)
-        result = run_entries(ent_buf, ent_len, 1);
-    else
-        result = run_entries(ent_buf, length - PATCH_V4_HDR, 1);
+    result = run_entries(ent_buf, ent_len, 1);
 
 record_and_wipe:
     {
