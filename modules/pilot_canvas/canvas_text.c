@@ -2,6 +2,7 @@
  * widget via Widget::initNode, plus UI-thread frame flush hook. */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_scope_trace.h"
 #include "canvas_target.h"
 
 #define PILOT_CANVAS_MAX_TEXTS      8u
@@ -23,11 +24,129 @@ struct canvas_text_slot {
 static struct canvas_text_slot g_texts[PILOT_CANVAS_MAX_TEXTS];
 static pthread_mutex_t g_text_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_text_any_dirty;
+static int g_text_suppressed;
 
 typedef void (*fn_void_self)(void *self);
 static fn_void_self g_orig_update_frame;
 static fn_void_self g_orig_draw_fb;
 static int g_frame_hooked;
+
+#define UI_TASK_CAP 16u
+typedef struct {
+    int in_use;
+    int pending;
+    int done;
+    int cancelled;
+    PilotCanvasUiFn fn;
+    void *user;
+    pthread_cond_t cond;
+} UiTaskSlot;
+
+static pthread_mutex_t g_ui_task_lock = PTHREAD_MUTEX_INITIALIZER;
+static UiTaskSlot g_ui_tasks[UI_TASK_CAP];
+static int g_ui_tasks_inited;
+static pthread_t g_ui_thread;
+static int g_ui_thread_known;
+
+static void drain_ui_tasks_locked_init(void)
+{
+    if (g_ui_tasks_inited)
+        return;
+    for (u32 i = 0; i < UI_TASK_CAP; ++i)
+        pthread_cond_init(&g_ui_tasks[i].cond, NULL);
+    g_ui_tasks_inited = 1;
+}
+
+static void drain_ui_tasks_ui(void)
+{
+    pthread_mutex_lock(&g_ui_task_lock);
+    g_ui_thread = pthread_self();
+    g_ui_thread_known = 1;
+    drain_ui_tasks_locked_init();
+    for (u32 i = 0; i < UI_TASK_CAP; ++i) {
+        UiTaskSlot *t = &g_ui_tasks[i];
+        if (!t->in_use || !t->pending)
+            continue;
+        t->pending = 0;
+        if (t->cancelled) {
+            t->in_use = 0;
+            continue;
+        }
+        PilotCanvasUiFn fn = t->fn;
+        void *user = t->user;
+        pthread_mutex_unlock(&g_ui_task_lock);
+        fn(user);
+        pthread_mutex_lock(&g_ui_task_lock);
+        t->done = 1;
+        if (t->cancelled)
+            t->in_use = 0;
+        else
+            pthread_cond_broadcast(&t->cond);
+    }
+    pthread_mutex_unlock(&g_ui_task_lock);
+}
+
+__attribute__((visibility("default")))
+PilotStatus pilot_canvas_run_on_ui_v1(PilotCanvasUiFn fn, void *user)
+{
+    if (!fn)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    if (!g_frame_hooked)
+        return PILOT_STATUS_NOT_FOUND;
+
+    pthread_mutex_lock(&g_ui_task_lock);
+    if (g_ui_thread_known && pthread_equal(pthread_self(), g_ui_thread)) {
+        pthread_mutex_unlock(&g_ui_task_lock);
+        fn(user);
+        return PILOT_STATUS_OK;
+    }
+    drain_ui_tasks_locked_init();
+    int slot = -1;
+    for (u32 i = 0; i < UI_TASK_CAP; ++i) {
+        if (!g_ui_tasks[i].in_use) {
+            slot = (int)i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        pthread_mutex_unlock(&g_ui_task_lock);
+        return PILOT_STATUS_SYSTEM;
+    }
+    UiTaskSlot *t = &g_ui_tasks[slot];
+    t->in_use = 1;
+    t->pending = 1;
+    t->done = 0;
+    t->cancelled = 0;
+    t->fn = fn;
+    t->user = user;
+    pthread_mutex_unlock(&g_ui_task_lock);
+
+    canvas_notify_draw_async();
+
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 250000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&g_ui_task_lock);
+    while (!t->done) {
+        if (pthread_cond_timedwait(&t->cond, &g_ui_task_lock, &ts) != 0)
+            break;
+    }
+    int ok = t->done;
+    if (ok) {
+        t->in_use = 0;
+    } else {
+        t->cancelled = 1;
+        if (!t->pending)
+            t->in_use = 0;
+    }
+    pthread_mutex_unlock(&g_ui_task_lock);
+    return ok ? PILOT_STATUS_OK : PILOT_STATUS_SYSTEM;
+}
 
 static void canvas_flush_dirty_texts_ui(void)
 {
@@ -47,19 +166,49 @@ static void canvas_flush_dirty_texts_ui(void)
     s_in_flush = 0;
 }
 
+static void flush_panels_timed(void)
+{
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    canvas_flush_dirty_panels_ui();
+    canvas_scope_trace_end("flush_panels", start_us, cpu_us, 0);
+}
+
+static void flush_texts_timed(void)
+{
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    canvas_flush_dirty_texts_ui();
+    canvas_scope_trace_end("flush_texts", start_us, cpu_us, 0);
+}
+
+static void native_frame_timed(const char *stage, fn_void_self fn, void *self)
+{
+    if (!fn)
+        return;
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    fn(self);
+    canvas_scope_trace_end(stage, start_us, cpu_us, 0);
+}
+
 static void pilot_update_frame_hook(void *ws)
 {
-    if (g_orig_update_frame)
-        g_orig_update_frame(ws);
-    canvas_flush_dirty_texts_ui();
+    drain_ui_tasks_ui();
+    /* Flush dirty panels BEFORE WidgetSystem::updateFrame() so Sony's UI engine
+     * sees the mutated Sprite and schedules GraphicsEngine::drawFramebuffer()
+     * immediately on this VSYNC instead of waiting for a native widget redraw. */
+    flush_panels_timed();
+    native_frame_timed("native_update_frame", g_orig_update_frame, ws);
+    flush_texts_timed();
 }
 
 static void pilot_draw_fb_hook(void *ge)
 {
-    canvas_flush_dirty_panels_ui();
-    canvas_flush_dirty_texts_ui();
-    if (g_orig_draw_fb)
-        g_orig_draw_fb(ge);
+    drain_ui_tasks_ui();
+    flush_panels_timed();
+    flush_texts_timed();
+    native_frame_timed("native_draw_framebuffer", g_orig_draw_fb, ge);
 }
 
 int canvas_install_frame_hook(void)
@@ -202,6 +351,26 @@ PilotStatus pilot_canvas_text_clear_all_v1(void)
     return PILOT_STATUS_OK;
 }
 
+__attribute__((visibility("default")))
+PilotStatus pilot_canvas_set_text_suppressed_v1(int suppressed)
+{
+    int next = suppressed ? 1 : 0;
+    pthread_mutex_lock(&g_text_lock);
+    if (g_text_suppressed != next) {
+        g_text_suppressed = next;
+        for (u32 i = 0; i < PILOT_CANVAS_MAX_TEXTS; ++i) {
+            if (!g_texts[i].used)
+                continue;
+            for (u32 d = 0; d < PILOT_DISPLAY_COUNT; ++d)
+                g_texts[i].dirty[d] = 1;
+        }
+        g_text_any_dirty = 1;
+    }
+    pthread_mutex_unlock(&g_text_lock);
+    canvas_notify_draw_async();
+    return PILOT_STATUS_OK;
+}
+
 void canvas_sync_texts(void *widget, u32 disp)
 {
     if (!widget || disp >= PILOT_DISPLAY_COUNT || !g_sym.text_ctor ||
@@ -216,6 +385,7 @@ void canvas_sync_texts(void *widget, u32 disp)
     };
 
     pthread_mutex_lock(&g_text_lock);
+    int suppressed = g_text_suppressed;
     for (u32 i = 0; i < PILOT_CANVAS_MAX_TEXTS; ++i) {
         struct canvas_text_slot *s = &g_texts[i];
         if (!s->used)
@@ -228,8 +398,10 @@ void canvas_sync_texts(void *widget, u32 disp)
                 s->dirty[d] = 1;
         }
 
+        int want_visible = s->active && !suppressed;
+
         if (!s->mls[disp]) {
-            if (!s->active)
+            if (!want_visible)
                 continue;
             s->mls[disp] = calloc(1, 0x400);
             if (!s->mls[disp])
@@ -251,7 +423,7 @@ void canvas_sync_texts(void *widget, u32 disp)
             continue;
 
         void *mls = s->mls[disp];
-        if (!s->active) {
+        if (!want_visible) {
             g_sym.elem_set_visible(mls, false);
             mlogf("CANVAS_TEXT_HIDE disp=%u slot=%u tag=%s", disp, i, s->tag);
         } else {

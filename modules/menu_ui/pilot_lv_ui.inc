@@ -1,9 +1,3 @@
-/*
- * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
- * SPDX-License-Identifier: MIT
- * Pilot: https://github.com/Himpq/Pilot
- * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
- */
 /* Pilot Live View text service, startup progress and public text API.
  * Native text-widget binding and rendering live in pilot_lv_text_widget.inc.
  */

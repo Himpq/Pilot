@@ -10,6 +10,7 @@
 
 #include "pilot_canvas_internal.h"
 #include "canvas_target.h"
+#include "../../sdk/pilot_compat.h"
 
 #if defined(PILOT_MODEL_A7C2)
 __attribute__((visibility("default"), used))
@@ -26,13 +27,18 @@ static void *worker(void *arg)
     int has_cp = (target->caps & CANVAS_CAP_CP_SENSORS) != 0u;
 
     if (has_cp) {
-        canvas_mon_widget_init();
         canvas_scope_widget_init();
         canvas_focal_widget_init();
         canvas_status_widget_init();
         canvas_focus_distance_widget_init();
     }
+    canvas_texture_overlay_init();
     canvas_config_load();
+    /* Without a ported DISP key hook, default the Pilot overlay page ON so
+     * built-in scope / focal / telemetry panels render immediately once
+     * pilot_menu_ui attaches the host widget. */
+    if (has_cp && !(target->caps & CANVAS_CAP_DISP))
+        canvas_set_always_on(1);
     (void)pilot_canvas_probe_v1();
     if (target->install_host_hooks)
         (void)target->install_host_hooks();
@@ -54,8 +60,6 @@ static void *worker(void *arg)
                 canvas_scope_widget_tick_opd();
             if ((tick % 30u) == 0u)
                 canvas_status_widget_tick();
-            if ((tick % 30u) == 0u)
-                canvas_mon_widget_tick();
         }
         canvas_config_flush_if_dirty();
         ++tick;
@@ -68,8 +72,7 @@ static void *worker(void *arg)
 __attribute__((visibility("default")))
 PilotStatus pilot_module_init(const PilotApi *api)
 {
-    if (!api || api->abi_version != PILOT_ABI_VERSION ||
-        api->struct_size < sizeof(PilotApi))
+    if (!pm_api_compatible(api, sizeof(PilotApi)) || api->abi_version != PILOT_ABI_VERSION)
         return PILOT_STATUS_INVALID_ARGUMENT;
 
     pthread_mutex_lock(&g_init_lock);

@@ -23,7 +23,7 @@ typedef uint64_t u64;
 
 #define PILOT_DISPLAY_COUNT     2u    /* 0 = LCD, 1 = EVF */
 #define PILOT_CANVAS_MAX_RECTS  2048u
-#define PILOT_CANVAS_MAX_PANELS 8u
+#define PILOT_CANVAS_MAX_PANELS 9u
 #define CANVAS_SCREEN_W         640
 #define CANVAS_SCREEN_H         480
 
@@ -61,6 +61,12 @@ typedef void  (*fn_text_set_f2)(void *self, float a, float b);
 typedef void  (*fn_elem_set_pos)(void *self, const float *vec2);
 typedef void  (*fn_elem_set_visible)(void *self, bool visible);
 typedef void  (*fn_set_mouse_hook)(void *widget, void *hook);
+typedef u32   (*fn_image_get_resid)(const void *img);
+typedef void *(*fn_gfx_get_internal)(void *gfx);
+typedef int   (*fn_bmp_write_lock)(void *bmp, int flags, void **out_ptr);
+typedef int   (*fn_bmp_write_unlock)(void *bmp);
+typedef int   (*fn_bmp_get_row_px)(void *bmp, u16 *out_row_px);
+typedef int   (*fn_elem_set_image)(void *elem, u32 res_id, u8 flag);
 
 struct gfx_symbols {
     fn_resmgr_instance    resmgr_instance;
@@ -98,6 +104,12 @@ struct gfx_symbols {
     fn_elem_set_pos       elem_set_local_pos;
     fn_elem_set_visible   elem_set_visible;
     fn_set_mouse_hook     set_mouse_hook;
+    fn_image_get_resid    image_get_resid;
+    fn_gfx_get_internal   gfx_get_internal;
+    fn_bmp_write_lock     bmp_write_lock;
+    fn_bmp_write_unlock   bmp_write_unlock;
+    fn_bmp_get_row_px     bmp_get_row_px;
+    fn_elem_set_image     elem_set_image;
 };
 
 struct PilotCanvas {
@@ -113,6 +125,7 @@ struct PilotCanvas {
     int rect_batch;
     int dx, dy, dw, dh;
     int has_dirty;
+    int raster_alpha; /* Internal premultiplied software raster target. */
 };
 
 /* ---- shared core state & helpers (canvas_core.c) ------------------------ */
@@ -178,7 +191,11 @@ typedef struct {
     int w;
     int h;
     int draggable;             /* 1 = touch-drag enabled */
+    int rear_lcd_overlay;       /* independent of the Pilot DISP page */
+    PilotPanel *position_anchor;
     void *user_data;
+    int  (*wants_canvas)(PilotPanel *panel); /* optional lazy Sprite creation */
+    u16 sprite_rect_capacity;   /* zero uses the renderer's default */
     void (*on_render)(PilotPanel *panel, PilotCanvas *c);
     void (*on_tap)(PilotPanel *panel);
     void (*on_cfg_load)(PilotPanel *panel, const char *key, const char *val);
@@ -278,44 +295,19 @@ void canvas_status_widget_set_locked(int locked);
 int  canvas_status_widget_is_locked(void);
 void canvas_status_widget_tick(void);
 
-/* ---- Draggable system monitor panel (canvas_mon_widget.c) --------------- */
-/* Bitmask of which lines the panel shows. */
-#define MON_SHOW_TEMP (1u << 0)  /* CMOS / body / battery temperature      */
-#define MON_SHOW_BATT (1u << 1)  /* battery percentage                     */
-#define MON_SHOW_CPU  (1u << 2)  /* AP CPU load                            */
-#define MON_SHOW_MEM  (1u << 3)  /* AP RAM used / total                    */
-#define MON_SHOW_CARD (1u << 4)  /* cached / dirty / slab                  */
-#define MON_SHOW_ALL  ((1u << 5) - 1u)
-
-#define MON_MENU_SIZE_COUNT 3
-#define MON_MENU_STYLE_COUNT 2
-#define MON_SEG_MAX 8
-
-/* Rendering style.  COMPACT reproduces the legacy "status" bar (one horizontal
- * row of short segments); EXPANDED is the multi-row monitor panel. */
-#define MON_STYLE_COMPACT  0
-#define MON_STYLE_EXPANDED 1
-
-void canvas_mon_widget_init(void);
-void canvas_mon_widget_tick(void);
-void canvas_mon_widget_set_enabled(int enabled, int invalidate);
-int  canvas_mon_widget_is_enabled(void);
-void canvas_mon_widget_set_size(int size_idx, int invalidate);
-int  canvas_mon_widget_get_size(void);
-void canvas_mon_widget_set_show(int mask, int invalidate);
-int  canvas_mon_widget_get_show(void);
-void canvas_mon_widget_set_locked(int locked);
-int  canvas_mon_widget_is_locked(void);
-void canvas_mon_widget_set_style(int style, int invalidate);
-int  canvas_mon_widget_get_style(void);
-int  canvas_mon_widget_last_cmos_c10(void);
-int  canvas_mon_widget_last_body_c10(void);
-
 void canvas_focus_distance_widget_init(void);
 void canvas_focus_distance_widget_set_enabled(int enabled, int invalidate);
 int  canvas_focus_distance_widget_is_enabled(void);
 void canvas_focus_distance_widget_tick(void);
+void canvas_texture_overlay_init(void);
+int  canvas_texture_overlay_is_active(void);
+void canvas_scope_texture_init(PilotPanel *anchor);
+PilotStatus canvas_scope_texture_publish(u16 w, u16 h, const u16 *pixels);
+void canvas_scope_texture_hide(void);
 int  canvas_install_shutter_input(void);
 int  canvas_shutter_half_held(void);
+u64  canvas_shutter_last_s2_ms(void);
 
 #endif
+void canvas_draw_portrait_text(PilotCanvas *c, int x, int y, const char *text, int rotation);
+int canvas_portrait_active(void);

@@ -1,4 +1,4 @@
-/* CP RAM live sensor readers (per-target addresses via canvas_target_get()->cp):
+/* CP RAM Live Sensor Readers (per-target addresses via canvas_target_get()->cp):
  *   - OPD 12-bit linear 2D Bayer RGBY metering grid (3x 4KB DMA)
  *     calibrated with live CP White Balance R/B gains (+0x334/0x336)
  *     and exact Rec.709 (BT.709) / S-Log3 OETF transfer LUTs
@@ -6,11 +6,21 @@
  *   - SyncRCCalc active sensor/output geometry fallback */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_scope_trace.h"
 #include "canvas_target.h"
 
 #define CP_OPD_MAX_STRIDE    0x70u
 #define OPD_READ_BYTES       11264u /* max(32*352, 26*384) = 11,264 B (3 DMAs) */
 #define CP_UPM_MAX_LEN       0x240u
+
+static PilotStatus opd_cp_read(u64 address, void *dst, size_t bytes)
+{
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    PilotStatus rc = g_api->cp_mem->read(address, dst, bytes);
+    canvas_scope_trace_end("opd_cp_read", start_us, cpu_us, rc == PILOT_STATUS_OK ? (int)bytes : -(int)bytes);
+    return rc;
+}
 
 static u16 rd_u16(const u8 *b, u32 off)
 {
@@ -126,8 +136,8 @@ static int opd_refresh_table(void)
     for (u32 s = 0; s < 2u; ++s) {
         u8 ent[CP_OPD_MAX_STRIDE] = {0};
         u64 b0 = 0u, b1 = 0u;
-        if (g_api->cp_mem->read(cp->opd_table_va + (u64)slots[s] * cp->opd_entry_stride,
-                                ent, cp->opd_entry_stride) == PILOT_STATUS_OK) {
+        if (opd_cp_read(cp->opd_table_va + (u64)slots[s] * cp->opd_entry_stride,
+                        ent, cp->opd_entry_stride) == PILOT_STATUS_OK) {
             u64 pa = rd_u64(ent, 0x58u);
             u32 sz = rd_u32(ent, 0x60u);
             if (pa && sz >= OPD_READ_BYTES) {
@@ -170,7 +180,7 @@ static void opd_try_switch_live_slot(void)
         if (!g_opd_cand_addr[i])
             continue;
         u8 probe[256] = {0};
-        if (g_api->cp_mem->read(g_opd_cand_addr[i] + 2048u, probe, sizeof(probe)) != PILOT_STATUS_OK)
+        if (opd_cp_read(g_opd_cand_addr[i] + 2048u, probe, sizeof(probe)) != PILOT_STATUS_OK)
             continue;
         u32 h = fnv1a_32(probe, sizeof(probe));
         hs[i] = h;
@@ -210,7 +220,7 @@ static void read_wb_gains_q8(u32 *r_q8, u32 *b_q8, u16 *raw_r_out, u16 *raw_b_ou
         return;
 
     u8 wbuf[4] = {0};
-    if (g_api->cp_mem->read(cp->lens_info_base_va + cp->wb_gain_off, wbuf, sizeof(wbuf)) !=
+    if (opd_cp_read(cp->lens_info_base_va + cp->wb_gain_off, wbuf, sizeof(wbuf)) !=
         PILOT_STATUS_OK)
         return;
 
@@ -281,7 +291,7 @@ int canvas_cp_read_opd(PilotOpdFrame *out, int gamma_mode, int wb_enable)
     u64 cur_addr = g_opd_cand_addr[g_opd_active];
     for (u32 off = 0u; off < OPD_READ_BYTES; off += 4096u) {
         u32 chunk = (OPD_READ_BYTES - off < 4096u) ? (OPD_READ_BYTES - off) : 4096u;
-        if (g_api->cp_mem->read(cur_addr + (u64)off, s_opd_span + off, chunk) !=
+        if (opd_cp_read(cur_addr + (u64)off, s_opd_span + off, chunk) !=
             PILOT_STATUS_OK)
             return 0;
     }
@@ -295,7 +305,7 @@ int canvas_cp_read_opd(PilotOpdFrame *out, int gamma_mode, int wb_enable)
                 cur_addr = g_opd_cand_addr[g_opd_active];
                 for (u32 off = 0u; off < OPD_READ_BYTES; off += 4096u) {
                     u32 chunk = (OPD_READ_BYTES - off < 4096u) ? (OPD_READ_BYTES - off) : 4096u;
-                    if (g_api->cp_mem->read(cur_addr + (u64)off, s_opd_span + off, chunk) !=
+                    if (opd_cp_read(cur_addr + (u64)off, s_opd_span + off, chunk) !=
                         PILOT_STATUS_OK)
                         return 0;
                 }
@@ -306,6 +316,8 @@ int canvas_cp_read_opd(PilotOpdFrame *out, int gamma_mode, int wb_enable)
         g_opd_stale_cnt = 0u;
     }
 
+    const uint64_t decode_us = canvas_scope_trace_begin();
+    const uint64_t decode_cpu = decode_us ? canvas_scope_trace_thread_us() : 0;
     static int s_is_48x26 = -1;
     u64 e352 = 0u, e384 = 0u;
     int next_48 = detect_opd_is_48x26(s_opd_span, s_is_48x26 < 0 ? 0 : s_is_48x26, &e352, &e384);
@@ -400,6 +412,7 @@ int canvas_cp_read_opd(PilotOpdFrame *out, int gamma_mode, int wb_enable)
     }
 
     out->valid = 1;
+    canvas_scope_trace_end("opd_decode", decode_us, decode_cpu, (int)out->rows);
     return 1;
 }
 

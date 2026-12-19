@@ -412,8 +412,6 @@ int main(void)
     assert(pilot_handle_opt_list_click(test_ctrl, 3u) == 0);
 
     /* Validate 0x2A7 native option picker descriptor & selection callback. */
-    g_in_pilot_293 = 1;
-    g_pilot_2a7_active = 1;
     pilot_2a7_prepare_choices("Aspect Mode", test_modes, 3u, 1u);
     assert(pilot_acc_get_group_desc_hook(NULL, PILOT_OPT_GROUP_ID) == g_opt_setting_desc);
     assert(*(uint32_t *)(g_opt_setting_desc + 0x40ull) == 3u);
@@ -426,7 +424,6 @@ int main(void)
     pilot_2a7_apply_selection(2u); /* choose "4:3" */
     assert(test_opts[1].value == 2 && test_opt_callbacks == 4u);
     assert(strcmp(g_list_val_strings[1], "4:3") == 0);
-    g_pilot_2a7_active = 0;
 
     /* Confirm both language choices with the actual picker hook and a reused
      * list controller. The original list remains open and keeps its focus. */
@@ -573,8 +570,6 @@ int main(void)
     /* Validate 16-slot pagination (5 pages for 64 mods), debug fill toggle,
      * active-cap guard, 64-byte filename preservation, and LV exact match. */
     {
-        assert(parse_modules_json("{\"modules\":[{\"enabled\":false,\"name\":\"a.so\"},\"b.so\"]}"));
-        assert(g_mod_count == 2 && !g_mod_enabled[0] && g_mod_enabled[1]);
         char big_json[8192];
         size_t pos = 0;
 

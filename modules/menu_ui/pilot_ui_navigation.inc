@@ -1,11 +1,7 @@
-/*
- * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
- * SPDX-License-Identifier: MIT
- * Pilot: https://github.com/Himpq/Pilot
- * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
- */
-/* Native controller lifecycle integration. Included after ui_log().
- * Per-model offsets live in targets/<model>.h. */
+/* Native controller lifecycle integration. Included after ui_log(). */
+#define APPFW_293_ON_ENTER_OFF 0x29EB2ECull
+#define APPFW_CURSOR_FOCUS_ITEM_OFF 0x2185CE0ull
+#define APPFW_CURSOR_GET_INDEX_OFF 0x2183778ull
 
 typedef void (*pilot_ctrl_enter_fn)(void *ctrl, const uint32_t *source);
 typedef void (*pilot_cursor_focus_fn)(void *cursor, uint32_t item);
@@ -57,9 +53,9 @@ static void pilot_293_ctrl_enter_hook(void *ctrl, const uint32_t *source)
     uint32_t source_id = source ? *source : SCREEN_NONE;
     if (g_pending_list_page) {
         pilot_apply_pending_list_page();
-    } else if (source_id == PILOT_MAIN_MENU_SCREEN_ID &&
+    } else if (source_id == 0x292u &&
                (g_active_page != &g_pilot_root_page || g_root_page_index != 0u)) {
-        /* Fresh entry from main menu: always reset to Pilot root page 0. */
+        /* Fresh entry from main menu (0x292): always reset to Pilot root page 0. */
         pilot_clear_list_return();
         g_root_page_index = 0u;
         g_pending_list_page = &g_pilot_root_page;
@@ -160,15 +156,12 @@ static void pilot_log_detail_focus(void *ctrl, int expect_toggle)
     uint64_t count = *(const uint64_t *)(cursor + 0x30u);
     uint32_t mask = pilot_detail_focus_mask(ctrl);
     uint64_t want_count = expect_toggle ? 2u : 1u;
-    uint32_t want_mask = expect_toggle
-                             ? ((1u << DETAIL_UPDATE_BG_IDX) | (1u << DETAIL_OK_IDX))
-                             : (1u << DETAIL_OK_IDX);
+    uint32_t want_mask = expect_toggle ? ((1u << 7u) | (1u << 8u)) : (1u << 8u);
     char message[128];
     snprintf(message, sizeof(message),
              "PILOT_UI_FOCUS ctrl=%p count=%llu mask=0x%x update=%u ok=%u expect_toggle=%d",
              ctrl, (unsigned long long)count, mask,
-             (mask >> DETAIL_UPDATE_BG_IDX) & 1u,
-             (mask >> DETAIL_OK_IDX) & 1u, expect_toggle);
+             (mask >> 7u) & 1u, (mask >> 8u) & 1u, expect_toggle);
     ui_log(message);
     if (count != want_count || mask != want_mask)
         ui_log(expect_toggle

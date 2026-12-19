@@ -1,9 +1,3 @@
-/*
- * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
- * SPDX-License-Identifier: MIT
- * Pilot: https://github.com/Himpq/Pilot
- * Research: https://github.com/Himpq/FireHydrant (see Pilot NOTICE.md)
- */
 #ifndef PILOT_MENU_UI_LOCALIZATION_H
 #define PILOT_MENU_UI_LOCALIZATION_H
 

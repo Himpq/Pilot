@@ -11,6 +11,8 @@
  *   - Controlled via tap-to-cycle, drag-to-move, or Pilot Menu options */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_scope_trace.h"
+#include "canvas_scope_raster.h"
 #include "pilot_ui.h"
 #include "localization.h"
 
@@ -22,8 +24,7 @@
 static const int k_scope_w[3] = { 196, 268, 336 };
 static const int k_scope_h[3] = { 100, 136, 170 };
 static const char *const k_size_choices[3] = { "小", "中", "大" };
-static const char *const k_mon_size_choices[MON_MENU_SIZE_COUNT] = { "小", "中", "大" };
-static const char *const k_mon_style_choices[MON_MENU_STYLE_COUNT] = { "紧凑", "展开" };
+enum { SCOPE_RENDER_DEFAULT = 1 }; /* Texture */
 
 typedef enum {
     SCOPE_MODE_RGB_PARADE = 0,
@@ -83,6 +84,8 @@ static int g_scope_gamma  = SCOPE_GAMMA_REC709;
 static int g_scope_wb    = 1;
 static int g_fc_mode     = FC_MODE_OFF;
 static int g_disp_sep    = 1; /* 1 = independent DISP page, 0 = Always On in LV */
+static int g_scope_use_texture = SCOPE_RENDER_DEFAULT;
+static u64 g_scope_texture_revision;
 static int g_scope_locked = 0; /* 1 = Scope fixed position (no dragging) */
 static char g_scope_tail[20];
 static char g_scope_meta[32] = "709";
@@ -251,63 +254,73 @@ static void compute_col_peak_profile(const u8 src[OPD_MAX_ROWS][OPD_MAX_COLS],
     }
 }
 
-static void scope_on_render(PilotPanel *panel, PilotCanvas *c)
+typedef struct {
+    CanvasScopeRasterKey key;
+    const PilotOpdFrame *frame;
+    int scale, pad_l, pad_t, uw, uh, show_ire;
+} ScopePaint;
+
+static ScopePaint scope_paint_layout(int mode, int size, const char *meta, const PilotOpdFrame *frame)
 {
-    if (!c)
+    const int scale = (size == 0) ? 1 : 2;
+    const int show_ire = (mode != SCOPE_MODE_RGB_CURVE);
+    const int pad_l = show_ire ? (scale == 1 ? 24 : 44) : (scale == 1 ? 6 : 10);
+    const int pad_t = (scale == 1) ? 18 : 28;
+    const int pad_r = (scale == 1) ? 6 : 8;
+    const int pad_b = show_ire ? (scale == 1 ? 6 : 8) : (scale == 1 ? 13 : 20);
+    ScopePaint paint = {
+        .key = {.mode = mode, .width = k_scope_w[size], .height = k_scope_h[size]}, .frame = frame,
+        .scale = scale, .pad_l = pad_l, .pad_t = pad_t,
+        .uw = k_scope_w[size] - pad_l - pad_r, .uh = k_scope_h[size] - pad_t - pad_b, .show_ire = show_ire,
+    };
+    snprintf(paint.key.meta, sizeof(paint.key.meta), "%s", meta);
+    return paint;
+}
+
+static void scope_paint_axis(PilotCanvas *c, const ScopePaint *p)
+{
+    const int uw = p->uw, uh = p->uh, pad_t = p->pad_t, pad_l = p->pad_l, txt_scale = p->scale;
+    int by = pad_t + uh + 3;
+    pilot_canvas_draw_osd_text_v1(c, pad_l, by, txt_scale, 0xC8B0B8C0u, 0x00000000u, "0");
+    pilot_canvas_draw_osd_text_v1(c, pad_l + uw / 2 - (txt_scale == 1 ? 6 : 11),
+                                  by, txt_scale, 0xC8B0B8C0u, 0x00000000u, "50");
+    pilot_canvas_draw_osd_text_v1(c, pad_l + uw - (txt_scale == 1 ? 17 : 34),
+                                  by, txt_scale, 0xC8B0B8C0u, 0x00000000u, "100");
+}
+
+static void scope_paint_chrome(PilotCanvas *c, const void *context)
+{
+    const ScopePaint *p = context;
+    const int mode = p->key.mode;
+    scope_draw_chrome(c, k_mode_titles[mode], p->key.meta, p->key.width, p->key.height,
+                      p->scale, p->pad_l, p->pad_t, p->uw, p->uh,
+                      mode == SCOPE_MODE_RGB_PARADE ? 3 : 0, p->show_ire);
+}
+
+static void scope_paint_base(PilotCanvas *c, const void *context)
+{
+    const ScopePaint *p = context;
+    scope_paint_chrome(c, p);
+    if (p->key.mode == SCOPE_MODE_RGB_CURVE)
+        scope_paint_axis(c, p);
+}
+
+static void scope_paint_data(PilotCanvas *c, const void *context)
+{
+    const ScopePaint *p = context;
+    const PilotOpdFrame *frame = p->frame;
+    const int mode = p->key.mode, pad_l = p->pad_l, pad_t = p->pad_t, uw = p->uw, uh = p->uh;
+    if (!frame->valid)
         return;
-
-    PilotOpdFrame frame;
-    int mode, sz;
-    char meta[32];
-    pthread_mutex_lock(&g_scope_lock);
-    frame = g_scope_frame;
-    mode  = g_scope_mode;
-    sz    = g_scope_size;
-    snprintf(meta, sizeof(meta), "%s", g_scope_meta);
-    pthread_mutex_unlock(&g_scope_lock);
-
-    pilot_canvas_begin_batch_v1(c);
-
-    if (mode == SCOPE_MODE_OFF) {
-        pilot_canvas_end_batch_v1(c);
-        return;
-    }
-
-    if (sz < 0) sz = 0;
-    if (sz > 2) sz = 2;
-    int card_w = k_scope_w[sz];
-    int card_h = k_scope_h[sz];
-    int txt_scale = (sz == 0) ? 1 : 2;
-    if (panel)
-        canvas_panel_set_hit_size(panel, card_w, card_h);
-
-    int show_ire = (mode != SCOPE_MODE_RGB_CURVE);
-    int pad_l = show_ire ? ((txt_scale == 1) ? 24 : 44) : ((txt_scale == 1) ? 6 : 10);
-    int pad_t = (txt_scale == 1) ? 18 : 28;
-    int pad_r = (txt_scale == 1) ? 6 : 8;
-    int pad_b = show_ire ? ((txt_scale == 1) ? 6 : 8) : ((txt_scale == 1) ? 13 : 20);
-    int uw = card_w - pad_l - pad_r;
-    int uh = card_h - pad_t - pad_b;
-
-    const char *title = k_mode_titles[mode % SCOPE_MODE_COUNT];
-    int v_divs = (mode == SCOPE_MODE_RGB_PARADE) ? 3 : 0;
-    scope_draw_chrome(c, title, meta, card_w, card_h, txt_scale,
-                      pad_l, pad_t, uw, uh, v_divs, show_ire);
-
-    if (!frame.valid) {
-        pilot_canvas_end_batch_v1(c);
-        return;
-    }
-
-    u32 fcols = (frame.cols >= 2u && frame.cols <= OPD_MAX_COLS) ? frame.cols : 44u;
-    u32 frows = (frame.rows >= 2u && frame.rows <= OPD_MAX_ROWS) ? frame.rows : 26u;
+    u32 fcols = (frame->cols >= 2u && frame->cols <= OPD_MAX_COLS) ? frame->cols : 44u;
+    u32 frows = (frame->rows >= 2u && frame->rows <= OPD_MAX_ROWS) ? frame->rows : 26u;
 
     if (mode == SCOPE_MODE_RGB_PARADE) {
         /* 3 side-by-side filled-gradient curves: Red | Green | Blue (X = L->R, Y = IRE) */
         u32 pr[OPD_MAX_COLS], pg[OPD_MAX_COLS], pb[OPD_MAX_COLS];
-        compute_col_peak_profile(frame.r, frows, fcols, pr);
-        compute_col_peak_profile(frame.g, frows, fcols, pg);
-        compute_col_peak_profile(frame.b, frows, fcols, pb);
+        compute_col_peak_profile(frame->r, frows, fcols, pr);
+        compute_col_peak_profile(frame->g, frows, fcols, pg);
+        compute_col_peak_profile(frame->b, frows, fcols, pb);
 
         const u32 *ch_vals[3] = { pr, pg, pb };
         const u32 f_top[3] = { 0x70E02838u, 0x7028D858u, 0x702078F0u };
@@ -325,16 +338,16 @@ static void scope_on_render(PilotPanel *panel, PilotCanvas *c)
     } else if (mode == SCOPE_MODE_WAVEFORM) {
         /* Single clean full-width White filled-gradient Luma Wave (X = L->R, Y = IRE) */
         u32 py[OPD_MAX_COLS];
-        compute_col_peak_profile(frame.y, frows, fcols, py);
+        compute_col_peak_profile(frame->y, frows, fcols, py);
         scope_draw_filled_curve(c, py, (int)fcols, 255u, 56,
                                 0x78E0E8F0u, 0x28788088u, 0xFFFFFFFFu,
                                 pad_l, pad_t, uw, uh);
     } else if (mode == SCOPE_MODE_RGB_WAVE) {
         /* Full-width R / G / B overlaid filled-gradient waves (X = L->R, Y = IRE) */
         u32 pr[OPD_MAX_COLS], pg[OPD_MAX_COLS], pb[OPD_MAX_COLS];
-        compute_col_peak_profile(frame.r, frows, fcols, pr);
-        compute_col_peak_profile(frame.g, frows, fcols, pg);
-        compute_col_peak_profile(frame.b, frows, fcols, pb);
+        compute_col_peak_profile(frame->r, frows, fcols, pr);
+        compute_col_peak_profile(frame->g, frows, fcols, pg);
+        compute_col_peak_profile(frame->b, frows, fcols, pb);
         scope_draw_filled_curve(c, pb, (int)fcols, 255u, 56,
                                 0x482078F0u, 0x18103888u, 0xFF38A0FFu,
                                 pad_l, pad_t, uw, uh);
@@ -349,9 +362,9 @@ static void scope_on_render(PilotPanel *panel, PilotCanvas *c)
         u32 hr[32] = {0}, hg[32] = {0}, hb[32] = {0};
         for (u32 row = 0; row < frows; ++row) {
             for (u32 col = 0; col < fcols; ++col) {
-                hr[frame.r[row][col] >> 3]++;
-                hg[frame.g[row][col] >> 3]++;
-                hb[frame.b[row][col] >> 3]++;
+                hr[frame->r[row][col] >> 3]++;
+                hg[frame->g[row][col] >> 3]++;
+                hb[frame->b[row][col] >> 3]++;
             }
         }
         /* Match scope_draw_filled_curve's 2-pass smoothing BEFORE finding maxv so
@@ -381,15 +394,82 @@ static void scope_on_render(PilotPanel *panel, PilotCanvas *c)
         scope_draw_filled_curve(c, hr, 32, maxv, 56, 0x44D82838u, 0x18701018u, 0xFFFF4050u,
                                 pad_l, pad_t, uw, uh);
 
-        int by = pad_t + uh + ((txt_scale == 1) ? 3 : 3);
-        pilot_canvas_draw_osd_text_v1(c, pad_l, by, txt_scale, 0xC8B0B8C0u, 0x00000000u, "0");
-        pilot_canvas_draw_osd_text_v1(c, pad_l + uw / 2 - (txt_scale == 1 ? 6 : 11),
-                                      by, txt_scale, 0xC8B0B8C0u, 0x00000000u, "50");
-        pilot_canvas_draw_osd_text_v1(c, pad_l + uw - (txt_scale == 1 ? 17 : 34),
-                                      by, txt_scale, 0xC8B0B8C0u, 0x00000000u, "100");
     }
 
+}
+
+static void scope_render(PilotPanel *panel, PilotCanvas *c)
+{
+    if (!c)
+        return;
+    PilotOpdFrame frame;
+    char meta[32];
+    pthread_mutex_lock(&g_scope_lock);
+    frame = g_scope_frame;
+    const int mode = g_scope_mode, size = g_scope_size, texture = g_scope_use_texture;
+    memcpy(meta, g_scope_meta, sizeof(meta));
+    pthread_mutex_unlock(&g_scope_lock);
+
+    pilot_canvas_begin_batch_v1(c);
+    if (mode != SCOPE_MODE_OFF) {
+        canvas_panel_set_hit_size(panel, k_scope_w[size], k_scope_h[size]);
+        if (!texture) {
+            const ScopePaint paint = scope_paint_layout(mode, size, meta, &frame);
+            scope_paint_chrome(c, &paint);
+            scope_paint_data(c, &paint);
+            if (mode == SCOPE_MODE_RGB_CURVE && frame.valid)
+                scope_paint_axis(c, &paint);
+        }
+    }
     pilot_canvas_end_batch_v1(c);
+}
+
+/* Called only by the OPD thread; the UI thread uploads the published pixels. */
+static void scope_publish_texture(const PilotOpdFrame *opd)
+{
+    static u64 uploaded_generation, uploaded_revision;
+    static int last_error;
+    char meta[32];
+    pthread_mutex_lock(&g_scope_lock);
+    const int enabled = g_scope_use_texture;
+    const int mode = g_scope_mode, size = g_scope_size;
+    const u64 revision = g_scope_texture_revision;
+    memcpy(meta, g_scope_meta, sizeof(meta));
+    pthread_mutex_unlock(&g_scope_lock);
+    if (!enabled || mode == SCOPE_MODE_OFF)
+        return;
+
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    const ScopePaint paint = scope_paint_layout(mode, size, meta, opd);
+    const CanvasScopeRasterFrame frame = canvas_scope_rasterize(&paint.key, opd,
+                                                               scope_paint_base, scope_paint_data, &paint);
+    const int changed = frame.generation != uploaded_generation || revision != uploaded_revision;
+    canvas_scope_trace_end("scope_raster", start_us, cpu_us, changed);
+    if (!changed)
+        return;
+
+    pthread_mutex_lock(&g_scope_lock);
+    if (revision != g_scope_texture_revision || !g_scope_use_texture ||
+        mode != g_scope_mode || size != g_scope_size) {
+        pthread_mutex_unlock(&g_scope_lock);
+        return;
+    }
+    pthread_mutex_unlock(&g_scope_lock);
+    const PilotStatus rc = canvas_scope_texture_publish(frame.width, frame.height, frame.pixels);
+    pthread_mutex_lock(&g_scope_lock);
+    const int hidden = !g_scope_use_texture || g_scope_mode == SCOPE_MODE_OFF;
+    pthread_mutex_unlock(&g_scope_lock);
+    if (hidden)
+        canvas_scope_texture_hide();
+    if (rc == PILOT_STATUS_OK) {
+        uploaded_generation = frame.generation;
+        uploaded_revision = revision;
+        last_error = 0;
+    } else if (last_error != (int)rc) {
+        last_error = (int)rc;
+        mlogf("SCOPE_TEXTURE publish failed rc=%d size=%ux%u", (int)rc, frame.width, frame.height);
+    }
 }
 
 /* ---- False Color full-screen overlay (shares live OPD grid) ------------- */
@@ -415,7 +495,7 @@ static u32 fc_color_for_y(u8 y, int fc_mode)
     return 0x50B0B8C0u;                /* 58..84 IRE : Light Gray */
 }
 
-static void fc_on_render(PilotPanel *panel, PilotCanvas *c)
+static void fc_render(PilotPanel *panel, PilotCanvas *c)
 {
     (void)panel;
     if (!c)
@@ -486,21 +566,35 @@ static void fc_on_render(PilotPanel *panel, PilotCanvas *c)
 }
 
 /* --- Categorized Multi-Level Pilot Menu Options (Sub-Sub-Sub-Menus) --- */
+static void scope_on_render(PilotPanel *panel, PilotCanvas *canvas)
+{
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    scope_render(panel, canvas);
+    canvas_scope_trace_end("scope_draw", start_us, cpu_us, canvas ? canvas->rect_count : 0);
+}
+
+static void fc_on_render(PilotPanel *panel, PilotCanvas *canvas)
+{
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    fc_render(panel, canvas);
+    canvas_scope_trace_end("false_color_draw", start_us, cpu_us, 0);
+}
+
 static void on_scope_mode_opt(PilotUiOption *opt, void *user);
 static void on_scope_size_opt(PilotUiOption *opt, void *user);
+static void on_scope_renderer_opt(PilotUiOption *opt, void *user);
 static void on_scope_gamma_opt(PilotUiOption *opt, void *user);
 static void on_scope_wb_opt(PilotUiOption *opt, void *user);
 static void on_scope_lock_opt(PilotUiOption *opt, void *user);
 static void on_scope_fc_opt(PilotUiOption *opt, void *user);
 static void on_scope_focal_mode_opt(PilotUiOption *opt, void *user);
 static void on_scope_focal_lock_opt(PilotUiOption *opt, void *user);
+static void on_scope_status_opt(PilotUiOption *opt, void *user);
+static void on_scope_status_size_opt(PilotUiOption *opt, void *user);
+static void on_scope_status_lock_opt(PilotUiOption *opt, void *user);
 static void on_scope_disp_opt(PilotUiOption *opt, void *user);
-static void on_mon_enabled_opt(PilotUiOption *opt, void *user);
-static void on_mon_style_opt(PilotUiOption *opt, void *user);
-static void on_mon_size_opt(PilotUiOption *opt, void *user);
-static void on_mon_toggle_opt(PilotUiOption *opt, void *user);
-static void on_mon_showall_opt(PilotUiOption *opt, void *user);
-static void on_mon_lock_opt(PilotUiOption *opt, void *user);
 
 static const char *const k_onoff_choices[2] = { "关闭", "开启" };
 
@@ -545,6 +639,13 @@ static PilotUiOption g_sub_scope_opts[] = {
         .choice_count = 2,
         .on_change    = on_scope_lock_opt,
     },
+    {
+        .label        = "渲染方式",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = SCOPE_RENDER_DEFAULT,
+        .choice_count = 2,
+        .on_change    = on_scope_renderer_opt,
+    },
 };
 
 static PilotUiOption g_sub_fc_opts[] = {
@@ -577,6 +678,33 @@ static PilotUiOption g_sub_focal_opts[] = {
     },
 };
 
+static PilotUiOption g_sub_status_opts[] = {
+    {
+        .label        = "显示状态条",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 0,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_scope_status_opt,
+    },
+    {
+        .label        = "尺寸",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 0,
+        .choices      = k_size_choices,
+        .choice_count = 3,
+        .on_change    = on_scope_status_size_opt,
+    },
+    {
+        .label        = "锁定位置",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 0,
+        .choices      = k_lock_choices,
+        .choice_count = 2,
+        .on_change    = on_scope_status_lock_opt,
+    },
+};
+
 static PilotUiOption g_sub_global_opts[] = {
     {
         .label        = "显示方式",
@@ -591,194 +719,8 @@ static PilotUiOption g_sub_global_opts[] = {
 static void on_focus_distance_opt(PilotUiOption *opt, void *user)
 {
     (void)user;
-    canvas_focus_distance_widget_set_enabled(opt ? opt->value : 0, 1);
+    canvas_focus_distance_widget_set_enabled(opt->value != 0, 1);
     canvas_config_mark_dirty();
-}
-
-static PilotUiOption g_sub_mon_opts[] = {
-    {
-        .label        = "显示监视器",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 1,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_enabled_opt,
-    },
-    {
-        .label        = "样式",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = MON_STYLE_COMPACT,
-        .choices      = k_mon_style_choices,
-        .choice_count = MON_MENU_STYLE_COUNT,
-        .on_change    = on_mon_style_opt,
-    },
-    {
-        .label        = "字号",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 0,
-        .choices      = k_mon_size_choices,
-        .choice_count = MON_MENU_SIZE_COUNT,
-        .on_change    = on_mon_size_opt,
-    },
-    {
-        .label        = "锁定位置",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 0,
-        .choices      = k_lock_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_lock_opt,
-    },
-    {
-        .label        = "温度",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 1,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_toggle_opt,
-        .user         = (void *)(MON_SHOW_TEMP),
-    },
-    {
-        .label        = "电量",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 1,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_toggle_opt,
-        .user         = (void *)(MON_SHOW_BATT),
-    },
-    {
-        .label        = "CPU",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 1,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_toggle_opt,
-        .user         = (void *)(MON_SHOW_CPU),
-    },
-    {
-        .label        = "内存 RAM",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 1,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_toggle_opt,
-        .user         = (void *)(MON_SHOW_MEM),
-    },
-    {
-        .label        = "缓存占用",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 1,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_toggle_opt,
-        .user         = (void *)(MON_SHOW_CARD),
-    },
-    {
-        .label        = "全部显示",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 1,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_mon_showall_opt,
-    },
-};
-
-/* Index constants for the monitor submenu, so the load/save/refresh code does
- * not depend on hand-counted magic numbers. */
-enum {
-    MON_OPT_ENABLED = 0,
-    MON_OPT_STYLE,
-    MON_OPT_SIZE,
-    MON_OPT_LOCK,
-    MON_OPT_TEMP,
-    MON_OPT_BATT,
-    MON_OPT_CPU,
-    MON_OPT_MEM,
-    MON_OPT_CARD,
-    MON_OPT_ALL,
-    MON_OPT_COUNT
-};
-
-static void on_mon_enabled_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    canvas_mon_widget_set_enabled(opt->value ? 1 : 0, 1);
-    canvas_config_mark_dirty();
-}
-
-static void on_mon_style_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    int st = opt->value;
-    if (st < 0) st = 0;
-    if (st >= MON_MENU_STYLE_COUNT) st = MON_MENU_STYLE_COUNT - 1;
-    canvas_mon_widget_set_style(st, 1);
-    canvas_config_mark_dirty();
-}
-
-static void on_mon_size_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    int sz = opt->value;
-    if (sz < 0) sz = 0;
-    if (sz >= MON_MENU_SIZE_COUNT) sz = MON_MENU_SIZE_COUNT - 1;
-    canvas_mon_widget_set_size(sz, 1);
-    canvas_config_mark_dirty();
-}
-
-static void on_mon_lock_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    canvas_mon_widget_set_locked(opt->value ? 1 : 0);
-    canvas_config_mark_dirty();
-}
-
-static void on_mon_toggle_opt(PilotUiOption *opt, void *user)
-{
-    if (!opt) return;
-    int bit = (int)(long)user;
-    int mask = canvas_mon_widget_get_show();
-    if (opt->value)
-        mask |= bit;
-    else
-        mask &= ~bit;
-    canvas_mon_widget_set_show(mask, 1);
-    canvas_config_mark_dirty();
-}
-
-static void on_mon_showall_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    int mask = opt->value ? MON_SHOW_ALL : 0;
-    canvas_mon_widget_set_show(mask, 1);
-    g_sub_mon_opts[MON_OPT_TEMP].value = (mask & MON_SHOW_TEMP) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_BATT].value = (mask & MON_SHOW_BATT) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_CPU].value  = (mask & MON_SHOW_CPU) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_MEM].value  = (mask & MON_SHOW_MEM) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_CARD].value = (mask & MON_SHOW_CARD) ? 1 : 0;
-    canvas_config_mark_dirty();
-}
-
-/* Mirror the widget state back into the menu values.  Called after a config
- * load and from the periodic refresh so menu and panel never disagree. */
-static void mon_menu_sync_from_widget(void)
-{
-    int mask = canvas_mon_widget_get_show();
-    g_sub_mon_opts[MON_OPT_ENABLED].value = canvas_mon_widget_is_enabled() ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_STYLE].value   = canvas_mon_widget_get_style();
-    g_sub_mon_opts[MON_OPT_SIZE].value    = canvas_mon_widget_get_size();
-    g_sub_mon_opts[MON_OPT_LOCK].value    = canvas_mon_widget_is_locked() ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_TEMP].value    = (mask & MON_SHOW_TEMP) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_BATT].value    = (mask & MON_SHOW_BATT) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_CPU].value     = (mask & MON_SHOW_CPU) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_MEM].value     = (mask & MON_SHOW_MEM) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_CARD].value    = (mask & MON_SHOW_CARD) ? 1 : 0;
-    g_sub_mon_opts[MON_OPT_ALL].value     = (mask == (int)MON_SHOW_ALL) ? 1 : 0;
 }
 
 static PilotUiOption g_scope_options[] = {
@@ -801,6 +743,12 @@ static PilotUiOption g_scope_options[] = {
         .sub_count   = sizeof(g_sub_focal_opts) / sizeof(g_sub_focal_opts[0]),
     },
     {
+        .label       = "状态条",
+        .kind        = PILOT_UI_OPT_SUBMENU,
+        .sub_options = g_sub_status_opts,
+        .sub_count   = sizeof(g_sub_status_opts) / sizeof(g_sub_status_opts[0]),
+    },
+    {
         .label       = "全局显示",
         .kind        = PILOT_UI_OPT_SUBMENU,
         .sub_options = g_sub_global_opts,
@@ -809,15 +757,9 @@ static PilotUiOption g_scope_options[] = {
     {
         .label        = "对焦距离",
         .kind         = PILOT_UI_OPT_ENUM,
-        .choices      = k_focal_choices,
-        .choice_count = 3,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
         .on_change    = on_focus_distance_opt,
-    },
-    {
-        .label       = "监控",
-        .kind        = PILOT_UI_OPT_SUBMENU,
-        .sub_options = g_sub_mon_opts,
-        .sub_count   = sizeof(g_sub_mon_opts) / sizeof(g_sub_mon_opts[0]),
     },
 };
 
@@ -829,8 +771,11 @@ static void on_scope_mode_opt(PilotUiOption *opt, void *user)
     if (m < 0 || m >= SCOPE_MODE_COUNT) m = SCOPE_MODE_RGB_WAVE;
     pthread_mutex_lock(&g_scope_lock);
     g_scope_mode = m;
+    ++g_scope_texture_revision;
     scope_rebuild_meta_locked();
     pthread_mutex_unlock(&g_scope_lock);
+    if (m == SCOPE_MODE_OFF)
+        canvas_scope_texture_hide();
     canvas_config_mark_dirty();
     if (g_scope_panel)
         canvas_panel_invalidate(g_scope_panel, 0);
@@ -849,6 +794,22 @@ static void on_scope_size_opt(PilotUiOption *opt, void *user)
     canvas_config_mark_dirty();
     if (g_scope_panel)
         canvas_panel_invalidate(g_scope_panel, 0);
+}
+
+static void on_scope_renderer_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt)
+        return;
+    pthread_mutex_lock(&g_scope_lock);
+    const int enabled = opt->value != 0;
+    g_scope_use_texture = enabled;
+    ++g_scope_texture_revision;
+    pthread_mutex_unlock(&g_scope_lock);
+    if (!enabled)
+        canvas_scope_texture_hide();
+    canvas_config_mark_dirty();
+    canvas_panel_invalidate(g_scope_panel, 0);
 }
 
 static void on_scope_fc_opt(PilotUiOption *opt, void *user)
@@ -936,6 +897,30 @@ static void on_scope_focal_lock_opt(PilotUiOption *opt, void *user)
     canvas_config_mark_dirty();
 }
 
+static void on_scope_status_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    canvas_status_widget_set_enabled(opt->value ? 1 : 0, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_scope_status_size_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    canvas_status_widget_set_size(opt->value, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_scope_status_lock_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    canvas_status_widget_set_locked(opt->value ? 1 : 0);
+    canvas_config_mark_dirty();
+}
+
 static void scope_on_tap(PilotPanel *panel)
 {
     pthread_mutex_lock(&g_scope_lock);
@@ -959,12 +944,10 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     int apply_scope_lock  = -1;
     int apply_focal_mode  = -1;
     int apply_focal_lock  = -1;
+    int apply_status_en   = -1;
+    int apply_status_sz   = -1;
+    int apply_status_lock = -1;
     int apply_focus_distance = -1;
-    int apply_mon_en = -1;
-    int apply_mon_style = -1;
-    int apply_mon_sz = -1;
-    int apply_mon_show = -1;
-    int apply_mon_lock = -1;
     pthread_mutex_lock(&g_scope_lock);
     if (strcmp(key, "mode") == 0 && v >= 0 && v < SCOPE_MODE_COUNT) {
         g_scope_mode = v;
@@ -972,6 +955,9 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     } else if (strcmp(key, "scope_size") == 0 && v >= 0 && v <= 2) {
         g_scope_size = v;
         g_sub_scope_opts[1].value = v;
+    } else if (strcmp(key, "scope_texture") == 0) {
+        g_scope_use_texture = v != 0;
+        g_sub_scope_opts[5].value = g_scope_use_texture;
     } else if (strcmp(key, "fc") == 0 && v >= 0 && v < FC_MODE_COUNT) {
         g_fc_mode = v;
         g_sub_fc_opts[0].value = v;
@@ -982,15 +968,17 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         apply_focal_lock = v ? 1 : 0;
         g_sub_focal_opts[1].value = apply_focal_lock;
     } else if (strcmp(key, "status") == 0) {
-        /* Legacy status-bar keys now drive the compact monitor style. */
-        apply_mon_en = v ? 1 : 0;
+        apply_status_en = v ? 1 : 0;
+        g_sub_status_opts[0].value = apply_status_en;
     } else if (strcmp(key, "status_size") == 0 && v >= 0 && v <= 2) {
-        apply_mon_sz = v;
+        apply_status_sz = v;
+        g_sub_status_opts[1].value = v;
     } else if (strcmp(key, "status_lock") == 0) {
-        apply_mon_lock = v ? 1 : 0;
+        apply_status_lock = v ? 1 : 0;
+        g_sub_status_opts[2].value = apply_status_lock;
     } else if (strcmp(key, "focus_distance") == 0) {
-        apply_focus_distance = (v < 0) ? 0 : (v > 2 ? 2 : v);
-        g_scope_options[4].value = apply_focus_distance;
+        apply_focus_distance = v ? 1 : 0;
+        g_scope_options[5].value = apply_focus_distance;
     } else if (strcmp(key, "gamma") == 0 && v >= 0 && v < SCOPE_GAMMA_COUNT) {
         g_scope_gamma = v;
         g_sub_scope_opts[2].value = v;
@@ -1001,19 +989,6 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         g_disp_sep = v ? 1 : 0;
         g_sub_global_opts[0].value = g_disp_sep;
         apply_always = !g_disp_sep;
-    } else if (strcmp(key, "mon_enabled") == 0) {
-        apply_mon_en = v ? 1 : 0;
-    } else if (strcmp(key, "mon_style") == 0 && v >= 0 &&
-               v < MON_MENU_STYLE_COUNT) {
-        apply_mon_style = v;
-    } else if (strcmp(key, "mon_size") == 0 && v >= 0 &&
-               v < MON_MENU_SIZE_COUNT) {
-        apply_mon_sz = v;
-    } else if (strcmp(key, "mon_show") == 0 && v >= 0 &&
-               v <= (int)MON_SHOW_ALL) {
-        apply_mon_show = v;
-    } else if (strcmp(key, "mon_lock") == 0) {
-        apply_mon_lock = v ? 1 : 0;
     } else if (strcmp(key, "lock") == 0 || strcmp(key, "scope_lock") == 0) {
         g_scope_locked = v ? 1 : 0;
         g_sub_scope_opts[4].value = g_scope_locked;
@@ -1025,19 +1000,14 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         canvas_focal_widget_set_mode(apply_focal_mode, 0);
     if (apply_focal_lock >= 0)
         canvas_focal_widget_set_locked(apply_focal_lock);
+    if (apply_status_en >= 0)
+        canvas_status_widget_set_enabled(apply_status_en, 0);
+    if (apply_status_sz >= 0)
+        canvas_status_widget_set_size(apply_status_sz, 0);
+    if (apply_status_lock >= 0)
+        canvas_status_widget_set_locked(apply_status_lock);
     if (apply_focus_distance >= 0)
         canvas_focus_distance_widget_set_enabled(apply_focus_distance, 0);
-    if (apply_mon_en >= 0)
-        canvas_mon_widget_set_enabled(apply_mon_en, 0);
-    if (apply_mon_style >= 0)
-        canvas_mon_widget_set_style(apply_mon_style, 0);
-    if (apply_mon_sz >= 0)
-        canvas_mon_widget_set_size(apply_mon_sz, 0);
-    if (apply_mon_show >= 0)
-        canvas_mon_widget_set_show(apply_mon_show, 0);
-    if (apply_mon_lock >= 0)
-        canvas_mon_widget_set_locked(apply_mon_lock);
-    mon_menu_sync_from_widget();
     if (apply_always >= 0)
         canvas_set_always_on(apply_always);
     if (apply_scope_lock >= 0 && g_scope_panel)
@@ -1055,21 +1025,17 @@ static int scope_on_cfg_save(PilotPanel *panel, char *buf, size_t cap)
     int w  = g_scope_wb;
     int ds = g_disp_sep;
     int sl = g_scope_locked;
+    int texture = g_scope_use_texture;
     pthread_mutex_unlock(&g_scope_lock);
     int fm  = canvas_focal_widget_get_mode();
     int fl  = canvas_focal_widget_is_locked();
-    int fd  = canvas_focus_distance_widget_is_enabled();
-    int moen   = canvas_mon_widget_is_enabled();
-    int mosty  = canvas_mon_widget_get_style();
-    int mosz   = canvas_mon_widget_get_size();
-    int moshow = canvas_mon_widget_get_show();
-    int molock = canvas_mon_widget_is_locked();
+    int se  = canvas_status_widget_is_enabled();
+    int stz = canvas_status_widget_get_size();
+    int stl = canvas_status_widget_is_locked();
+    int fd = canvas_focus_distance_widget_is_enabled();
     return snprintf(buf, cap,
-                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\n"
-                    "gamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\n"
-                    "mon_enabled=%d\nmon_style=%d\nmon_size=%d\nmon_show=%d\nmon_lock=%d\n",
-                    m, ssz, fc, fm, fl, g, w, ds, sl, fd,
-                    moen, mosty, mosz, moshow, molock);
+                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\nstatus=%d\nstatus_size=%d\nstatus_lock=%d\ngamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\nscope_texture=%d\n",
+                    m, ssz, fc, fm, fl, se, stz, stl, g, w, ds, sl, fd, texture);
 }
 
 void canvas_scope_widget_init(void)
@@ -1107,13 +1073,15 @@ void canvas_scope_widget_init(void)
         .on_cfg_save = scope_on_cfg_save,
     };
     g_scope_panel = canvas_panel_register(&desc);
+    canvas_scope_texture_init(g_scope_panel);
     const PilotCanvasStrings *cs = canvas_ui_str();
-    g_scope_options[0].label   = cs->menu_scope;
-    g_scope_options[1].label   = cs->menu_fc;
-    g_scope_options[2].label   = cs->menu_focal;
-    g_scope_options[3].label   = cs->menu_global;
-    g_scope_options[4].label   = cs->menu_focus_distance;
-    g_scope_options[4].choices = cs->focus_distance_choices;
+    g_scope_options[0].label = cs->menu_scope;
+    g_scope_options[1].label = cs->menu_fc;
+    g_scope_options[2].label = cs->menu_focal;
+    g_scope_options[3].label = cs->menu_status;
+    g_scope_options[4].label = cs->menu_global;
+    g_scope_options[5].label = cs->menu_focus_distance;
+    g_scope_options[5].choices = cs->onoff_choices;
 
     g_sub_scope_opts[0].label   = cs->opt_scope_mode;
     g_sub_scope_opts[0].choices = cs->mode_choices;
@@ -1124,6 +1092,8 @@ void canvas_scope_widget_init(void)
     g_sub_scope_opts[3].choices = cs->wb_choices;
     g_sub_scope_opts[4].label   = cs->opt_lock_pos;
     g_sub_scope_opts[4].choices = cs->lock_choices;
+    g_sub_scope_opts[5].label   = cs->opt_scope_renderer;
+    g_sub_scope_opts[5].choices = cs->scope_renderer_choices;
 
     g_sub_fc_opts[0].label   = cs->opt_fc_mode;
     g_sub_fc_opts[0].choices = cs->fc_choices;
@@ -1133,12 +1103,15 @@ void canvas_scope_widget_init(void)
     g_sub_focal_opts[1].label   = cs->opt_lock_pos;
     g_sub_focal_opts[1].choices = cs->lock_choices;
 
+    g_sub_status_opts[0].label   = cs->opt_status_show;
+    g_sub_status_opts[0].choices = cs->onoff_choices;
+    g_sub_status_opts[1].label   = cs->opt_size;
+    g_sub_status_opts[1].choices = cs->size_choices;
+    g_sub_status_opts[2].label   = cs->opt_lock_pos;
+    g_sub_status_opts[2].choices = cs->lock_choices;
+
     g_sub_global_opts[0].label   = cs->opt_disp_mode;
     g_sub_global_opts[0].choices = cs->disp_choices;
-
-    /* Monitor submenu: labels are literal Chinese already; only the choice
-     * tables and the current values need syncing with the widget state. */
-    mon_menu_sync_from_widget();
 
     (void)pilot_ui_register_options(
         "pilot_canvas.so",
@@ -1191,15 +1164,25 @@ void canvas_scope_widget_tick_opd(void)
         return;
 
     PilotOpdFrame tmp;
-    if (!canvas_cp_read_opd(&tmp, gamma, wb))
+    const uint64_t start_us = canvas_scope_trace_begin();
+    const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
+    const int ok = canvas_cp_read_opd(&tmp, gamma, wb);
+    canvas_scope_trace_end("opd_sample", start_us, cpu_us, ok);
+    if (!ok)
         return;
 
+    const uint64_t publish_us = canvas_scope_trace_begin();
+    const uint64_t publish_cpu = publish_us ? canvas_scope_trace_thread_us() : 0;
     pthread_mutex_lock(&g_scope_lock);
     g_scope_frame = tmp;
+    const int texture = g_scope_use_texture;
     pthread_mutex_unlock(&g_scope_lock);
 
+    if (scope_on && texture)
+        scope_publish_texture(&tmp);
     if (fc_on && g_fc_panel)
         canvas_panel_invalidate(g_fc_panel, 0);
-    if (scope_on)
+    if (scope_on && !texture)
         canvas_panel_invalidate(g_scope_panel, 0);
+    canvas_scope_trace_end("opd_publish", publish_us, publish_cpu, scope_on | (fc_on << 1));
 }

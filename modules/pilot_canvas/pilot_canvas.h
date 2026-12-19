@@ -90,6 +90,17 @@ typedef struct {
 #define PILOT_CANVAS_END_BATCH_SYMBOL "pilot_canvas_end_batch_v1"
 #define PILOT_CANVAS_DRAW_GRID_SYMBOL "pilot_canvas_draw_grid_v1"
 #define PILOT_CANVAS_DRAW_OSD_TEXT_SYMBOL "pilot_canvas_draw_osd_text_v1"
+#define PILOT_CANVAS_OVERLAY_SET_RGBA4444_SYMBOL "pilot_canvas_overlay_set_rgba4444_v1"
+#define PILOT_CANVAS_OVERLAY_CLEAR_SYMBOL "pilot_canvas_overlay_clear_v1"
+#define PILOT_SHARED_CANVAS_SYMBOL "pilot_shared_canvas_v1"
+#define PILOT_CANVAS_SET_S2_INTERCEPTOR_SYMBOL "pilot_canvas_set_s2_interceptor_v1"
+#define PILOT_CANVAS_SET_TEXT_SUPPRESSED_SYMBOL "pilot_canvas_set_text_suppressed_v1"
+#define PILOT_CANVAS_RUN_ON_UI_SYMBOL "pilot_canvas_run_on_ui_v1"
+
+typedef int (*PilotCanvasS2InterceptFn)(int pressed, void *user);
+typedef PilotStatus (*PilotCanvasSetTextSuppressedFn)(int suppressed);
+typedef void (*PilotCanvasUiFn)(void *user);
+typedef PilotStatus (*PilotCanvasRunOnUiFn)(PilotCanvasUiFn fn, void *user);
 
 typedef PilotStatus (*PilotCanvasProbeFn)(void);
 typedef PilotCanvas *(*PilotCanvasCreateFn)(uint16_t, uint16_t,
@@ -113,6 +124,33 @@ typedef void (*PilotCanvasBatchFn)(PilotCanvas *);
 typedef void (*PilotCanvasDrawGridFn)(PilotCanvas *, int, int, int, uint32_t);
 typedef void (*PilotCanvasDrawOsdTextFn)(PilotCanvas *, int, int, int,
                                          uint32_t, uint32_t, const char *);
+typedef PilotStatus (*PilotCanvasOverlaySetRgba4444Fn)(const uint16_t *,
+                                                       uint16_t, uint16_t,
+                                                       int, int, int, int,
+                                                       uint8_t);
+typedef PilotStatus (*PilotCanvasOverlayClearFn)(void);
+typedef uint64_t PilotCanvasLayer; /* Opaque handle; zero is invalid. */
+typedef struct {
+    int x, y;                     /* Top-left in the 640x480 Canvas coordinates. */
+    uint16_t width, height;
+    uint8_t alpha;
+} PilotCanvasLayerFrame;
+
+/* Tightly packed 0xRGBA pixels, cleared before draw. The callback runs on the
+ * caller's thread; its buffer is valid only during the call. Call Canvas APIs
+ * outside the callback. */
+typedef void (*PilotCanvasLayerDrawFn)(uint16_t *pixels, uint16_t width, uint16_t height, void *user);
+typedef struct {
+    PilotStatus (*create)(PilotCanvasLayer *out);
+    PilotStatus (*draw)(PilotCanvasLayer layer, const PilotCanvasLayerFrame *frame,
+                        PilotCanvasLayerDrawFn paint, void *user);
+    PilotStatus (*blit)(PilotCanvasLayer layer, const PilotCanvasLayerFrame *frame,
+                        const uint16_t *pixels, size_t stride_pixels);
+    PilotStatus (*clear)(PilotCanvasLayer layer);
+    PilotStatus (*destroy)(PilotCanvasLayer layer);
+} PilotSharedCanvas;
+typedef const PilotSharedCanvas *(*PilotSharedCanvasFn)(void);
+typedef PilotStatus (*PilotCanvasSetS2InterceptorFn)(PilotCanvasS2InterceptFn, void *);
 
 #define PILOT_CANVAS_RESOLVE(sym, type, var)                       \
     union { void *object; type function; } var;                    \
@@ -233,6 +271,57 @@ static inline PilotStatus pilot_canvas_text_clear_all(void)
     PILOT_CANVAS_RESOLVE(PILOT_CANVAS_TEXT_CLEAR_ALL_SYMBOL,
                          PilotCanvasTextClearAllFn, fn);
     return fn.function();
+}
+
+/* Upload a pixel-accurate little-endian RGBA4444 (0xRGBA) texture overlay onto
+ * Live View (LCD & EVF) using Sony's native CreateImageParam(fmt=7) +
+ * GRM_bitmapWriteLockBits + ImageElementBase::setImage pipeline.
+ * Safe to call from any background thread; GPU upload occurs on the UI thread. */
+static inline PilotStatus pilot_canvas_overlay_set_rgba4444(
+    const uint16_t *rgba4444, uint16_t src_w, uint16_t src_h,
+    int dst_x, int dst_y, int dst_w, int dst_h, uint8_t alpha)
+{
+    PILOT_CANVAS_RESOLVE(PILOT_CANVAS_OVERLAY_SET_RGBA4444_SYMBOL,
+                         PilotCanvasOverlaySetRgba4444Fn, fn);
+    return fn.function(rgba4444, src_w, src_h, dst_x, dst_y, dst_w, dst_h, alpha);
+}
+
+static inline PilotStatus pilot_canvas_overlay_clear(void)
+{
+    PILOT_CANVAS_RESOLVE(PILOT_CANVAS_OVERLAY_CLEAR_SYMBOL,
+                         PilotCanvasOverlayClearFn, fn);
+    return fn.function();
+}
+
+/* Resolve once and share the returned service. Each handle owns one LV layer. */
+static inline const PilotSharedCanvas *pilot_shared_canvas(void)
+{
+    union { void *object; PilotSharedCanvasFn function; } fn;
+    fn.object = dlsym(RTLD_DEFAULT, PILOT_SHARED_CANVAS_SYMBOL);
+    return fn.object ? fn.function() : NULL;
+}
+
+static inline PilotStatus pilot_canvas_set_s2_interceptor(PilotCanvasS2InterceptFn cb, void *user)
+{
+    PILOT_CANVAS_RESOLVE(PILOT_CANVAS_SET_S2_INTERCEPTOR_SYMBOL,
+                         PilotCanvasSetS2InterceptorFn, fn);
+    return fn.function(cb, user);
+}
+
+static inline PilotStatus pilot_canvas_set_text_suppressed(int suppressed)
+{
+    PILOT_CANVAS_RESOLVE(PILOT_CANVAS_SET_TEXT_SUPPRESSED_SYMBOL,
+                         PilotCanvasSetTextSuppressedFn, fn);
+    return fn.function(suppressed);
+}
+
+static inline PilotStatus pilot_canvas_run_on_ui(PilotCanvasUiFn fn_cb, void *user)
+{
+    if (!fn_cb)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    PILOT_CANVAS_RESOLVE(PILOT_CANVAS_RUN_ON_UI_SYMBOL,
+                         PilotCanvasRunOnUiFn, fn);
+    return fn.function(fn_cb, user);
 }
 
 #undef PILOT_CANVAS_RESOLVE

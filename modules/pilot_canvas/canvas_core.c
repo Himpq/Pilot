@@ -2,6 +2,7 @@
  * reusable grid / chart / 5x7 OSD text drawing, and GOT / draw helpers. */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_scope_trace.h"
 
 struct gfx_symbols g_sym;
 int g_sym_ready;
@@ -97,8 +98,12 @@ void canvas_notify_draw_async(void)
     }
     if (s_ws_get && s_ws_notify) {
         void *ws = s_ws_get();
-        if (ws)
+        if (ws) {
+            const uint64_t start_us = canvas_scope_trace_begin();
+            const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
             s_ws_notify(ws);
+            canvas_scope_trace_end("notify_draw", start_us, cpu_us, 0);
+        }
     }
 }
 
@@ -120,8 +125,12 @@ void canvas_notify_draw_sync(void)
     }
     if (s_ge_get && s_ge_draw) {
         void *ge = s_ge_get();
-        if (ge)
+        if (ge) {
+            const uint64_t start_us = canvas_scope_trace_begin();
+            const uint64_t cpu_us = start_us ? canvas_scope_trace_thread_us() : 0;
             s_ge_draw(ge);
+            canvas_scope_trace_end("native_draw_sync", start_us, cpu_us, 0);
+        }
     }
 }
 
@@ -195,6 +204,12 @@ int canvas_resolve_symbols(void)
     union { void *p; fn_elem_set_pos f; } t7;
     union { void *p; fn_elem_set_visible f; } t8;
     union { void *p; fn_set_mouse_hook f; } v2;
+    union { void *p; fn_image_get_resid f; } tx1;
+    union { void *p; fn_gfx_get_internal f; } tx2;
+    union { void *p; fn_bmp_write_lock f; } tx3;
+    union { void *p; fn_bmp_write_unlock f; } tx4;
+    union { void *p; fn_bmp_get_row_px f; } tx5;
+    union { void *p; fn_elem_set_image f; } tx6;
 
     a.p  = resolve_native("_ZN2ux6resmgr15ResourceManager15sys_getInstanceEv");
     ux.p = resolve_native("_ZN8UXEngine6resmgrEv");
@@ -231,6 +246,12 @@ int canvas_resolve_symbols(void)
     t7.p = resolve_native("_ZN2ux6gfxeng7Element11setLocalPosERKNS_4core7Vector2E");
     t8.p = resolve_native("_ZN2ux6gfxeng7Element10setVisibleEb");
     v2.p = resolve_native("_ZN2ux6wgtsys10WidgetBase17setMouseEventHookEb");
+    tx1.p = resolve_native("_ZNK5libra9ImageData8getResIDEv");
+    tx2.p = resolve_native("_ZN2ux4core13GraphicsImage21sys_getInternalObjectEPv");
+    tx3.p = resolve_native("GRM_bitmapWriteLockBits");
+    tx4.p = resolve_native("GRM_bitmapWriteUnlockBits");
+    tx5.p = resolve_native("GRM_bitmapGetRowPixelCount");
+    tx6.p = resolve_native("_ZN2ux6gfxeng16ImageElementBase8setImageEjh");
 
     int missing = 0;
 #define CHECK(x) do { if (!(x)) { mlogf("CANVAS_SYM_MISSING %s", #x); ++missing; } } while (0)
@@ -275,11 +296,20 @@ int canvas_resolve_symbols(void)
     g_sym.elem_set_local_pos = t7.f;
     g_sym.elem_set_visible   = t8.f;
     g_sym.set_mouse_hook     = v2.f;
+    g_sym.image_get_resid    = tx1.f;
+    g_sym.gfx_get_internal   = tx2.f;
+    g_sym.bmp_write_lock     = tx3.f;
+    g_sym.bmp_write_unlock   = tx4.f;
+    g_sym.bmp_get_row_px     = tx5.f;
+    g_sym.elem_set_image     = tx6.f;
     g_sym_ready = 1;
-    mlogf("CANVAS_SYMS_OK text=%d/%d/%d/%d/%d",
+    mlogf("CANVAS_SYMS_OK text=%d/%d/%d/%d/%d tex=%d/%d/%d/%d/%d",
           g_sym.text_ctor != NULL, g_sym.text_draw != NULL,
           g_sym.elem_set_local_pos != NULL, g_sym.elem_set_visible != NULL,
-          g_sym.widget_init_node != NULL);
+          g_sym.widget_init_node != NULL,
+          g_sym.image_get_resid != NULL, g_sym.gfx_get_internal != NULL,
+          g_sym.bmp_write_lock != NULL, g_sym.bmp_write_unlock != NULL,
+          g_sym.elem_set_image != NULL);
     return 1;
 }
 
@@ -464,6 +494,18 @@ void pilot_canvas_fill_rect_v1(PilotCanvas *c, int x, int y, int w, int h,
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
     int x1 = x + w > (int)c->w ? (int)c->w : x + w;
     int y1 = y + h > (int)c->h ? (int)c->h : y + h;
+    if (c->raster_alpha) {
+        u32 a = rgba >> 24;
+        if (a == 0)
+            return;
+        if (a < 255u) {
+            u32 r = (((rgba >> 16) & 255u) * a + 127u) / 255u;
+            u32 g = (((rgba >> 8) & 255u) * a + 127u) / 255u;
+            u32 b = ((rgba & 255u) * a + 127u) / 255u;
+            rgba = (a << 24) | (r << 16) | (g << 8) | b;
+            mode = PILOT_CANVAS_BLEND_SRC_OVER;
+        }
+    }
     for (int yy = y0; yy < y1; ++yy)
         for (int xx = x0; xx < x1; ++xx)
             c->pixels[(size_t)yy * c->w + (size_t)xx] =

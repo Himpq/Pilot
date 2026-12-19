@@ -25,12 +25,15 @@ SRCS=(
     canvas_core.c
     canvas_text.c
     canvas_panel.c
+    canvas_layout.c
     canvas_cp_sensors.c
     canvas_scope_widget.c
+    canvas_scope_raster.c
+    canvas_scope_trace.c
     canvas_focal_widget.c
     canvas_status_widget.c
-    canvas_mon_widget.c
     canvas_focus_distance_widget.c
+    canvas_texture_overlay.c
     canvas_shutter_input.c
 )
 

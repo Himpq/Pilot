@@ -40,7 +40,7 @@ static const LvBinding lv_bindings[] = {
 #define A7C2_CP_OPD_ENTRY_STRIDE      0x70u
 #define A7C2_CP_LENS_INFO_BASE_VA     0x0173FC90ull
 #define A7C2_CP_WB_GAIN_OFF           0x334u
-#define A7C2_CP_SYNCRC_GEOM_VA        0x01731680ull
+#define A7C2_CP_SYNCRC_GEOM_VA        0x017316CCull /* 0x01731680 + 0x4C: 2342x1562 -> 1024x682 */
 #define A7C2_CP_UPM_TELEM_VA          0x011F700Cull
 #define A7C2_CP_UPM_TELEM_LEN         0x240u
 

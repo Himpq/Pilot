@@ -2,25 +2,24 @@
  *   - Multi-panel registry (up to PILOT_CANVAS_MAX_PANELS independent overlays)
  *   - Per-display (LCD / EVF) Sprite lifecycle + destroy/recreate auto-reattach
  *   - Generic 3-GOT touch router (hit-test, touch-focus cancel, drag, tap)
- *   - DISP virtual page insertion (LCD widget-pointer + EVF 4-step counter)
- *   - Debounced persistent layout/state config (SD:/pilot/modules/pilot_canvas/layout.cfg) */
+ *   - DISP virtual page insertion (LCD widget-pointer + EVF 4-step counter) */
 
 #include "pilot_canvas_internal.h"
+#include "canvas_layout.h"
 #include "canvas_target.h"
+#include <stdatomic.h>
 
 #define PILOT_DISP_NO_INFO           1u
 
 #define CANVAS_MAX_FINGERS           16u
 #define CANVAS_TAP_SLOP              12
-#define CANVAS_CFG_FILENAME          "layout.cfg"
-#define CANVAS_CFG_DEBOUNCE_MS       250u
 
 struct PilotPanel {
     int used;
     PilotPanelDesc desc;
     int x, y;
     int locked;
-    volatile int render_dirty;
+    atomic_int render_dirty;
     PilotCanvas *canvas[PILOT_DISPLAY_COUNT];
     void *widget[PILOT_DISPLAY_COUNT];
 };
@@ -31,7 +30,7 @@ static pthread_mutex_t g_panel_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static volatile int g_pilot_page[PILOT_DISPLAY_COUNT] = { 0, 0 };
 static volatile int g_always_on = 0;
-static volatile int g_panel_any_dirty = 0;
+static atomic_int g_panel_any_dirty;
 
 static int canvas_read_disp_mode(int is_evf)
 {
@@ -80,9 +79,6 @@ struct canvas_finger_state {
 static pthread_mutex_t g_touch_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct canvas_finger_state g_fingers[CANVAS_MAX_FINGERS];
 
-static int g_cfg_dirty;
-static u64 g_cfg_save_after_ms;
-
 /* ---- panel registry API ------------------------------------------------- */
 static void clamp_panel_pos(const PilotPanel *p, int *x, int *y)
 {
@@ -108,6 +104,7 @@ PilotPanel *canvas_panel_register(const PilotPanelDesc *desc)
     }
     PilotPanel *p = &g_panels[g_panel_count++];
     memset(p, 0, sizeof(*p));
+    atomic_init(&p->render_dirty, 0);
     p->used = 1;
     p->desc = *desc;
     p->x = desc->default_x;
@@ -190,11 +187,22 @@ static int panel_lcd_is_attached(const PilotPanel *p)
            node_attached_to_widget(p->canvas[0]->sprite, p->widget[0]);
 }
 
-static void panel_apply_pos_locked(PilotPanel *p)
+static int panel_has_lcd_content_locked(const PilotPanel *p)
 {
-    if (!p || !g_sym.elem_set_local_pos)
-        return;
-    float pos[2] = { (float)p->x, (float)p->y };
+    if (p->canvas[0]->rect_count != 0u)
+        return 1;
+    for (u32 i = 0; i < g_panel_count; ++i) {
+        const PilotPanel *child = &g_panels[i];
+        if (child->desc.position_anchor == p && panel_lcd_is_attached(child) &&
+            child->canvas[0]->rect_count != 0u)
+            return 1;
+    }
+    return 0;
+}
+
+static void panel_set_sprite_pos_locked(PilotPanel *p, const PilotPanel *anchor)
+{
+    float pos[2] = { (float)anchor->x, (float)anchor->y };
     for (u32 d = 0; d < PILOT_DISPLAY_COUNT; ++d) {
         if (p->canvas[d] && p->widget[d] &&
             node_attached_to_widget(p->canvas[d]->sprite, p->widget[d]))
@@ -202,23 +210,32 @@ static void panel_apply_pos_locked(PilotPanel *p)
     }
 }
 
+static void panel_apply_pos_locked(PilotPanel *p)
+{
+    if (!p || !g_sym.elem_set_local_pos)
+        return;
+    panel_set_sprite_pos_locked(p, p->desc.position_anchor ? p->desc.position_anchor : p);
+    for (u32 i = 0; i < g_panel_count; ++i) {
+        if (g_panels[i].desc.position_anchor == p)
+            panel_set_sprite_pos_locked(&g_panels[i], p);
+    }
+}
+
 void canvas_flush_dirty_panels_ui(void)
 {
-    if (!g_panel_any_dirty)
+    if (!atomic_exchange(&g_panel_any_dirty, 0))
         return;
-    g_panel_any_dirty = 0;
 
     pthread_mutex_lock(&g_panel_lock);
     for (u32 i = 0; i < g_panel_count; ++i) {
         PilotPanel *p = &g_panels[i];
-        if (!p->render_dirty || !p->desc.on_render)
+        if (!atomic_exchange(&p->render_dirty, 0) || !p->desc.on_render)
             continue;
-        p->render_dirty = 0;
         for (u32 d = 0; d < PILOT_DISPLAY_COUNT; ++d) {
             if (p->canvas[d] && p->widget[d] &&
                 node_attached_to_widget(p->canvas[d]->sprite, p->widget[d])) {
                 p->desc.on_render(p, p->canvas[d]);
-                if (!g_always_on && !g_pilot_page[d] && g_sym.sprite_set_count)
+                if (!g_always_on && !g_pilot_page[d] && !p->desc.rear_lcd_overlay && g_sym.sprite_set_count)
                     g_sym.sprite_set_count(p->canvas[d]->sprite, 0u);
             }
         }
@@ -233,20 +250,20 @@ void canvas_panel_invalidate(PilotPanel *panel, int sync_ui)
     if (!sync_ui) {
         /* Defer Sprite mutation to Sony's UI/render thread right before
          * drawFramebuffer() so the GPU never reads a half-written Sprite. */
-        panel->render_dirty = 1;
-        g_panel_any_dirty = 1;
+        atomic_store(&panel->render_dirty, 1);
+        atomic_store(&g_panel_any_dirty, 1);
         canvas_notify_draw_async();
         return;
     }
 
     int rendered = 0;
     pthread_mutex_lock(&g_panel_lock);
-    panel->render_dirty = 0;
+    atomic_store(&panel->render_dirty, 0);
     for (u32 d = 0; d < PILOT_DISPLAY_COUNT; ++d) {
         if (panel->canvas[d] && panel->widget[d] &&
             node_attached_to_widget(panel->canvas[d]->sprite, panel->widget[d])) {
             panel->desc.on_render(panel, panel->canvas[d]);
-            if (!g_always_on && !g_pilot_page[d] && g_sym.sprite_set_count)
+            if (!g_always_on && !g_pilot_page[d] && !panel->desc.rear_lcd_overlay && g_sym.sprite_set_count)
                 g_sym.sprite_set_count(panel->canvas[d]->sprite, 0u);
             ++rendered;
         }
@@ -287,163 +304,60 @@ void canvas_panel_set_hit_size(PilotPanel *panel, int w, int h)
         panel_apply_pos_locked(panel);
 }
 
-/* ---- persistent layout/state config (layout.cfg) ------------------------ */
-void canvas_config_mark_dirty(void)
+/* ---- layout bridge ------------------------------------------------------ */
+static size_t snapshot_layout(CanvasLayoutPanel out[PILOT_CANVAS_MAX_PANELS])
 {
-    u64 now = canvas_now_ms();
-    pthread_mutex_lock(&g_touch_lock);
-    g_cfg_dirty = 1;
-    g_cfg_save_after_ms = now + CANVAS_CFG_DEBOUNCE_MS;
-    pthread_mutex_unlock(&g_touch_lock);
-}
-
-void canvas_config_mark_dirty_now(void)
-{
-    u64 now = canvas_now_ms();
-    pthread_mutex_lock(&g_touch_lock);
-    g_cfg_dirty = 1;
-    g_cfg_save_after_ms = now;
-    pthread_mutex_unlock(&g_touch_lock);
-}
-
-void canvas_config_load(void)
-{
-    if (!g_api || !g_api->file || !g_api->file->read)
-        return;
-
-    char buf[1024];
-    memset(buf, 0, sizeof(buf));
-    PilotStatus rc = g_api->file->read(g_api->file, CANVAS_CFG_FILENAME,
-                                       buf, sizeof(buf));
-    if (rc != PILOT_STATUS_OK || !buf[0]) {
-        mlogf("CANVAS_CFG_LOAD default rc=%d", (int)rc);
-        return;
-    }
-
     pthread_mutex_lock(&g_panel_lock);
-    char *p = buf;
-    while (*p) {
-        char *line = p;
-        while (*p && *p != '\n' && *p != '\r')
-            ++p;
-        if (*p) {
-            *p = '\0';
-            ++p;
-        }
-        char *eq = strchr(line, '=');
-        if (!eq)
-            continue;
-        *eq = '\0';
-        const char *key = line;
-        const char *val = eq + 1;
-
-        /* Backward-compatible bare x/y keys map to first draggable panel ("scope"). */
-        if (strcmp(key, "x") == 0 || strcmp(key, "y") == 0) {
-            for (u32 i = 0; i < g_panel_count; ++i) {
-                if (!g_panels[i].desc.draggable)
-                    continue;
-                if (key[0] == 'x')
-                    g_panels[i].x = (int)strtol(val, NULL, 10);
-                else
-                    g_panels[i].y = (int)strtol(val, NULL, 10);
-                break;
-            }
-            continue;
-        }
-
-        /* Namespaced <id>.x / <id>.y or panel-specific keys. */
-        int handled = 0;
-        for (u32 i = 0; i < g_panel_count; ++i) {
-            size_t idlen = strlen(g_panels[i].desc.id);
-            if (strncmp(key, g_panels[i].desc.id, idlen) == 0 && key[idlen] == '.') {
-                const char *sub = key + idlen + 1;
-                if (strcmp(sub, "x") == 0) {
-                    g_panels[i].x = (int)strtol(val, NULL, 10);
-                    handled = 1;
-                } else if (strcmp(sub, "y") == 0) {
-                    g_panels[i].y = (int)strtol(val, NULL, 10);
-                    handled = 1;
-                } else if (g_panels[i].desc.on_cfg_load) {
-                    g_panels[i].desc.on_cfg_load(&g_panels[i], sub, val);
-                    handled = 1;
-                }
-                break;
-            }
-        }
-        if (!handled) {
-            for (u32 i = 0; i < g_panel_count; ++i) {
-                if (g_panels[i].desc.on_cfg_load)
-                    g_panels[i].desc.on_cfg_load(&g_panels[i], key, val);
-            }
-        }
+    size_t count = g_panel_count;
+    for (size_t i = 0; i < count; ++i) {
+        PilotPanel *p = &g_panels[i];
+        out[i] = (CanvasLayoutPanel){.panel = p, .desc = &p->desc, .x = p->x, .y = p->y};
     }
+    pthread_mutex_unlock(&g_panel_lock);
+    return count;
+}
+
+void canvas_panel_load_layout(char *text)
+{
+    CanvasLayoutPanel panels[PILOT_CANVAS_MAX_PANELS];
+    size_t count = snapshot_layout(panels);
+    /* Widget settings can reenter the panel registry, e.g. through DISP. */
+    canvas_layout_parse(text, panels, count);
 
     int any_attached = 0;
-    for (u32 i = 0; i < g_panel_count; ++i) {
-        if (g_panels[i].x < 0) g_panels[i].x = 0;
-        if (g_panels[i].x > CANVAS_SCREEN_W - 16) g_panels[i].x = CANVAS_SCREEN_W - 16;
-        if (g_panels[i].y < 0) g_panels[i].y = 0;
-        if (g_panels[i].y > CANVAS_SCREEN_H - 12) g_panels[i].y = CANVAS_SCREEN_H - 12;
-        panel_apply_pos_locked(&g_panels[i]);
+    pthread_mutex_lock(&g_panel_lock);
+    for (size_t i = 0; i < count; ++i) {
+        PilotPanel *p = panels[i].panel;
+        if (panels[i].has_x) p->x = panels[i].x;
+        if (panels[i].has_y) p->y = panels[i].y;
+        if (p->x < 0) p->x = 0;
+        if (p->x > CANVAS_SCREEN_W - 16) p->x = CANVAS_SCREEN_W - 16;
+        if (p->y < 0) p->y = 0;
+        if (p->y > CANVAS_SCREEN_H - 12) p->y = CANVAS_SCREEN_H - 12;
+        panel_apply_pos_locked(p);
         for (u32 d = 0; d < PILOT_DISPLAY_COUNT; ++d) {
-            if (g_panels[i].canvas[d] && g_panels[i].widget[d] &&
-                node_attached_to_widget(g_panels[i].canvas[d]->sprite,
-                                        g_panels[i].widget[d])) {
-                if (g_panels[i].desc.on_render)
-                    g_panels[i].desc.on_render(&g_panels[i], g_panels[i].canvas[d]);
+            if (p->canvas[d] && p->widget[d] &&
+                node_attached_to_widget(p->canvas[d]->sprite, p->widget[d])) {
+                if (p->desc.on_render)
+                    p->desc.on_render(p, p->canvas[d]);
                 any_attached = 1;
             }
         }
     }
-    if (g_panel_count > 0)
+    if (count > 0)
         mlogf("CANVAS_CFG_LOAD ok x=%d y=%d panels=%u",
-              g_panels[0].x, g_panels[0].y, (unsigned)g_panel_count);
+              panels[0].panel->x, panels[0].panel->y, (unsigned)count);
     pthread_mutex_unlock(&g_panel_lock);
 
     if (any_attached)
         canvas_notify_draw_async();
 }
 
-void canvas_config_flush_if_dirty(void)
+size_t canvas_panel_save_layout(char *text, size_t cap)
 {
-    if (!g_api || !g_api->file || !g_api->file->write)
-        return;
-
-    u64 now = canvas_now_ms();
-    int should_save = 0;
-    pthread_mutex_lock(&g_touch_lock);
-    if (g_cfg_dirty && now >= g_cfg_save_after_ms) {
-        should_save = 1;
-        g_cfg_dirty = 0;
-    }
-    pthread_mutex_unlock(&g_touch_lock);
-    if (!should_save)
-        return;
-
-    char buf[1024];
-    size_t pos = 0;
-    pthread_mutex_lock(&g_panel_lock);
-    for (u32 i = 0; i < g_panel_count && pos + 64u < sizeof(buf); ++i) {
-        if (i == 0) {
-            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos,
-                                    "x=%d\ny=%d\n", g_panels[i].x, g_panels[i].y);
-        } else {
-            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos,
-                                    "%s.x=%d\n%s.y=%d\n",
-                                    g_panels[i].desc.id, g_panels[i].x,
-                                    g_panels[i].desc.id, g_panels[i].y);
-        }
-        if (g_panels[i].desc.on_cfg_save && pos + 32u < sizeof(buf)) {
-            int n = g_panels[i].desc.on_cfg_save(&g_panels[i], buf + pos,
-                                                 sizeof(buf) - pos);
-            if (n > 0 && (size_t)n < sizeof(buf) - pos)
-                pos += (size_t)n;
-        }
-    }
-    pthread_mutex_unlock(&g_panel_lock);
-
-    PilotStatus rc = g_api->file->write(g_api->file, CANVAS_CFG_FILENAME, buf);
-    mlogf("CANVAS_CFG_SAVE rc=%d bytes=%u", (int)rc, (unsigned)pos);
+    CanvasLayoutPanel panels[PILOT_CANVAS_MAX_PANELS];
+    size_t count = snapshot_layout(panels);
+    return canvas_layout_format(text, cap, panels, count);
 }
 
 /* ---- 3-GOT touch router (drag + tap + touch-focus cancel) --------------- */
@@ -530,7 +444,7 @@ static void pilot_post_mouse_press_hook(void *self, u8 finger, u8 btn,
                     continue;
                 if (!p->desc.draggable && !p->desc.on_tap)
                     continue;
-                if (p->canvas[0]->rect_count == 0u)
+                if (!panel_has_lcd_content_locked(p))
                     continue;
                 if (lx >= p->x && lx < p->x + p->desc.w &&
                     ly >= p->y && ly < p->y + p->desc.h) {
@@ -821,7 +735,8 @@ int pilot_canvas_is_active_v1(void)
 {
     if (!g_sym_ready)
         return 0;
-    if ((g_always_on || g_pilot_page[0] || g_pilot_page[1]) && g_panel_count > 0 &&
+    if ((g_always_on || g_pilot_page[0] || g_pilot_page[1] ||
+         canvas_texture_overlay_is_active()) && g_panel_count > 0 &&
         g_sym.widget_init_sprite && g_sym.sprite_ctor)
         return 1;
     return canvas_has_active_external_texts();
@@ -844,11 +759,15 @@ PilotStatus pilot_canvas_attach_v2(void *widget, int is_evf)
     pthread_mutex_lock(&g_panel_lock);
     for (u32 i = 0; i < g_panel_count; ++i) {
         PilotPanel *p = &g_panels[i];
+        if (!p->canvas[disp] && p->desc.wants_canvas && !p->desc.wants_canvas(p))
+            continue;
         if (!p->canvas[disp])
             p->canvas[disp] = pilot_canvas_create_v1((u16)p->desc.w, (u16)p->desc.h,
                                                      PILOT_CANVAS_BACKEND_RECT);
         if (!p->canvas[disp])
             continue;
+        if (p->desc.sprite_rect_capacity)
+            p->canvas[disp]->rect_capacity = p->desc.sprite_rect_capacity;
 
         if (p->widget[disp] != widget ||
             !node_attached_to_widget(p->canvas[disp]->sprite, widget)) {
@@ -863,15 +782,17 @@ PilotStatus pilot_canvas_attach_v2(void *widget, int is_evf)
         }
 
         if (g_sym.elem_set_local_pos) {
-            float pos[2] = { (float)p->x, (float)p->y };
+            const PilotPanel *anchor = p->desc.position_anchor ? p->desc.position_anchor : p;
+            float pos[2] = { (float)anchor->x, (float)anchor->y };
             g_sym.elem_set_local_pos(p->canvas[disp]->sprite, pos);
         }
+        int pshow = (show || p->desc.rear_lcd_overlay) ? 1 : 0;
         if (g_sym.sprite_set_count) {
-            u16 cnt = show ? p->canvas[disp]->rect_count : 0u;
+            u16 cnt = pshow ? p->canvas[disp]->rect_count : 0u;
             g_sym.sprite_set_count(p->canvas[disp]->sprite, cnt);
         }
         if (g_sym.elem_set_visible)
-            g_sym.elem_set_visible(p->canvas[disp]->sprite, show != 0);
+            g_sym.elem_set_visible(p->canvas[disp]->sprite, pshow != 0);
     }
     pthread_mutex_unlock(&g_panel_lock);
 
