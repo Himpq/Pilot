@@ -45,10 +45,18 @@ void fl23_init_presets(const PilotApi *api);
 size_t fl23_get_choice_count(void);
 const char *const *fl23_get_choice_labels(void);
 int fl23_set_slots(const PilotApi *api, int c5_idx, int c6_idx, char *detail, size_t cap);
+typedef struct {
+    int changed5, changed6;
+    uint32_t mode, slot, ids[2];
+} Fl23Color;
+typedef enum {
+    FL23_SENT, FL23_BUSY, FL23_INACTIVE, FL23_FW_MISMATCH, FL23_NO_MAPPING
+} Fl23Request;
+Fl23Request fl23_send_color(Fl23Color *color, int target);
 void fl23_refresh_lv(const PilotApi *api);
 int fl23_on_suspend_park_ap(void);
 int fl23_resume_reapply(const PilotApi *api, int c5_idx, int c6_idx,
-                        int already_settled, int *need_lv_refresh_out,
+                        int already_settled,
                         char *detail, size_t cap);
 
 #ifdef __cplusplus
