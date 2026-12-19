@@ -30,7 +30,7 @@
 #include "pilot_pm_hook.h"
 #include "pilot_sdk.h"
 #include "pilot_ap_hook.h"
-#include "pilot_ui.h"
+#include "pilot_ui_fn.h"
 #include "video_mode_patches.h"
 #include "og_ddx.h"
 #include "lcd_refresh_state.h"
@@ -3145,6 +3145,8 @@ static PilotUiOption g_vmode_options[] = {
         .choices = kModeNames,
         .choice_count = VMODE_COUNT,
         .on_change = on_vmode_changed,
+        .fn_id = 1,
+        .fn_modes = PILOT_FN_VIDEO_ONLY,
     },
     {
         .label = "2K 100p Bitrate",

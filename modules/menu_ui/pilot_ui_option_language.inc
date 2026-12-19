@@ -75,6 +75,10 @@ static PilotOptionText pilot_legacy_option_text(const char *module, const PilotU
         ENUM(opt_lock_pos, lock_choices);
         ENUM(opt_fc_mode, fc_choices);
         ENUM(opt_focal_mode, focal_choices);
+        if (opt->kind == PILOT_UI_OPT_ENUM && opt->fn_format == PILOT_FN_FORMAT_MONITOR &&
+            opt->choice_count == 2)
+            return (PilotOptionText){lang == PILOT_LANG_ZH ? "监视器" : "Monitor",
+                                     current->onoff_choices, NULL};
         ENUM(opt_status_show, onoff_choices);
         ENUM(opt_disp_mode, disp_choices);
     } else if (strcmp(module, "pilot_desqueeze.so") == 0) {

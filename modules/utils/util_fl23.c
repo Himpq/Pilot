@@ -45,8 +45,6 @@
 #define FL23_U0D_SLOT_SIZE 768u
 #define FL23_C5_SLOT       23u
 #define FL23_C6_SLOT       25u
-#define FL23_RID_C5_SHORT  0x020006BFu
-#define FL23_RID_C6_SHORT  0x020006C0u
 #define FL23_RID_C5_VIRT   0x02FF0005u
 #define FL23_RID_C6_VIRT   0x02FF0006u
 #define FL23_AP_LOOK_RID_HOOK_OFF 0x22D0520ULL
@@ -1520,12 +1518,9 @@ int fl23_on_suspend_park_ap(void)
 }
 
 int fl23_resume_reapply(const PilotApi *api, int c5_idx, int c6_idx,
-                        int already_settled, int *need_lv_refresh_out,
+                        int already_settled,
                         char *detail, size_t cap)
 {
-    if (need_lv_refresh_out)
-        *need_lv_refresh_out = 0;
-
     __atomic_store_n(&g_fl23_busy, 1, __ATOMIC_RELEASE);
     int ok = 0;
 
@@ -1572,12 +1567,88 @@ int fl23_resume_reapply(const PilotApi *api, int c5_idx, int c6_idx,
     if (!already_settled)
         pm_sleep_ms(200u);
     ok = fl23_set_slots_inner(api, c5_idx, c6_idx, detail, cap);
-    if (ok && need_lv_refresh_out)
-        *need_lv_refresh_out = 1;
 
 out:
     __atomic_store_n(&g_fl23_busy, 0, __ATOMIC_RELEASE);
     return ok;
+}
+
+/* FW 2.00: mirror the normal Creative Look branch at 3310a44.
+ * Never write the model or persist the intermediate ST selection. */
+static uint32_t color_word(uint64_t base, uint32_t offset)
+{
+    return *(const volatile uint32_t *)(uintptr_t)(base + offset);
+}
+
+static int color_current(uint64_t base, uint32_t mode, uint32_t slot)
+{
+    return color_word(base, 0x8d2e298) == mode &&
+           color_word(base, 0x8d2e2c0) == 0 &&
+           color_word(base, 0x8d988c4) != 1 &&
+           color_word(base, 0x8d37d30) == slot &&
+           color_word(base, 0x8d61704 + slot * 4) == 0;
+}
+
+static Fl23Request send_color_inner(Fl23Color *color, int target)
+{
+    uint64_t base = FL23_FIND_APPFW_BASE();
+    if (!base) return FL23_BUSY;
+    static const struct { uint32_t offset, word; } anchors[] = {
+        {0x328b434, 0xb00876a0}, {0x328ba30, 0xa9bc7bfd},
+        {0x2cb7ba8, 0xa9bd7bfd}, {0x34ed634, 0xa9bd7bfd},
+        {0x34ed654, 0xb9455813}, {0x349a644, 0xa9be7bfd},
+        {0x349a65c, 0x52800f01}, {0x349a66c, 0x94018dff},
+        {0x34fde88, 0x528805e2}, {0x34fdeb0, 0x97ff9dd0},
+        {0x34fdee0, 0x97ffd120}, {0x34e55f0, 0x7100401f},
+        {0x34e55fc, 0x39000040},
+    };
+    for (size_t i = 0; i < ARRAY_LEN(anchors); ++i)
+        if (color_word(base, anchors[i].offset) != anchors[i].word)
+            return FL23_FW_MISMATCH;
+
+    uint32_t mode = color_word(base, 0x8d2e298);
+    uint32_t slot = color_word(base, 0x8d37d30);
+    if (!target) {
+        color->mode = mode;
+        color->slot = slot;
+    }
+    if (mode != 2 && mode != 3) return FL23_BUSY;
+    if (mode != color->mode || slot != color->slot ||
+        !((slot == 14 && color->changed5) || (slot == 15 && color->changed6)))
+        return FL23_INACTIVE;
+    /* Turning both presets off restores the stock mapping before refresh. */
+    const void *mapping = g_fl23.active ? kFl23ApPatch : kFl23ApStock;
+    if (memcmp((const void *)(uintptr_t)(base + FL23_AP_OFF), mapping, FL23_AP_LEN))
+        return FL23_NO_MAPPING;
+    typedef void *(*manager_fn)(void);
+    typedef void *(*pending_fn)(void *, uint32_t);
+    typedef uint8_t (*queued_fn)(uint32_t);
+    typedef uint32_t (*next_fn)(void);
+    typedef void (*color_fn)(const uint32_t *, uint32_t *);
+    void *mgr = ((manager_fn)(uintptr_t)(base + 0x328b434))();
+    pending_fn pending = (pending_fn)(uintptr_t)(base + 0x328ba30);
+    queued_fn queued = (queued_fn)(uintptr_t)(base + 0x2cb7ba8);
+    next_fn next = (next_fn)(uintptr_t)(base + 0x34ed634);
+    color_fn send = (color_fn)(uintptr_t)(base + 0x349a644);
+    if (!mgr || pending(mgr, 0x25) || pending(mgr, 0xbb) || queued(0x25))
+        return FL23_BUSY;
+    if (!color_current(base, mode, slot))
+        return FL23_INACTIVE;
+    /* 0x402f takes request ID, selected slot and base style. The wrapper
+     * clears its output, so sent does not imply ISP acknowledgement. */
+    uint32_t req[3] = { next(), target ? slot : 0, 0 }, out = 0;
+    color->ids[target] = req[0];
+    send(req, &out);
+    return FL23_SENT;
+}
+
+Fl23Request fl23_send_color(Fl23Color *color, int target)
+{
+    /* Allow suspend to park the AP mapping between requests. */
+    __atomic_store_n(&g_fl23_busy, 1, __ATOMIC_RELEASE);
+    Fl23Request result = send_color_inner(color, !!target);
+    __atomic_store_n(&g_fl23_busy, 0, __ATOMIC_RELEASE);
+    return result;
 }
 
 static int run_mode_trans_0x25(uint64_t appfw, uint32_t target_sysmode)

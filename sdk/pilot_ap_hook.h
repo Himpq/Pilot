@@ -571,6 +571,33 @@ static inline int pilot_ap_pool_write(PilotApHookHub *hub,
     return ok;
 }
 
+/* Redirect an appFw BL only if it still calls expected_target. All addresses
+ * are absolute. Use the shared near pool when the hook is out of range. */
+static inline int pilot_ap_patch_call(const PilotApi *api, uintptr_t site,
+                                      uintptr_t expected_target, uintptr_t hook)
+{
+    if (!api || !api->memory_patch || !site || !expected_target || !hook ||
+        ((site | expected_target | hook) & 3u)) return 0;
+    uint32_t original, replacement;
+    if (!pilot_ap_encode_branch(site, expected_target, 1, &original)) return 0;
+    if (!pilot_ap_encode_branch(site, hook, 1, &replacement)) {
+        PilotApHookHub *hub = pilot_ap_hub_acquire();
+        PilotApProcMaps *maps = (PilotApProcMaps *)malloc(sizeof(*maps));
+        uint64_t first = site > 0x7000000 ? site - 0x7000000 : 0x10000;
+        uint64_t stub = 0;
+        int ok = hub && maps && pilot_ap_load_maps(maps) &&
+            pilot_ap_pool_alloc(hub, maps, first, site + 0x7000000,
+                                16, 8, NULL, NULL, &stub, NULL);
+        free(maps);
+        /* ldr x16, .+8; br x16; .quad hook */
+        const struct { uint32_t load, jump; uintptr_t target; } code =
+            {0x58000050, 0xd61f0200, hook};
+        if (!ok || !pilot_ap_pool_write(hub, stub, &code, sizeof(code)) ||
+            !pilot_ap_encode_branch(site, stub, 1, &replacement)) return 0;
+    }
+    return api->memory_patch(site, &original, &replacement, sizeof(original)) == PILOT_STATUS_OK;
+}
+
 #ifdef __cplusplus
 }
 #endif

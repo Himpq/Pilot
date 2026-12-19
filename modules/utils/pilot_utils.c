@@ -18,7 +18,7 @@
 #include "pilot_mod_util.h"
 #include "pilot_pm_hook.h"
 #include "pilot_sdk.h"
-#include "pilot_ui.h"
+#include "pilot_ui_fn.h"
 #include "localization.h"
 
 #include <pthread.h>
@@ -146,12 +146,16 @@ static PilotUiOption g_utils_options[] = {
         .kind      = PILOT_UI_OPT_ENUM,
         .value     = 0,
         .on_change = on_c5_look_change,
+        .fn_id     = 1,
+        .fn_setup_rid = FL23_RID_C5_SHORT,
     },
     {
         .label     = "Custom 6+ST",
         .kind      = PILOT_UI_OPT_ENUM,
         .value     = 0,
         .on_change = on_c6_look_change,
+        .fn_id     = 2,
+        .fn_setup_rid = FL23_RID_C6_SHORT,
     },
 };
 
@@ -215,11 +219,48 @@ static int run_looks_transition(int c5_idx, int c6_idx,
     return ok;
 }
 
+/* Retry only the pending step. Never send ST twice or restore a stale
+ * selection after a suspend/resume during the 20 ms gap. */
+static void refresh_look(const char *trigger, const PilotPmHub *hub, uint32_t epoch,
+                         int changed5, int changed6)
+{
+    static const char *const names[] = {
+        [FL23_SENT] = "sent", [FL23_BUSY] = "busy", [FL23_INACTIVE] = "inactive",
+        [FL23_FW_MISMATCH] = "fw_mismatch", [FL23_NO_MAPPING] = "no_mapping",
+    };
+    Fl23Color color = {.changed5 = changed5, .changed6 = changed6};
+    const char *result = "interrupted";
+    unsigned attempts = 0, retries = 0;
+    int target = 0;
+    while (!pilot_pm_is_interrupted(hub, epoch) && pilot_pm_epoch(hub) == epoch) {
+        ++attempts;
+        Fl23Request status = fl23_send_color(&color, target);
+        if (status == FL23_SENT && !target) {
+            target = 1;
+            retries = 0;
+            pm_sleep_ms(20u);
+        } else if (status == FL23_BUSY && ++retries < 6) {
+            pm_sleep_ms(40u);
+        } else {
+            result = names[status];
+            break;
+        }
+    }
+    char msg[160];
+    snprintf(msg, sizeof(msg),
+             "UTILS_fl23 color trigger=%s mode=%u slot=%u ids=%u/%u attempts=%u result=%s",
+             trigger, color.mode, color.slot, color.ids[0], color.ids[1], attempts, result);
+    pm_emit_log(g_api, msg);
+}
+
 static void handle_menu_looks(int want_c5, int want_c6)
 {
     pthread_mutex_lock(&g_fl23_op_lock);
+    uint32_t epoch = pilot_pm_epoch(g_pm_hub);
     int ok = run_looks_transition(want_c5, want_c6, "menu", 1);
     pthread_mutex_lock(&g_state_lock);
+    int changed5 = g_applied.c5_look != want_c5;
+    int changed6 = g_applied.c6_look != want_c6;
     if (ok) {
         g_applied.c5_look = want_c5;
         g_applied.c6_look = want_c6;
@@ -237,7 +278,7 @@ static void handle_menu_looks(int want_c5, int want_c6)
     }
     pthread_mutex_unlock(&g_state_lock);
     if (ok)
-        fl23_refresh_lv(g_api);
+        refresh_look("menu", g_pm_hub, epoch, changed5, changed6);
     pthread_mutex_unlock(&g_fl23_op_lock);
 }
 
@@ -293,12 +334,11 @@ static void on_pm_resume(const PilotPmResumeInfo *info, void *user_data)
     if ((cur_c5 > 0 || cur_c6 > 0) &&
         !pilot_pm_is_interrupted(info->hub, info->epoch)) {
         char detail[160] = {0};
-        int need_lv = 0;
         int ok = 0;
         if (info->ap_ready) {
             ok = fl23_resume_reapply(g_api, cur_c5, cur_c6,
                                      info->settled_ms >= 200u,
-                                     &need_lv, detail, sizeof(detail));
+                                     detail, sizeof(detail));
         } else {
             snprintf(detail, sizeof(detail), "engine_not_ready");
         }
@@ -326,8 +366,8 @@ static void on_pm_resume(const PilotPmResumeInfo *info, void *user_data)
         }
         pthread_mutex_unlock(&g_state_lock);
 
-        if (ok && need_lv && !pilot_pm_is_interrupted(info->hub, info->epoch))
-            fl23_refresh_lv(g_api);
+        if (ok)
+            refresh_look("resume", info->hub, info->epoch, cur_c5 > 0, cur_c6 > 0);
     }
 
     pthread_mutex_unlock(&g_fl23_op_lock);
@@ -356,6 +396,7 @@ static void *utils_worker(void *arg)
         pthread_mutex_unlock(&g_state_lock);
     }
 
+    int refresh_on_boot = 0;
     /* 2. Apply appFw.so runtime patches once engine_manager finishes support initialization. */
     if (boot_cfg.shutter_off || boot_cfg.c5_look || boot_cfg.c6_look) {
         int ready = pilot_pm_wait_appfw_ready(150u, 100u, g_pm_hub);
@@ -388,8 +429,7 @@ static void *utils_worker(void *arg)
                 g_utils_options[3].value = 0;
             }
             pthread_mutex_unlock(&g_state_lock);
-            if (ok)
-                fl23_refresh_lv(g_api);
+            refresh_on_boot = ok;
             pthread_mutex_unlock(&g_fl23_op_lock);
         }
     }
@@ -417,6 +457,13 @@ static void *utils_worker(void *arg)
         snprintf(hmsg, sizeof(hmsg), "UTILS_PM_HUB reg=%d sus=%d res=%d",
                  (g_pm_handle >= 0) ? 1 : 0, st.suspend_hooked, st.resume_hooked);
         pm_emit_log(g_api, hmsg);
+    }
+
+    if (refresh_on_boot) {
+        pthread_mutex_lock(&g_fl23_op_lock);
+        refresh_look("boot", g_pm_hub, pilot_pm_epoch(g_pm_hub),
+                     boot_cfg.c5_look > 0, boot_cfg.c6_look > 0);
+        pthread_mutex_unlock(&g_fl23_op_lock);
     }
 
     /* 3. Interactive menu event loop (resume runs on SDK PM Hub worker). */
