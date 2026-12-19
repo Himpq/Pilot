@@ -128,19 +128,28 @@ int main(void)
     sample.choices = names;
     sample.choice_count = sizeof(names) / sizeof(names[0]);
     const char *expected[] = {
-        "OFF", "FL2", "FL3", "ASTIA", "#4", "CL CH", "FI NO",
-        "2K OG", "6K420", "1080P", "4K OG", "5.76K", "AB CD", "#13", "FORMAT", "FOCUSMAP"
+        "OFF", "FL2", "FL3", "ASTIA", "#4", "CLS CHR", "FILM NR",
+        "2K OG", "6K 420", "1080P", "4K OG", "5.76K OG", "AB CD", "#13", "FORMAT", "FOCUSMAP"
     };
     assert(sample.choice_count == sizeof(expected) / sizeof(expected[0]));
     for (size_t i = 0; i < sample.choice_count; ++i) {
         sample.value = i;
         assert(pilot_fn_caption(caption, &sample) && !strcmp(caption, expected[i]));
     }
-    const char *long_name[] = {"123456789ABC"};
-    sample.choices = long_name;
+    static const struct { const char *name, *caption; } cases[] = {
+        {"123456789ABC", "12345678"}, {"Nostalgic", "NSTLGC"},
+        {"Adventure", "ADVNTR"}, {"Classic Negative", "CLS NEG"},
+        {"Nostalgic Negative", "NOS NEG"}, {"Film Simulation", "FILM SIM"},
+        {"Soft Skin", "SFT SKIN"}, {"Velvia", "VELVIA"}, {"4K 60p", "4K 60P"},
+        {"White Balance", "WB"}, {"Dynamic Range", "DR"}, {"4K Open Gate", "4K OG"},
+        {"Focus Mapping", "FCS MPPN"}, {"A B C D E F G H I", "ABCDEFGH"},
+    };
     sample.value = 0;
     sample.choice_count = 1;
-    assert(pilot_fn_caption(caption, &sample) && !strcmp(caption, "12345678"));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        sample.choices = &cases[i].name;
+        assert(pilot_fn_caption(caption, &sample) && !strcmp(caption, cases[i].caption));
+    }
     sample.choices = names;
     sample.choice_count = sizeof(names) / sizeof(names[0]);
     sample.fn_format = PILOT_FN_FORMAT_LANGUAGE;

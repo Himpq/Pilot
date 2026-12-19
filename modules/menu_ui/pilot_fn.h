@@ -116,52 +116,101 @@ static inline int pilot_fn_supports(const PilotUiOption *opt, unsigned bank)
 
 enum { PILOT_FN_CAPTION_MAX = 8 };
 
-/* Allow full single words. Keep the established two-word abbreviations. Ignore trailing
- * parenthesized details and prefer CamelCase initials for long words. */
+/* Keep the first letter, digits and consonants, including those beyond the
+ * first eight characters. Only shorten words when the whole label overflows. */
+typedef struct {
+    char full[16];
+    char compact[PILOT_FN_CAPTION_MAX + 1];
+    size_t len;
+} PilotFnWord;
+
 static inline size_t pilot_fn_words(char out[PILOT_FN_CAPTION_MAX + 1], const char *name)
 {
-    char words[2][PILOT_FN_CAPTION_MAX];
-    char initials[2] = {0};
-    size_t len[2] = {0};
+    static const struct { const char *word, *abbr; } terms[] = {
+        {"OPENGATE", "OG"}, {"CLASSIC", "CLS"}, {"CHROME", "CHR"},
+        {"NEGATIVE", "NEG"}, {"NOSTALGIC", "NOS"}, {"SIMULATION", "SIM"},
+        {"STANDARD", "STD"}, {"EXPOSURE", "EXP"}, {"TEMPERATURE", "TEMP"},
+        {"SOFT", "SFT"},
+    };
+    PilotFnWord words[PILOT_FN_CAPTION_MAX] = {0};
+    size_t count = 0, width = 0;
     const unsigned char *s = (const unsigned char *)name;
-    for (size_t i = 0; i < 2 && *s && *s != '('; ) {
+    while (count < PILOT_FN_CAPTION_MAX && *s && *s != '(') {
         if (*s == ' ' || *s == '\t') { ++s; continue; }
-        char initial = 0;
+        PilotFnWord *w = &words[count];
+        size_t short_len = 0;
         unsigned char prev = 0;
         while (*s && *s != '(' && *s != ' ' && *s != '\t') {
             unsigned char c = *s++;
-            if (prev >= 'a' && prev <= 'z' && c >= 'A' && c <= 'Z' && !initial)
-                initial = c;
             int decimal = c == '.' && prev >= '0' && prev <= '9' && *s >= '0' && *s <= '9';
             prev = c;
             if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-            if (len[i] == PILOT_FN_CAPTION_MAX) continue;
-            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || decimal)
-                words[i][len[i]++] = c;
+            if (!(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && !decimal) continue;
+            if (short_len < PILOT_FN_CAPTION_MAX && (!w->len || !strchr("AEIOU", c)))
+                w->compact[short_len++] = c;
+            if (w->len + 1 < sizeof(w->full)) w->full[w->len++] = c;
         }
-        if (!len[i]) continue;
-        initials[i] = initial;
-        ++i;
+        if (!w->len) continue;
+        width += w->len + (count != 0);
+        ++count;
     }
-    if (len[1]) {
-        for (unsigned i = 0; i < 2; ++i) {
-            if (initials[i] && len[i] > 2) {
-                words[i][1] = initials[i];
-                len[i] = 2;
+    if (width > PILOT_FN_CAPTION_MAX) {
+        static const struct { const char *first, *second, *abbr; } phrases[] = {
+            {"WHITE", "BALANCE", "WB"}, {"DYNAMIC", "RANGE", "DR"},
+            {"OPEN", "GATE", "OG"},
+        };
+        for (size_t i = 1; i < count; ++i) {
+            for (size_t j = 0; j < sizeof(phrases) / sizeof(phrases[0]); ++j) {
+                if (strcmp(words[i-1].full, phrases[j].first) ||
+                    strcmp(words[i].full, phrases[j].second)) continue;
+                width -= words[i-1].len + 1 + words[i].len;
+                strcpy(words[i-1].full, phrases[j].abbr);
+                words[i-1].len = strlen(words[i-1].full);
+                width += words[i-1].len;
+                memmove(&words[i], &words[i+1], (count - i - 1) * sizeof(words[0]));
+                --count;
+                break;
             }
         }
     }
-    size_t a = len[0], b = len[1];
-    /* Preserve complete resolution names such as 1080p and 5.76K. */
-    if (a == 5 && words[0][0] >= '0' && words[0][0] <= '9') b = 0;
-    if (b && a + b > 5) {
-        if (a > 2) a = 2;
-        if (b > 2) b = 2;
+    if (width > PILOT_FN_CAPTION_MAX && count > 1) {
+        for (size_t i = 0; i < count; ++i) {
+            PilotFnWord *w = &words[i];
+            for (size_t j = 0; j < sizeof(terms) / sizeof(terms[0]); ++j) {
+                if (strcmp(w->full, terms[j].word)) continue;
+                width -= w->len;
+                strcpy(w->full, terms[j].abbr);
+                w->len = strlen(w->full);
+                width += w->len;
+                break;
+            }
+        }
     }
-    memcpy(out, words[0], a);
-    if (b && a + b < 5) out[a++] = ' ';
-    memcpy(out + a, words[1], b);
-    return a + b;
+    /* Prefer shortening the longest word. On ties keep the first one intact. */
+    while (width > PILOT_FN_CAPTION_MAX) {
+        PilotFnWord *best = NULL;
+        for (size_t i = 0; i < count; ++i) {
+            PilotFnWord *w = &words[i];
+            if (strlen(w->compact) < w->len && (!best || w->len >= best->len))
+                best = w;
+        }
+        if (!best) break;
+        width -= best->len;
+        strcpy(best->full, best->compact);
+        best->len = strlen(best->full);
+        width += best->len;
+    }
+    /* If even consonants overflow, reserve at least one initial per word. */
+    size_t gap = count <= (PILOT_FN_CAPTION_MAX + 1) / 2;
+    size_t n = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (i && gap) out[n++] = ' ';
+        size_t room = PILOT_FN_CAPTION_MAX - n - (count - i - 1) * (1 + gap);
+        size_t take = words[i].len < room ? words[i].len : room;
+        memcpy(out + n, words[i].full, take);
+        n += take;
+    }
+    return n;
 }
 
 static inline int pilot_fn_caption(char out[PILOT_FN_CAPTION_MAX + 1], const PilotUiOption *opt)
