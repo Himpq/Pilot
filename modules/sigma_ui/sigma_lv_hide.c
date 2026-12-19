@@ -310,11 +310,22 @@ int sigma_lv_hide_install(const PilotApi *api)
     return 1;
 }
 
+static void lv_visibility_ui_task(void *user)
+{
+    (void)user;
+    void *presenter = __atomic_load_n(&g_lv_presenter, __ATOMIC_ACQUIRE);
+    int want = __atomic_load_n(&g_want_hide, __ATOMIC_ACQUIRE);
+    if (presenter)
+        apply_lv_visibility_ui(presenter, want);
+}
+
 void sigma_lv_set_hidden(int hidden)
 {
     int h = hidden ? 1 : 0;
     __atomic_store_n(&g_want_hide, h, __ATOMIC_RELEASE);
     (void)pilot_canvas_set_text_suppressed(h);
+    if (__atomic_load_n(&g_lv_presenter, __ATOMIC_ACQUIRE))
+        (void)pilot_canvas_run_on_ui(lv_visibility_ui_task, NULL);
     if (g_wgt_sys_inst && g_wgt_notify_draw) {
         void *sys = g_wgt_sys_inst();
         if (sys)
