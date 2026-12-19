@@ -482,6 +482,34 @@
           }
         }
       }
+    },
+    {
+      "id": "auto_recog",
+      "name": "Auto Subject Recognition",
+      "version": "0.1.0-test.1",
+      "release_tag": "auto-recog-v0.1.0-test.1",
+      "abi": 2,
+      "devices": [
+        "a6700"
+      ],
+      "modules": [
+        "pilot_auto_recog.so"
+      ],
+      "requires": [
+        "pilot_menu_ui.so"
+      ],
+      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/auto_recog",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/auto-recog-v0.1.0-test.1",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/auto-recog-v0.1.0-test.1/pilot_auto_recog.so",
+      "size_bytes": 34552,
+      "sha256": "0ac1c1f9b670d1ddafe7c59b5fac712d96a3d6eeb5d6c1d486997dca9dc445bd",
+      "description": "Automatic 6-subject recognition switching (Human / Animal / Bird / Insect / Car-Train / Airplane) running natively on the stock Adam NPU with zero external weights and Half-Press Only (S1/AF-ON) power-saving mode",
+      "i18n": {
+        "zh-CN": {
+          "name": "自动主体识别 (Auto Subject Recognition)",
+          "description": "基于原厂 Adam NPU 实现 6 类主体（人/动物/鸟/昆虫/车/飞机）自动识别切换，零外部权重单文件即装即用，支持半按快门/AF-ON 省电模式与 OSD 提示开关"
+        }
+      }
     }
   ]
 }
