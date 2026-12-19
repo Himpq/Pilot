@@ -114,11 +114,14 @@ static inline int pilot_fn_supports(const PilotUiOption *opt, unsigned bank)
          opt->choice_count <= 16);
 }
 
-/* Keep both words visible on the five-character grid. Ignore trailing
+enum { PILOT_FN_CAPTION_MAX = 8 };
+
+/* Allow full single words. Keep the established two-word abbreviations. Ignore trailing
  * parenthesized details and prefer CamelCase initials for long words. */
-static inline size_t pilot_fn_words(char out[6], const char *name)
+static inline size_t pilot_fn_words(char out[PILOT_FN_CAPTION_MAX + 1], const char *name)
 {
-    char words[2][5];
+    char words[2][PILOT_FN_CAPTION_MAX];
+    char initials[2] = {0};
     size_t len[2] = {0};
     const unsigned char *s = (const unsigned char *)name;
     for (size_t i = 0; i < 2 && *s && *s != '('; ) {
@@ -132,21 +135,26 @@ static inline size_t pilot_fn_words(char out[6], const char *name)
             int decimal = c == '.' && prev >= '0' && prev <= '9' && *s >= '0' && *s <= '9';
             prev = c;
             if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-            if (len[i] == 5) continue;
+            if (len[i] == PILOT_FN_CAPTION_MAX) continue;
             if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || decimal)
                 words[i][len[i]++] = c;
         }
         if (!len[i]) continue;
-        if (initial && len[i] > 2) {
-            words[i][1] = initial;
-            len[i] = 2;
-        }
+        initials[i] = initial;
         ++i;
+    }
+    if (len[1]) {
+        for (unsigned i = 0; i < 2; ++i) {
+            if (initials[i] && len[i] > 2) {
+                words[i][1] = initials[i];
+                len[i] = 2;
+            }
+        }
     }
     size_t a = len[0], b = len[1];
     /* Preserve complete resolution names such as 1080p and 5.76K. */
     if (a == 5 && words[0][0] >= '0' && words[0][0] <= '9') b = 0;
-    if (a + b > 5) {
+    if (b && a + b > 5) {
         if (a > 2) a = 2;
         if (b > 2) b = 2;
     }
@@ -156,7 +164,7 @@ static inline size_t pilot_fn_words(char out[6], const char *name)
     return a + b;
 }
 
-static inline int pilot_fn_caption(char out[6], const PilotUiOption *opt)
+static inline int pilot_fn_caption(char out[PILOT_FN_CAPTION_MAX + 1], const PilotUiOption *opt)
 {
     if (!opt || !opt->fn_id) return 0;
     uint32_t value = (uint32_t)opt->value;

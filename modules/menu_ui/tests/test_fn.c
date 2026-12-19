@@ -118,24 +118,31 @@ int main(void)
     assert(!pilot_fn_supports(&movie, 0) && pilot_fn_supports(&movie, 1));
     assert(!pilot_fn_assign(&map, &file, 0x450, video));
     assert(!pilot_fn_load(&map, &file) && pilot_fn_same(&map.slots[13], &video) && pilot_fn_same(&map.slots[12], &custom5));
-    char caption[6];
+    char caption[PILOT_FN_CAPTION_MAX + 1];
     const char *names[] = {
         "Off", "FL2", "FL3", "Astia", "富士", "Classic Chrome", "  Film   Noir ",
         "2K OpenGate (24-100p)", "6K 420 (24/50p)", "1080p (6K OS)",
-        "4K OpenGate (24/25/50p)", "5.76K OpenGate (24p/25p)", "AB CD", "  "
+        "4K OpenGate (24/25/50p)", "5.76K OpenGate (24p/25p)", "AB CD", "  ", "Format", "FocusMap"
     };
     PilotUiOption sample = *c5;
     sample.choices = names;
     sample.choice_count = sizeof(names) / sizeof(names[0]);
     const char *expected[] = {
         "OFF", "FL2", "FL3", "ASTIA", "#4", "CL CH", "FI NO",
-        "2K OG", "6K420", "1080P", "4K OG", "5.76K", "AB CD", "#13"
+        "2K OG", "6K420", "1080P", "4K OG", "5.76K", "AB CD", "#13", "FORMAT", "FOCUSMAP"
     };
     assert(sample.choice_count == sizeof(expected) / sizeof(expected[0]));
     for (size_t i = 0; i < sample.choice_count; ++i) {
         sample.value = i;
         assert(pilot_fn_caption(caption, &sample) && !strcmp(caption, expected[i]));
     }
+    const char *long_name[] = {"123456789ABC"};
+    sample.choices = long_name;
+    sample.value = 0;
+    sample.choice_count = 1;
+    assert(pilot_fn_caption(caption, &sample) && !strcmp(caption, "12345678"));
+    sample.choices = names;
+    sample.choice_count = sizeof(names) / sizeof(names[0]);
     sample.fn_format = PILOT_FN_FORMAT_LANGUAGE;
     sample.value = PILOT_UI_LANG_ZH;
     assert(pilot_fn_caption(caption, &sample) && !strcmp(caption, "ZH"));

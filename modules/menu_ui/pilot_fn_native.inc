@@ -281,14 +281,18 @@ typedef struct {
     const float *(*get_scale)(void *);
     void (*set_pos)(void *, const float *);
     void (*set_scale)(void *, const float *);
+    float (*get_width)(void *);
+    float (*get_height)(void *);
+    void (*set_size)(void *, float, float);
     int ready;
 } FnTextApi;
 
 typedef struct {
-    void *node;
-    char caption[6];
+    void *node[2];
+    char caption[PILOT_FN_CAPTION_MAX + 1];
     void *host;
-    float origin[2], scale[2], applied[2];
+    float origin[2], scale[2], applied[2], width, height, expanded;
+    float text_scale, margin;
 } FnText;
 
 static FnTextApi fn_text;
@@ -296,6 +300,9 @@ static FnText fn_cells[PILOT_FN_BANK + PILOT_FN_COUNT];
 
 static void fn_text_init(void)
 {
+    fn_text.get_width = dlsym(RTLD_DEFAULT, "_ZNK2ux6wgtsys6Widget8getWidthEv");
+    fn_text.get_height = dlsym(RTLD_DEFAULT, "_ZNK2ux6wgtsys6Widget9getHeightEv");
+    fn_text.set_size = dlsym(RTLD_DEFAULT, "_ZN2ux6wgtsys6Widget7setSizeEff");
     fn_text.get_pos = dlsym(RTLD_DEFAULT, "_ZNK2ux6wgtsys6Widget11getLocalPosEv");
     fn_text.get_scale = dlsym(RTLD_DEFAULT, "_ZNK2ux6wgtsys6Widget13getLocalScaleEv");
     fn_text.set_pos = dlsym(RTLD_DEFAULT, "_ZN2ux6wgtsys6Widget11setLocalPosERKNS_4core7Vector2E");
@@ -312,27 +319,75 @@ static void fn_text_init(void)
     if (!fn_text.ready) ui_log("PILOT_FN_TEXT unavailable");
 }
 
-static int fn_display_text(FnText *cell, void *host, int panel, const char *caption)
+typedef struct {
+    const uint32_t *fonts;
+    float left, top, scale_x;
+    unsigned layers;
+} FnTypography;
+
+/* Sony's Fn icons use a 70x60 canvas. Keep the native vertical resolution
+ * and condense only labels wider than the stock FOCUS lettering. */
+static FnTypography fn_typography(const char *caption)
+{
+    static const uint32_t large[] = {0x0207a00fu, 0x0207a000u};
+    static const uint32_t normal[] = {0x0207a011u, 0x0207a000u};
+    static const uint32_t compact[] = {0x0207a02fu, 0x0207a000u};
+    size_t n = strlen(caption);
+    unsigned size = n <= 2 ? 36 : n >= 6 ? 24 : 28;
+    unsigned layers = n == 5 ? 1 : 2;
+    unsigned advance = 0;
+    for (const char *c = caption; *c; ++c) {
+        if (strchr("I. ", *c)) advance += 6;
+        else if (strchr("MW", *c)) advance += 19;
+        else if (strchr("ABCDGHKNOQRUVXY", *c)) advance += 14;
+        else advance += 12;
+    }
+    unsigned width = (advance * size + 14) / 28 + layers - 1;
+    /* Keep short labels at their native size when they fit the 70px tile. */
+    unsigned limit = n <= 4 ? 64 : 55;
+    return (FnTypography){
+        .fonts = size == 36 ? large : size == 24 ? compact : normal,
+        .left = 35.f - (float)(width / 2),
+        .top = (size == 36 ? 32.f : 31.f) - size / 2.f,
+        .scale_x = width > limit ? 55.f / width : 1.f,
+        .layers = layers,
+    };
+}
+
+static int fn_display_text(FnText *cell, void *host, const char *caption)
 {
     if (!fn_text.ready || !g_orig_set_string_cstr || !host) return 0;
-    if (!cell->node) {
-        cell->node = calloc(1, 0x400);
-        if (!cell->node) return 0;
-        fn_text.ctor(cell->node);
+    /* Use the unoutlined native font so the one-pixel offset pass
+     * thickens the first pass without painting over it with a black edge. */
+    FnTypography type = fn_typography(caption);
+    unsigned layers = type.layers;
+    int redraw = strcmp(cell->caption, caption);
+    for (unsigned i = 0; i < layers; ++i) {
+        if (!cell->node[i]) {
+            cell->node[i] = calloc(1, 0x400);
+            if (!cell->node[i]) return 0;
+            fn_text.ctor(cell->node[i]);
+        }
+        void *node = cell->node[i];
+        uintptr_t parent = *(uintptr_t *)((uint8_t *)node + 0x18) & ~(uintptr_t)3;
+        if (parent != (uintptr_t)host + 0x100) {
+            fn_text.attach(host, node);
+            redraw = 1;
+        }
     }
-    void *node = cell->node;
-    uintptr_t parent = *(uintptr_t *)((uint8_t *)node + 0x18) & ~(uintptr_t)3;
-    if (parent != (uintptr_t)host + 0x100) {
-        fn_text.attach(host, node);
-        cell->caption[0] = 0;
-    }
-    if (strcmp(cell->caption, caption)) {
-        static const uint32_t fonts[] = {0x0207a018u, 0x0207a000u};
-        float pos[] = {(panel ? 37.f : 35.f) - 4.5f * (float)strlen(caption), 20.f};
-        strcpy(cell->caption, caption);
+    if (!redraw) return 1;
+    strcpy(cell->caption, caption);
+    cell->text_scale = type.scale_x;
+    /* Widget clipping happens before scaling. Reserve equal padding on
+     * both sides for words whose unscaled glyphs would cross the tile. */
+    cell->margin = type.left < 3.f ? 3.f - type.left : 0.f;
+    if (layers == 1 && cell->node[1]) fn_text.visible(cell->node[1], 0);
+    for (unsigned i = 0; i < layers; ++i) {
+        void *node = cell->node[i];
+        float pos[] = {type.left + cell->margin + i, type.top};
         fn_text.position(node, pos);
-        fn_text.clip(node, 78.f, 36.f);
-        fn_text.font(node, fonts, 2);
+        fn_text.clip(node, 160.f, 44.f);
+        fn_text.font(node, type.fonts, 2);
         g_orig_set_string_cstr(node, cell->caption);
         fn_text.draw(node);
         fn_text.visible(node, 1);
@@ -342,17 +397,30 @@ static int fn_display_text(FnText *cell, void *host, int panel, const char *capt
 
 /* Scale the icon widget, never the parent selection or the title.
  * Save the unscaled transform so repeated redraws cannot compound it. */
-static void fn_fit_cell(FnText *cell, void *host, int panel, int active)
+static void fn_fit_cell(FnText *cell, void *host, int icon, float scale_x)
 {
     if (!host || !fn_text.get_pos || !fn_text.get_scale ||
         !fn_text.set_pos || !fn_text.set_scale) return;
+    int active = icon || scale_x != 1.f;
     const float *scale = fn_text.get_scale(host);
     if (host != cell->host || scale[0] != cell->applied[0] || scale[1] != cell->applied[1]) {
         cell->host = NULL;
+        cell->expanded = 0;
         if (!active) return;
         memcpy(cell->origin, fn_text.get_pos(host), sizeof(cell->origin));
         memcpy(cell->scale, scale, sizeof(cell->scale));
         cell->host = host;
+    }
+    float margin = active && !icon ? cell->margin : 0.f;
+    if (fn_text.set_size && fn_text.get_width && fn_text.get_height &&
+        (margin || cell->expanded)) {
+        if (!cell->expanded) {
+            cell->width = fn_text.get_width(host);
+            cell->height = fn_text.get_height(host);
+        }
+        float width = cell->width + 2.f * margin;
+        if (fn_text.get_width(host) != width) fn_text.set_size(host, width, cell->height);
+        cell->expanded = margin;
     }
     if (!active) {
         fn_text.set_scale(host, cell->scale);
@@ -360,14 +428,22 @@ static void fn_fit_cell(FnText *cell, void *host, int panel, int active)
         cell->host = NULL;
         return;
     }
-    float factor = panel ? 1.45f : 1.25f;
+    float factor = icon ? 1.25f : scale_x;
     float pos[] = {
-        cell->origin[0] - (factor - 1.f) * (panel ? 46.f : 35.f) * cell->scale[0],
-        cell->origin[1] + (panel ? -13.5f : 6.5f) * cell->scale[1]
+        cell->origin[0] - ((factor - 1.f) * 35.f + margin * factor) * cell->scale[0],
+        cell->origin[1] + (icon ? 6.5f : 0.f) * cell->scale[1]
     };
-    for (unsigned i = 0; i < 2; ++i) cell->applied[i] = cell->scale[i] * factor;
+    cell->applied[0] = cell->scale[0] * factor;
+    cell->applied[1] = cell->scale[1] * (icon ? factor : 1.f);
     fn_text.set_scale(host, cell->applied);
     fn_text.set_pos(host, pos);
+}
+
+static void fn_hide_text(FnText *cell)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        if (cell->node[i]) fn_text.visible(cell->node[i], 0);
+    cell->caption[0] = 0;
 }
 
 static void fn_icons(void *view, int panel, int layout)
@@ -381,8 +457,7 @@ static void fn_icons(void *view, int panel, int layout)
         FnText *cell = &fn_cells[(panel ? 0 : PILOT_FN_BANK) + slot];
         const PilotUiOption *e = fn_find(id, panel ? bank : slot / PILOT_FN_BANK);
         if (!layout && (!e || (!panel && e->fn_setup_rid)) && cell->caption[0]) {
-            fn_text.visible(cell->node, 0);
-            cell->caption[0] = 0;
+            fn_hide_text(cell);
         }
         if (!e && !cell->host) continue;
         const uint32_t *grid = (const uint32_t *)(g_appfw_base +
@@ -394,21 +469,22 @@ static void fn_icons(void *view, int panel, int layout)
         void *host = index < *(uint64_t *)(renderer + APPFW_VIEW_WIDGET_COUNT_OFF) ?
             *(void **)(renderer + APPFW_VIEW_WIDGETS_OFF + index * 8) : NULL;
         if (layout) {
-            fn_fit_cell(cell, host, panel, e && (panel ? !!cell->caption[0] : !!e->fn_setup_rid));
+            int icon = !panel && e && e->fn_setup_rid;
+            float scale_x = e && cell->caption[0] ? cell->text_scale : 1.f;
+            fn_fit_cell(cell, host, icon, scale_x);
             continue;
         }
         if (!e) continue;
         uint32_t rid = e->fn_setup_rid;
         if (panel || !rid) {
-            char caption[6];
-            if (pilot_fn_caption(caption, e) && fn_display_text(cell, host, panel, caption)) {
+            char caption[PILOT_FN_CAPTION_MAX + 1];
+            if (pilot_fn_caption(caption, e) && fn_display_text(cell, host, caption)) {
                 /* Setup hides its children with an empty RID. Use a 2x2
                  * image to keep the native text node visible. */
                 rid = panel ? UINT32_MAX : APPFW_FN_TEXT_HOST;
             } else {
                 if (cell->caption[0]) {
-                    fn_text.visible(cell->node, 0);
-                    cell->caption[0] = 0;
+                    fn_hide_text(cell);
                 }
                 if (!rid) continue;
             }

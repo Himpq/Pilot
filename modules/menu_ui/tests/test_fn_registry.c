@@ -101,7 +101,14 @@ static void test_language(void)
     assert(!strcmp(g_opt_title_string, "Monitor") && !strcmp(g_opt_choice_strings[0], "Off"));
 }
 
-typedef struct { float pos[2], scale[2]; } TestWidget;
+typedef struct { float pos[2], scale[2], width, height; } TestWidget;
+static float get_width(void *p) { return ((TestWidget *)p)->width; }
+static float get_height(void *p) { return ((TestWidget *)p)->height; }
+static void set_size(void *p, float w, float h)
+{
+    ((TestWidget *)p)->width = w;
+    ((TestWidget *)p)->height = h;
+}
 static const float *get_pos(void *p) { return ((TestWidget *)p)->pos; }
 static const float *get_scale(void *p) { return ((TestWidget *)p)->scale; }
 static void set_pos(void *p, const float *v) { memcpy(((TestWidget *)p)->pos, v, sizeof(float)*2); }
@@ -110,25 +117,88 @@ static void set_scale(void *p, const float *v) { memcpy(((TestWidget *)p)->scale
 static void test_cell_layout(void)
 {
     fn_text = (FnTextApi){.get_pos = get_pos, .get_scale = get_scale,
-                          .set_pos = set_pos, .set_scale = set_scale};
+                          .set_pos = set_pos, .set_scale = set_scale,
+                          .get_width = get_width, .get_height = get_height, .set_size = set_size};
     FnText cell = {0};
-    const TestWidget stock = {{50, 70}, {1, 1}};
-    for (int panel = 0; panel <= 1; ++panel) {
-        TestWidget widget = stock;
-        fn_fit_cell(&cell, &widget, panel, 1);
-        TestWidget first = widget;
-        assert(first.scale[0] > 1 && first.scale[1] > 1);
-        for (int i = 0; i < 12; ++i) fn_fit_cell(&cell, &widget, panel, 1);
-        assert(!memcmp(&widget, &first, sizeof(widget)));
-        fn_fit_cell(&cell, &widget, panel, 0);
-        assert(!memcmp(&widget, &stock, sizeof(widget)));
-    }
+    const TestWidget stock = {{50, 70}, {1, 1}, 70, 60};
+    TestWidget widget = stock;
+    fn_fit_cell(&cell, &widget, 1, 1.f);
+    TestWidget first = widget;
+    assert(first.scale[0] > 1 && first.scale[1] > 1);
+    for (int i = 0; i < 12; ++i) fn_fit_cell(&cell, &widget, 1, 1.f);
+    assert(!memcmp(&widget, &first, sizeof(widget)));
+    fn_fit_cell(&cell, &widget, 0, .6f);
+    assert(widget.scale[0] == .6f && widget.scale[1] == 1.f);
+    assert(widget.pos[0] + 35.f * widget.scale[0] == stock.pos[0] + 35.f);
+    assert(widget.pos[1] == stock.pos[1]);
+    cell.margin = 15.f;
+    fn_fit_cell(&cell, &widget, 0, .5f);
+    assert(widget.width == 100 && widget.pos[0] + 50.f * widget.scale[0] == stock.pos[0] + 35.f);
+    fn_fit_cell(&cell, &widget, 0, 1.f);
+    assert(!memcmp(&widget, &stock, sizeof(widget)));
+    fn_text = (FnTextApi){0};
+}
+
+typedef struct {
+    uintptr_t pad[3], parent;
+    float x, y;
+    int visible, draws;
+    uint32_t font;
+    char caption[PILOT_FN_CAPTION_MAX + 1];
+} TestText;
+
+static void attach_text(void *host, void *node) { ((TestText *)node)->parent = (uintptr_t)host + 0x100; }
+static void position_text(void *node, const float *v)
+{
+    TestText *t = node;
+    t->x = v[0];
+    t->y = v[1];
+}
+static void clip_text(void *node, float w, float h) { (void)node; assert(w >= 70 && h >= 28); }
+static void font_text(void *node, const uint32_t *fonts, uint8_t n)
+{
+    assert(n == 2);
+    ((TestText *)node)->font = fonts[0];
+}
+static void set_text(void *node, const char *s) { strcpy(((TestText *)node)->caption, s); }
+static void draw_text(void *node) { ++((TestText *)node)->draws; }
+static void show_text(void *node, _Bool visible) { ((TestText *)node)->visible = visible; }
+
+static void test_panel_text(void)
+{
+    TestText a = {0}, b = {0};
+    TestWidget host = {0};
+    FnText cell = {.node = {&a, &b}};
+    fn_text = (FnTextApi){.ready = 1, .attach = attach_text, .position = position_text,
+                          .clip = clip_text, .font = font_text, .draw = draw_text, .visible = show_text};
+    g_orig_set_string_cstr = set_text;
+    assert(fn_display_text(&cell, &host, "AWB"));
+    assert(a.visible && b.visible && a.x + 1 == b.x && a.y == b.y);
+    assert(a.font == 0x0207a011 && a.font == b.font);
+    assert(fn_display_text(&cell, &host, "AWB"));
+    assert(a.draws == 1 && b.draws == 1);
+    assert(fn_display_text(&cell, &host, "ASTIA"));
+    assert(!strcmp(a.caption, "ASTIA") && !b.visible);
+    fn_hide_text(&cell);
+    assert(!a.visible && !b.visible);
+    assert(fn_display_text(&cell, &host, "OFF"));
+    assert(a.visible && b.visible && a.draws == 3 && b.draws == 2);
+    g_orig_set_string_cstr = NULL;
     fn_text = (FnTextApi){0};
 }
 
 int main(void)
 {
+    assert(fn_typography("WB").top < fn_typography("AWB").top);
+    assert(fn_typography("AWB").scale_x == 1.f);
+    assert(fn_typography("MODE").scale_x == 1.f);
+    assert(fn_typography("ON").scale_x == 1.f);
+    assert(fn_typography("OFF").scale_x == 1.f);
+    assert(fn_typography("FOCUS").scale_x < fn_typography("IIIIII").scale_x);
+    assert(fn_typography("FORMAT").scale_x > fn_typography("FOCUSMAP").scale_x);
+    assert(fn_typography("WWWWWWWW").scale_x > 0.f);
     test_cell_layout();
+    test_panel_text();
     int applied = -1;
     PilotUiOption toggle = {.label = "Monitor", .kind = PILOT_UI_OPT_BOOL,
                             .on_change = changed, .user = &applied};
@@ -170,7 +240,7 @@ int main(void)
     fn_bkid += PILOT_FN_BANK;
     fn_collect();
     assert(fn_rows.count == 1 && fn_key(fn_rows.ids[0]).id == 43);
-    char caption[6];
+    char caption[PILOT_FN_CAPTION_MAX + 1];
     assert(pilot_apply_choice(fn_find(fn_slot_handle(12), 1), 0) && applied == 1);
     assert(pilot_fn_caption(caption, &toggle) && !strcmp(caption, "ON"));
     assert(pilot_apply_choice(&toggle, 1) && !applied);
