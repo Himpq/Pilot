@@ -837,11 +837,24 @@ static int install_pilot_option_2a7(void)
 #ifdef APPFW_ACC_SLOT_FN_LIST
     if (fn_installed) {
         fn_text_init();
+#ifdef APPFW_FN_PANEL_INIT_SLOT
+        if (patch_got_ptr(g_appfw_base + APPFW_FN_PANEL_INIT_SLOT,
+                          g_appfw_base + APPFW_FN_PANEL_INIT, (uintptr_t)fn_panel_init) != PILOT_STATUS_OK ||
+            !pilot_ap_patch_call(g_api, g_appfw_base + APPFW_FN_CTRL_ROW_CALL,
+                                 g_appfw_base + APPFW_FN_CTRL_ITEM, (uintptr_t)fn_ctrl_row_item) ||
+            !pilot_ap_patch_call(g_api, g_appfw_base + APPFW_FN_VIEW_ROW_CALL,
+                                 g_appfw_base + APPFW_FN_VIEW_ITEM, (uintptr_t)fn_view_row_item)) {
+            ui_log("PILOT_FN_FOCUS unavailable");
+            return 1; /* Leave all Fn callbacks forwarding to stock. */
+        }
+#endif
         if (patch_got_ptr(g_appfw_base + APPFW_FN_PANEL_UPDATE_SLOT,
                           g_appfw_base + APPFW_FN_PANEL_UPDATE, (uintptr_t)fn_update_panel) != PILOT_STATUS_OK ||
             patch_got_ptr(g_appfw_base + APPFW_FN_SETUP_UPDATE_SLOT,
-                          g_appfw_base + APPFW_FN_SETUP_UPDATE, (uintptr_t)fn_update_setup) != PILOT_STATUS_OK)
+                          g_appfw_base + APPFW_FN_SETUP_UPDATE, (uintptr_t)fn_update_setup) != PILOT_STATUS_OK) {
             ui_log("PILOT_FN_ICON unavailable");
+            return 1;
+        }
         fn_ready = 1;
         ui_log("PILOT_FN_LIST installed");
     }

@@ -114,10 +114,10 @@ static inline int pilot_fn_supports(const PilotUiOption *opt, unsigned bank)
          opt->choice_count <= 16);
 }
 
-enum { PILOT_FN_CAPTION_MAX = 8 };
+enum { PILOT_FN_CAPTION_MAX = 7 };
 
 /* Keep the first letter, digits and consonants, including those beyond the
- * first eight characters. Only shorten words when the whole label overflows. */
+ * caption limit. Only shorten words when the whole label overflows. */
 typedef struct {
     char full[16];
     char compact[PILOT_FN_CAPTION_MAX + 1];
@@ -202,6 +202,9 @@ static inline size_t pilot_fn_words(char out[PILOT_FN_CAPTION_MAX + 1], const ch
     }
     /* If even consonants overflow, reserve at least one initial per word. */
     size_t gap = count <= (PILOT_FN_CAPTION_MAX + 1) / 2;
+    /* Drop spaces before losing a character from a code like 5.76K OG. */
+    if (width > PILOT_FN_CAPTION_MAX && width - (count - 1) <= PILOT_FN_CAPTION_MAX)
+        gap = 0;
     size_t n = 0;
     for (size_t i = 0; i < count; ++i) {
         if (i && gap) out[n++] = ' ';

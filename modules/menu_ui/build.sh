@@ -53,7 +53,7 @@ build_one() {
     "$CC" -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
         -fno-stack-protector -fPIC -fvisibility=hidden -Wall -Wextra -Werror \
         -D"$model_macro" \
-        -I "$ROOT/patch" -I "$MODULE_DIR" -c "$MODULE_DIR/pilot_menu_ui.c" \
+        -I "$ROOT/patch" -I "$ROOT/sdk" -I "$MODULE_DIR" -c "$MODULE_DIR/pilot_menu_ui.c" \
         -o "$tmp/pilot_menu_ui.o"
 
     "$CC" -shared -nostdlib -Wl,-soname,"$(basename "$out")" \

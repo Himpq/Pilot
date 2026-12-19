@@ -65,8 +65,11 @@ static void test_install(void)
     fail_offset = APPFW_GOT_2A7_CONFIRM;
     assert(!install_pilot_option_2a7() && !fn_ready && panel_patches == 2);
     assert(fn_panel_confirm(NULL, NULL) == 42);
+    fail_offset = APPFW_FN_VIEW_ROW_CALL;
+    assert(install_pilot_option_2a7() && !fn_ready && panel_patches == 3);
+    assert(fn_panel_confirm(NULL, NULL) == 42);
     fail_offset = 0;
-    assert(install_pilot_option_2a7() && fn_ready && panel_patches == 3);
+    assert(install_pilot_option_2a7() && fn_ready && panel_patches == 4);
     g_api = NULL;
     g_appfw_base = 0;
 }
@@ -187,6 +190,50 @@ static void test_panel_text(void)
     fn_text = (FnTextApi){0};
 }
 
+static unsigned empty_rows;
+static uint32_t focus_key;
+static uint32_t read_item(void *cursor, uint32_t key)
+{
+    assert(cursor && key >= 13 && key <= 24);
+    return (empty_rows & (1u << ((24 - key) / 6))) ? APPFW_FN_EMPTY_ITEM : PILOT_FN_LOOK;
+}
+static void set_skip(void *cursor, uint32_t key, uint32_t skip)
+{
+    assert(cursor && !skip && !focus_key);
+    focus_key = key;
+}
+static void test_fn_focus(void)
+{
+    PilotFnMap saved = g_fn_map;
+    uint32_t grid[24];
+    for (unsigned i = 0; i < 12; ++i) {
+        grid[2*i] = 37-i;
+        grid[2*i+1] = 24-i;
+    }
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        for (unsigned i = 0; i < 12; ++i) {
+            g_fn_map = (PilotFnMap){0};
+            g_fn_map.slots[12*bank+i] = saved.slots[12*bank];
+            assert(fn_full_grid(bank) && !fn_full_grid(1-bank));
+            assert(fn_panel_binding(bank, 24-i) == fn_slot_handle(12*bank+i));
+            for (empty_rows = 0; empty_rows <= 3; ++empty_rows) {
+                focus_key = 0;
+                uint32_t first = fn_restore_focus(grid, bank, grid, read_item, set_skip);
+                assert(first == (empty_rows == 3 ? 24-i : 0));
+                assert(focus_key == ((empty_rows & (1u << (i/6))) ? 24-i : 0));
+            }
+            empty_rows = 3;
+            focus_key = 0;
+            fn_restore_focus(grid, 1-bank, grid, read_item, set_skip);
+            g_mod_enabled[1-bank] = 0;
+            fn_restore_focus(grid, bank, grid, read_item, set_skip);
+            g_mod_enabled[1-bank] = 1;
+            assert(!focus_key);
+        }
+    }
+    g_fn_map = saved;
+}
+
 int main(void)
 {
     assert(fn_typography("WB").top < fn_typography("AWB").top);
@@ -227,6 +274,7 @@ int main(void)
     assert(fn_find(fn_slot_handle(0), 0) == &other);
     assert(fn_find(fn_slot_handle(12), 1) == &toggle);
     assert(fn_slot_handle(0) != fn_slot_handle(12));
+    test_fn_focus();
     assert(!pilot_ui_register_menu_v1("b.so", &b));
     assert(!fn_find(fn_slot_handle(0), 0));
     PilotUiOption duplicate[] = {toggle, toggle};

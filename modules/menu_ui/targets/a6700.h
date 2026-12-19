@@ -204,6 +204,17 @@
 #define APPFW_FN_ROW              0x2f72990ull
 #define APPFW_FN_TARGET           0x2f73250ull
 #define APPFW_FN_FOCUS            0x2f73278ull
+#define APPFW_FN_PANEL_INIT_SLOT  0x4cce230ull
+#define APPFW_FN_PANEL_INIT       0x294f828ull
+#define APPFW_FN_CURSOR_SET_SKIP  0x2183dd0ull
+#define APPFW_FN_CURSOR_ITEM      0x2185774ull
+#define APPFW_FN_CTRL_ROW_CALL    0x294e9ecull
+#define APPFW_FN_CTRL_ITEM        0x294e8dcull
+#define APPFW_FN_VIEW_ROW_CALL    0x2950600ull
+#define APPFW_FN_VIEW_ITEM        0x2950588ull
+#define APPFW_FN_CURSOR_SELECT    0x2185c6cull
+#define APPFW_FN_STORE_FOCUS      0x294f4e8ull
+#define APPFW_FN_EMPTY_ITEM       0x4afu
 #define APPFW_FN_PANEL_CONFIRM_GOT 0x4ee7880ull
 #define APPFW_FN_PANEL_CONFIRM     0x294e774ull
 #define APPFW_FN_PANEL_OPEN        0x294e5c4ull

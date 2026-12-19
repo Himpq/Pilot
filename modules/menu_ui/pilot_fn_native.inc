@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pilot_fn_candidates.h"
+#include "pilot_ap_hook.h"
 
 #define PILOT_FN_ENTRY_BASE 0x02ffec00u
 #define PILOT_FN_LABEL_BASE 0x02ffed00u
@@ -197,13 +198,88 @@ static uint32_t fn_pick(void *ctrl, void *ev)
     return stock(ctrl, ev);
 }
 
-static uint32_t fn_panel_binding(uint32_t cursor)
+static uint32_t fn_panel_binding(unsigned mode, uint32_t cursor)
 {
     if (cursor < 13 || cursor > 24) return 0;
-    uint32_t mode = fn_state(APPFW_FN_MODE);
     if (mode > 1) return 0;
     return fn_slot_handle(mode * PILOT_FN_BANK + 24 - cursor);
 }
+
+#ifdef APPFW_FN_PANEL_INIT_SLOT
+typedef uint32_t (*FnCursorItem)(void *, uint32_t);
+typedef void (*FnCursorSetSkip)(void *, uint32_t, uint32_t);
+
+/* Sony moves a lone row to the bottom. Keep both rows in the same
+ * physical slots for display, focus, title and confirmation. Only the
+ * two empty-row tests see this override, never the actual item readers. */
+static int fn_full_grid(unsigned bank)
+{
+    if (bank > 1) return 0;
+    for (unsigned i = 0; i < PILOT_FN_BANK; ++i)
+        if (fn_find(fn_slot_handle(bank * PILOT_FN_BANK + i), bank)) return 1;
+    return 0;
+}
+
+static uint32_t fn_row_item(void *obj, uint32_t slot, uintptr_t getter)
+{
+    if (fn_ready && slot % (PILOT_FN_BANK / 2) == 0 && fn_full_grid(fn_state(APPFW_FN_MODE)))
+        return 0; /* The predicate only compares against APPFW_FN_EMPTY_ITEM. */
+    return ((FnCursorItem)(g_appfw_base + getter))(obj, slot);
+}
+
+static uint32_t fn_ctrl_row_item(void *ctrl, uint32_t slot)
+{
+    return fn_row_item(ctrl, slot, APPFW_FN_CTRL_ITEM);
+}
+
+static uint32_t fn_view_row_item(void *view, uint32_t slot)
+{
+    return fn_row_item(view, slot, APPFW_FN_VIEW_ITEM);
+}
+
+static uint32_t fn_restore_focus(void *cursor, unsigned bank, const uint32_t *grid,
+                                 FnCursorItem item, FnCursorSetSkip set_skip)
+{
+    if (!fn_full_grid(bank)) return 0;
+    uint32_t first = 0;
+    int stock = 0;
+    for (unsigned i = 0; i < PILOT_FN_BANK; ++i) {
+        uint32_t key = grid[2 * i + 1];
+        /* 294ea80 marks empty stock items as skipped before Pilot draws
+         * its overlay. Only change this panel's cursor, never the BKID. */
+        if (item(cursor, key) != APPFW_FN_EMPTY_ITEM) {
+            stock = 1;
+        } else if (fn_find(fn_slot_handle(bank * PILOT_FN_BANK + i), bank)) {
+            set_skip(cursor, key, 0);
+            if (!first) first = key;
+        }
+    }
+    return stock ? 0 : first;
+}
+
+static uintptr_t fn_panel_init(void *ctrl, void *event)
+{
+    typedef uintptr_t (*init_fn)(void *, void *);
+    uintptr_t result = ((init_fn)(g_appfw_base + APPFW_FN_PANEL_INIT))(ctrl, event);
+    if (fn_ready) {
+        void *cursor = (uint8_t *)ctrl + APPFW_293_CURSOR_OBJ_OFF;
+        unsigned bank = fn_state(APPFW_FN_MODE);
+        uint32_t first = fn_restore_focus(cursor, bank,
+            (const uint32_t *)(g_appfw_base + APPFW_FN_PANEL_GRID),
+            (FnCursorItem)(g_appfw_base + APPFW_FN_CURSOR_ITEM),
+            (FnCursorSetSkip)(g_appfw_base + APPFW_FN_CURSOR_SET_SKIP));
+        /* With twelve stock blanks Sony cannot choose a default. */
+        if (first) {
+            uint32_t current = ((uint32_t (*)(void *))(g_appfw_base + APPFW_FN_CURSOR_ID))(cursor);
+            if (!fn_find(fn_panel_binding(bank, current), bank)) {
+                ((void (*)(void *, uint32_t))(g_appfw_base + APPFW_FN_CURSOR_SELECT))(cursor, first);
+                ((void (*)(void *))(g_appfw_base + APPFW_FN_STORE_FOCUS))(ctrl);
+            }
+        }
+    }
+    return result;
+}
+#endif
 
 /* 2.00 uses a second title lookup for stills. Only the three Fn views
  * get a private copy of the display fields. The firmware caller saves
@@ -230,7 +306,7 @@ static void *fn_title(void *desc, uint32_t group, const uintptr_t *caller)
         uint32_t cursor = ((uint32_t (*)(void *))(g_appfw_base + APPFW_FN_VIEW_CURSOR))(
             (void *)(caller[2] + (panel ? 0x2a98 : 0x1278)));
         bank = panel ? fn_state(APPFW_FN_MODE) : (cursor < 22);
-        if (panel) id = fn_panel_binding(cursor);
+        if (panel) id = fn_panel_binding(bank, cursor);
         else if (cursor >= 10 && cursor <= 33) id = fn_slot_handle(33 - cursor);
     }
     if (!fn_find(id, bank)) return desc;
@@ -246,11 +322,12 @@ static uint32_t fn_panel_confirm(void *ctrl, void *ev)
     if (!fn_ready) return ((ctrl_event_fn)(g_appfw_base + APPFW_FN_PANEL_CONFIRM))(ctrl, ev);
     uint32_t cursor = ((uint32_t (*)(void *))(g_appfw_base + APPFW_FN_CURSOR_ID))(
         (uint8_t *)ctrl + APPFW_293_CURSOR_OBJ_OFF);
-    uint32_t id = fn_panel_binding(cursor);
-    PilotUiOption *option = fn_find(id, fn_state(APPFW_FN_MODE));
+    unsigned bank = fn_state(APPFW_FN_MODE);
+    uint32_t id = fn_panel_binding(bank, cursor);
+    PilotUiOption *option = fn_find(id, bank);
     char msg[96];
     snprintf(msg, sizeof(msg), "PILOT_FN_PANEL cursor=%u mode=%u binding=%u",
-             cursor, fn_state(APPFW_FN_MODE), id);
+             cursor, bank, id);
     ui_log(msg);
     if (!option) return ((ctrl_event_fn)(g_appfw_base + APPFW_FN_PANEL_CONFIRM))(ctrl, ev);
     uint32_t *item = pilot_menu_id_ptr(APPFW_FN_FOCUS);
@@ -490,6 +567,11 @@ static void fn_icons(void *view, int panel, int layout)
             }
         }
         if (panel) {
+            /* 2950848 also hides the focus background for stock 4af.
+             * The second grid word selects that cell's focus widget. */
+            uint32_t focus_index = grid[slot * 2 + 1];
+            uint8_t *focus = *(uint8_t **)(params + focus_index * 24 + 16);
+            if (focus) focus[0x2c] = 1;
             *(uint32_t *)(widget + 0x30) = 6;
             *(uint32_t *)(widget + 0x34) = rid;
             widget[0x38] = 0;
