@@ -172,6 +172,89 @@
       }
     },
     {
+      "id": "menu_ui_a7c2",
+      "name": "Menu UI (A7C II)",
+      "version": "0.5.0",
+      "release_tag": "menu-ui-v0.5.0",
+      "abi": 2,
+      "devices": [
+        "a7c2"
+      ],
+      "modules": [
+        "pilot_menu_ui_a7c2.so"
+      ],
+      "requires": [],
+      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/menu_ui",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.5.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/menu-ui-v0.5.0/pilot_menu_ui_a7c2.so",
+      "size_bytes": 114384,
+      "sha256": "4a7d9c8501358646948488f630e07816b40b263e67c2d37d3dba4336a61d1fb9",
+      "description": "Pilot entry in the A7C II (FW 2.01) custom-settings menu with integrated UI registry, module discovery, slot-43 LiveView host, and EN/ZH language switching",
+      "i18n": {
+        "zh-CN": {
+          "name": "机身菜单入口 (Menu UI · A7C II)",
+          "description": "A7C II (FW 2.01) 自定义设置菜单 Pilot 入口，内嵌 UI 注册表、模块枚举、slot-43 LiveView 宿主与中英语言切换"
+        }
+      }
+    },
+    {
+      "id": "pilot_canvas_a7c2",
+      "name": "Pilot Canvas (A7C II)",
+      "version": "0.5.0",
+      "release_tag": "pilot-canvas-v0.5.0",
+      "abi": 2,
+      "devices": [
+        "a7c2"
+      ],
+      "modules": [
+        "pilot_canvas_a7c2.so"
+      ],
+      "requires": [
+        "pilot_menu_ui_a7c2.so"
+      ],
+      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/pilot_canvas",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.5.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/pilot-canvas-v0.5.0/pilot_canvas_a7c2.so",
+      "size_bytes": 113632,
+      "sha256": "7eac51f82170ce100e055e28a2df0e19324d1c9a19f59f5b41829f4b93864202",
+      "description": "Live view native canvas engine for A7C II (FW 2.01) with shared texture layers, UI-thread callbacks, and real-time waveform / scope overlay widgets",
+      "i18n": {
+        "zh-CN": {
+          "name": "实时监看画布 (Pilot Canvas · A7C II)",
+          "description": "A7C II (FW 2.01) 原生实时取景绘制引擎，支持共享纹理层、UI 线程回调与实时示波器叠层组件"
+        }
+      }
+    },
+    {
+      "id": "sigma_ui_a7c2",
+      "name": "SigmaUI (A7C II)",
+      "version": "0.1.0-test.1",
+      "release_tag": "sigma-ui-v0.1.0-test.1",
+      "abi": 2,
+      "devices": [
+        "a7c2"
+      ],
+      "modules": [
+        "pilot_sigma_ui_a7c2.so"
+      ],
+      "requires": [
+        "pilot_menu_ui_a7c2.so",
+        "pilot_canvas_a7c2.so"
+      ],
+      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/sigma_ui",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/sigma-ui-v0.1.0-test.1",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/sigma-ui-v0.1.0-test.1/pilot_sigma_ui_a7c2.so",
+      "size_bytes": 116424,
+      "sha256": "33686d4c5db67dbe8fd2df68ee0c237c488eb690d698e3e7b4714a456ca22624",
+      "description": "Custom quick-access Pilot overlay and full-screen Live UI menu for A7C II (FW 2.01) with synchronous HUD hiding, EN/ZH i18n, and 6 trigger options",
+      "i18n": {
+        "zh-CN": {
+          "name": "自定义快捷菜单 (SigmaUI · A7C II)",
+          "description": "A7C II (FW 2.01) 自绘快捷浮层与全屏 Live UI 大菜单（含同步隐藏 HUD、中英双语、6 种呼出方式）"
+        }
+      }
+    },
+    {
       "id": "handheld_assist",
       "name": "Handheld IBIS Assist",
       "version": "0.1.0-test.1",
