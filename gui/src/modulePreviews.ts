@@ -1,7 +1,11 @@
 export const modulePreviews: Partial<Record<string, string>> = {
   menu_ui: new URL("../../modules/menu_ui/assets/menu-preview.png", import.meta.url).href,
+  menu_ui_a7c2: new URL("../../modules/menu_ui/assets/menu-preview.png", import.meta.url).href,
   video_modes: new URL("../../modules/video_modes/assets/menu.png", import.meta.url).href,
   pilot_canvas: new URL("../../modules/pilot_canvas/assets/waveform_rgbw.png", import.meta.url).href,
+  pilot_canvas_a7c2: new URL("../../modules/pilot_canvas/assets/waveform_rgbw.png", import.meta.url).href,
+  sigma_ui: new URL("../../modules/sigma_ui/assets/sigmaui.png", import.meta.url).href,
+  sigma_ui_a7c2: new URL("../../modules/sigma_ui/assets/sigmaui.png", import.meta.url).href,
   handheld_assist: new URL("../../modules/handheld_assist/assets/ibis_sample.png", import.meta.url).href,
   desqueeze: new URL("../../modules/desqueeze/assets/desqueeze_view.png", import.meta.url).href,
   shutter_angle: new URL("../../modules/shutter_angle/assets/shutterAngle_lv.png", import.meta.url).href,

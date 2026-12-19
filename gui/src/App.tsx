@@ -1704,6 +1704,7 @@ export function App() {
                   {commTab === "official" && (() => {
                     const q = commQuery.trim().toLowerCase();
                     const list = (catalog?.officialModules ?? []).filter((m) => {
+                      if (!isOfficialModelSupported(m, selectedModelId)) return false;
                       const zh = m.i18n?.["zh-CN"];
                       const hay = [
                         m.name,
