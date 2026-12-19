@@ -6,8 +6,8 @@
     {
       "id": "menu_ui",
       "name": "Menu UI",
-      "version": "0.4.0",
-      "release_tag": "menu-ui-v0.4.0",
+      "version": "0.5.0",
+      "release_tag": "menu-ui-v0.5.0",
       "abi": 2,
       "devices": [
         "a6700"
@@ -17,15 +17,31 @@
       ],
       "requires": [],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/menu_ui",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.4.0",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/menu-ui-v0.4.0/pilot_menu_ui.so",
-      "size_bytes": 85232,
-      "sha256": "12537d3a172cc73e474db7b6054452f04be4c7d2cde9b7ecc62b6b91ce1efec4",
-      "description": "Pilot entry in the camera custom-settings menu: framework version, module list, enable state, file paths, and instant runtime i18n switching",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.5.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/menu-ui-v0.5.0/pilot_menu_ui.so",
+      "size_bytes": 109816,
+      "sha256": "3b14a0a3cea3236b2d166fc1c5f69b598f9c8b6cdb45186710a46e19f2caf7d0",
+      "description": "Pilot entry in the camera custom-settings menu with integrated UI registry, module discovery, live descriptions, and instant runtime i18n switching",
       "i18n": {
         "zh-CN": {
           "name": "机身菜单入口 (Menu UI)",
-          "description": "在相机自定义设置菜单中提供 Pilot 入口：查看框架版本、模块列表、启用状态、文件路径与即时多语言切换"
+          "description": "在相机自定义设置菜单中提供 Pilot 入口，内嵌 UI 注册表、模块枚举、实时描述与即时多语言切换"
+        }
+      },
+      "compat": {
+        "pilot_canvas.so": {
+          "min_version": "0.5.0",
+          "reason": "When used with SigmaUI, update Menu UI and Pilot Canvas together.",
+          "i18n": {
+            "zh-CN": "搭配 SigmaUI 使用时，请将 Menu UI 与 Pilot Canvas 配套更新。"
+          }
+        },
+        "pilot_sigma_ui.so": {
+          "min_version": "0.1.0-test.1",
+          "reason": "Update together with Menu UI v0.5.0 for integrated UI registry APIs.",
+          "i18n": {
+            "zh-CN": "请与 Menu UI v0.5.0 配套更新以使用内嵌 UI 注册表接口。"
+          }
         }
       }
     },
@@ -69,8 +85,8 @@
     {
       "id": "pilot_canvas",
       "name": "Pilot Canvas",
-      "version": "0.4.0",
-      "release_tag": "pilot-canvas-v0.4.0",
+      "version": "0.5.0",
+      "release_tag": "pilot-canvas-v0.5.0",
       "abi": 2,
       "devices": [
         "a6700"
@@ -82,15 +98,76 @@
         "pilot_menu_ui.so"
       ],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/pilot_canvas",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.4.0",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/pilot-canvas-v0.4.0/pilot_canvas.so",
-      "size_bytes": 92856,
-      "sha256": "be03f1dc591e49dad95a37d9f84a65cb49a292b227fb7c17d3f7c8396b9b2324",
-      "description": "Live view native canvas engine with real-time waveform / scope overlay widgets",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.5.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/pilot-canvas-v0.5.0/pilot_canvas.so",
+      "size_bytes": 113584,
+      "sha256": "cb81e425dd6c2c73a2c7e3d628728a5aa5df98884c3a83539a2462d9ca62a254",
+      "description": "Live view native canvas engine with shared texture layers, UI-thread callbacks, and real-time waveform / scope overlay widgets",
       "i18n": {
         "zh-CN": {
           "name": "实时监看画布 (Pilot Canvas)",
-          "description": "机身原生实时取景绘制引擎，支持实时波形图、示波器等监看叠层组件"
+          "description": "机身原生实时取景绘制引擎，支持共享纹理层、UI 线程回调与实时示波器等监看叠层组件"
+        }
+      },
+      "compat": {
+        "pilot_menu_ui.so": {
+          "min_version": "0.5.0",
+          "reason": "When used with SigmaUI, update Menu UI and Pilot Canvas together.",
+          "i18n": {
+            "zh-CN": "搭配 SigmaUI 使用时，请将 Menu UI 与 Pilot Canvas 配套更新。"
+          }
+        },
+        "pilot_sigma_ui.so": {
+          "min_version": "0.1.0-test.1",
+          "reason": "Update together with Pilot Canvas v0.5.0 for shared texture layer APIs.",
+          "i18n": {
+            "zh-CN": "请与 Pilot Canvas v0.5.0 配套更新以使用共享纹理层接口。"
+          }
+        }
+      }
+    },
+    {
+      "id": "sigma_ui",
+      "name": "SigmaUI",
+      "version": "0.1.0-test.1",
+      "release_tag": "sigma-ui-v0.1.0-test.1",
+      "abi": 2,
+      "devices": [
+        "a6700"
+      ],
+      "modules": [
+        "pilot_sigma_ui.so"
+      ],
+      "requires": [
+        "pilot_menu_ui.so",
+        "pilot_canvas.so"
+      ],
+      "repo": "https://github.com/Himpq/Pilot/tree/main/modules/sigma_ui",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/sigma-ui-v0.1.0-test.1",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/sigma-ui-v0.1.0-test.1/pilot_sigma_ui.so",
+      "size_bytes": 116328,
+      "sha256": "0a633241074ab97425a33a86445dff63e11560f6256ea43bf676c418be5afb5a",
+      "description": "Custom quick-access Pilot overlay and full-screen Live UI menu (SD Benchmark, System Settings, live status bar, EN/ZH i18n, 6 trigger options)",
+      "i18n": {
+        "zh-CN": {
+          "name": "自定义快捷菜单 (SigmaUI)",
+          "description": "自绘快捷浮层与全屏 Live UI 大菜单（内置 SD 卡测速与系统设置、实时状态条、中英双语、6 种呼出方式）"
+        }
+      },
+      "compat": {
+        "pilot_menu_ui.so": {
+          "min_version": "0.5.0",
+          "reason": "Requires Menu UI v0.5.0 for integrated UI registry APIs.",
+          "i18n": {
+            "zh-CN": "需要配套更新至 Menu UI v0.5.0。"
+          }
+        },
+        "pilot_canvas.so": {
+          "min_version": "0.5.0",
+          "reason": "Requires Pilot Canvas v0.5.0 for shared texture layer and overlay APIs.",
+          "i18n": {
+            "zh-CN": "需要配套更新至 Pilot Canvas v0.5.0。"
+          }
         }
       }
     },
