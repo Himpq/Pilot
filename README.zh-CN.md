@@ -38,21 +38,21 @@
   <tr>
     <td width="50%">
       <strong>视频录制</strong><br />
-      <sub><a href="modules/video_modes/">2K / 4K / 5.76K OpenGate、6K 录制、1080p 超采</a> · <a href="modules/shutter_angle/">快门角度控制</a></sub>
+      <sub><a href="modules/video_modes/">OpenGate 与 6K 录制</a> · <a href="modules/shutter_angle/">快门角度</a></sub>
     </td>
     <td width="50%">
       <strong>拍摄辅助</strong><br />
-      <sub><a href="modules/desqueeze/">变形镜头反挤压</a> · <a href="modules/pilot_canvas/">实时波形图</a> · <a href="modules/handheld_assist/">手持稳定性指示</a></sub>
+      <sub><a href="modules/desqueeze/">反挤压</a> · <a href="modules/pilot_canvas/">实时波形</a> · <a href="modules/handheld_assist/">防抖辅助</a></sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <strong>照片拍摄与工具</strong><br />
-      <sub><a href="modules/pplut_still/">在照片模式下使用 PPLUT1–4</a> · <a href="modules/utils/">FL2 / FL3、SD 卡测速绕过与关机闭合快门帘</a> · <a href="filters/">滤镜</a></sub>
+      <strong>照片与工具</strong><br />
+      <sub><a href="modules/pplut_still/">照片 PPLUT</a> · <a href="modules/utils/">FL2/FL3 与卡速绕过</a> · <a href="filters/">滤镜</a></sub>
     </td>
     <td width="50%">
       <strong>系统扩展</strong><br />
-      <sub><a href="modules/menu_ui/">在相机菜单中管理模块</a> · <a href="modules/sdb/">无线调试</a></sub>
+      <sub><a href="modules/menu_ui/">MenuUI</a> · <a href="modules/sigma_ui/">SigmaUI</a> · <a href="modules/sdb/">无线调试</a></sub>
     </td>
   </tr>
 </table>

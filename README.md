@@ -38,21 +38,21 @@
   <tr>
     <td width="50%">
       <strong>Video</strong><br />
-      <sub><a href="modules/video_modes/">2K / 4K / 5.76K OpenGate, 6K recording &amp; oversampled 1080p</a> · <a href="modules/shutter_angle/">Shutter angle control</a></sub>
+      <sub><a href="modules/video_modes/">OpenGate &amp; 6K recording</a> · <a href="modules/shutter_angle/">Shutter angle</a></sub>
     </td>
     <td width="50%">
       <strong>Monitoring</strong><br />
-      <sub><a href="modules/desqueeze/">Anamorphic de-squeeze</a> · <a href="modules/pilot_canvas/">Live waveform</a> · <a href="modules/handheld_assist/">Handheld stability indicator</a></sub>
+      <sub><a href="modules/desqueeze/">De-squeeze</a> · <a href="modules/pilot_canvas/">Live waveform</a> · <a href="modules/handheld_assist/">IBIS assist</a></sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <strong>Photography &amp; Utils</strong><br />
-      <sub><a href="modules/pplut_still/">PPLUT1–4 for stills</a> · <a href="modules/utils/">FL2 / FL3, SD speed bypass &amp; shutter close</a> · <a href="filters/">Filters</a></sub>
+      <strong>Photo &amp; Utils</strong><br />
+      <sub><a href="modules/pplut_still/">Still PPLUT</a> · <a href="modules/utils/">FL2/FL3 &amp; SD bypass</a> · <a href="filters/">Filters</a></sub>
     </td>
     <td width="50%">
-      <strong>Extensions</strong><br />
-      <sub><a href="modules/menu_ui/">Manage modules in the camera menu</a> · <a href="modules/sdb/">Wireless debugging</a></sub>
+      <strong>System</strong><br />
+      <sub><a href="modules/menu_ui/">MenuUI</a> · <a href="modules/sigma_ui/">SigmaUI</a> · <a href="modules/sdb/">Wireless debug</a></sub>
     </td>
   </tr>
 </table>
