@@ -11,6 +11,9 @@
 #include "pilot_canvas_internal.h"
 #include "canvas_target.h"
 #include "../../sdk/pilot_compat.h"
+#include "../../sdk/pilot_mod_util.h"
+
+PILOT_MODULE_META("pilot_canvas", "0.5.0", "shared_canvas=1")
 
 #if defined(PILOT_MODEL_A7C2)
 __attribute__((visibility("default"), used))

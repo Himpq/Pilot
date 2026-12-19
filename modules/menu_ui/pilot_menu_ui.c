@@ -1,7 +1,10 @@
 #define _GNU_SOURCE
 #include "../../sdk/pilot_compat.h"
+#include "../../sdk/pilot_mod_util.h"
 #include "pilot_ui.h"
 #include "localization.h"
+
+PILOT_MODULE_META("menu_ui", "0.5.0", "ui_registry=1")
 
 #include <dlfcn.h>
 #include <link.h>

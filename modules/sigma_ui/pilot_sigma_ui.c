@@ -3,8 +3,11 @@
 
 #include "sigma_ui.h"
 #include "pilot_compat.h"
+#include "pilot_mod_util.h"
 #include "pilot_sdk.h"
 #include "pilot_ui.h"
+
+PILOT_MODULE_META("sigma_ui", "0.1.0-test.1", "live_ui=1")
 
 #include <pthread.h>
 #include <stdarg.h>
