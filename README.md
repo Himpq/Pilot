@@ -30,27 +30,28 @@
 
 ## Features
 
-<p align="center">
-  <img src="docs/assets/pilot-features-osd.jpg" alt="Pilot OSD feature showcase" width="96%" />
-</p>
-
-<table width="100%">
+<table>
   <tr>
-    <td>
+    <td colspan="2">
+      <img src="docs/assets/pilot-features-osd.jpg" alt="Pilot OSD feature showcase" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
       <strong>Video</strong><br />
       <sub><a href="modules/video_modes/">OpenGate &amp; 6K recording</a> · <a href="modules/shutter_angle/">Shutter angle</a></sub>
     </td>
-    <td>
+    <td width="50%">
       <strong>Monitoring</strong><br />
       <sub><a href="modules/desqueeze/">De-squeeze</a> · <a href="modules/pilot_canvas/">Live waveform</a> · <a href="modules/handheld_assist/">IBIS assist</a></sub>
     </td>
   </tr>
   <tr>
-    <td>
+    <td width="50%">
       <strong>Photo &amp; Utils</strong><br />
       <sub><a href="modules/pplut_still/">Still PPLUT</a> · <a href="modules/utils/">FL2/FL3 &amp; SD bypass</a> · <a href="filters/">Filters</a></sub>
     </td>
-    <td>
+    <td width="50%">
       <strong>System</strong><br />
       <sub><a href="modules/menu_ui/">MenuUI</a> · <a href="modules/sigma_ui/">SigmaUI</a> · <a href="modules/sdb/">Wireless debug</a></sub>
     </td>
