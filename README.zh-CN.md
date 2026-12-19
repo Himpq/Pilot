@@ -34,23 +34,23 @@
   <img src="docs/assets/pilot-features-osd.jpg" alt="Pilot OSD 功能展示" width="96%" />
 </p>
 
-<table>
+<table width="100%">
   <tr>
-    <td width="50%">
+    <td>
       <strong>视频录制</strong><br />
       <sub><a href="modules/video_modes/">OpenGate 与 6K 录制</a> · <a href="modules/shutter_angle/">快门角度</a></sub>
     </td>
-    <td width="50%">
+    <td>
       <strong>拍摄辅助</strong><br />
       <sub><a href="modules/desqueeze/">反挤压</a> · <a href="modules/pilot_canvas/">实时波形</a> · <a href="modules/handheld_assist/">防抖辅助</a></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%">
+    <td>
       <strong>照片与工具</strong><br />
       <sub><a href="modules/pplut_still/">照片 PPLUT</a> · <a href="modules/utils/">FL2/FL3 与卡速绕过</a> · <a href="filters/">滤镜</a></sub>
     </td>
-    <td width="50%">
+    <td>
       <strong>系统扩展</strong><br />
       <sub><a href="modules/menu_ui/">MenuUI</a> · <a href="modules/sigma_ui/">SigmaUI</a> · <a href="modules/sdb/">无线调试</a></sub>
     </td>
