@@ -501,8 +501,8 @@
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/auto_recog",
       "releases": "https://github.com/Himpq/Pilot/releases/tag/auto-recog-v0.1.0-test.1",
       "download_url": "https://github.com/Himpq/Pilot/releases/download/auto-recog-v0.1.0-test.1/pilot_auto_recog.so",
-      "size_bytes": 34552,
-      "sha256": "0ac1c1f9b670d1ddafe7c59b5fac712d96a3d6eeb5d6c1d486997dca9dc445bd",
+      "size_bytes": 38648,
+      "sha256": "9aa5db31859f63a3900c8156eff83c58f4a7a292bd2ae7b956a559f46a1a8eff",
       "description": "Automatic 6-subject recognition switching (Human / Animal / Bird / Insect / Car-Train / Airplane) running natively on the stock Adam NPU with zero external weights and Half-Press Only (S1/AF-ON) power-saving mode",
       "i18n": {
         "zh-CN": {
