@@ -49,7 +49,7 @@
   <tr>
     <td width="50%">
       <strong>照片与工具</strong><br />
-      <sub><a href="modules/pplut_still/">照片 PPLUT</a> · <a href="modules/utils/">FL2/FL3 与卡速绕过</a> · <a href="filters/">滤镜</a></sub>
+      <sub><a href="modules/auto_recog/">自动主体识别</a> · <a href="https://github.com/zhuorantiancheng/a6700-precapture">预拍摄（社区）</a> · <a href="modules/pplut_still/">照片 PPLUT</a> · <a href="modules/utils/">FL2/FL3 与卡速绕过</a> · <a href="filters/">滤镜</a></sub>
     </td>
     <td width="50%">
       <strong>系统扩展</strong><br />
