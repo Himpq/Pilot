@@ -32,7 +32,14 @@ typedef struct CineStrings {
  * The "off" text deliberately does NOT promise a battery pull restores stock:
  * once the user has selected Cine EI in the camera menu, the stock
  * set_log_shooting() setter has already written Log mode 2/3 to flash, and no
- * RAM module can undo that. */
+ * RAM module can undo that.
+ *
+ * The toast_* strings are ASCII on purpose, in BOTH languages. They go through
+ * the MenuUI banner, which renders with Sony's native recording-time font
+ * (RID 0x0207A018). That font carries digits and Latin only, so any CJK
+ * character there renders as a tofu box. SigmaUI draws its own pre-rasterised
+ * YaHei glyphs instead, which is why desc_* can safely stay translated: those
+ * are shown in the SigmaUI overlay, not in the banner. */
 static const CineStrings k_cine_strings[2] = {
     [PILOT_UI_LANG_EN] = {
         .opt_enable     = "Cine EI / Cine EI Quick",
@@ -48,11 +55,12 @@ static const CineStrings k_cine_strings[2] = {
     },
     [PILOT_UI_LANG_ZH] = {
         .opt_enable     = "Cine EI / Cine EI 快速",
-        .toast_on       = "Cine EI：已开启",
-        .toast_off      = "Cine EI：已关闭",
-        .toast_err      = "Cine EI：失败",
-        .toast_warn     = "请先把 Log 拍摄切回关闭",
-        .toast_fallback = "Cine EI：已自动恢复（Log 拍摄未归位）",
+        /* ASCII only: the banner font has no CJK glyphs (see note above). */
+        .toast_on       = "Cine EI: ON",
+        .toast_off      = "Cine EI: OFF",
+        .toast_err      = "Cine EI: Failed",
+        .toast_warn     = "Set Log Shooting to Off first",
+        .toast_fallback = "Cine EI: restored (Log Shooting was on)",
         .desc_off       = "已关闭。Log 拍摄请切回关闭/灵活 ISO",
         .desc_on        = "已开启。摄像：Log 拍摄",
         .desc_fallback  = "自动：机身停在 Cine EI 未归位",

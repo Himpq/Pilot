@@ -153,12 +153,28 @@ cannot affect them.
 
 ## How to turn it on
 
-`MENU → Setup → Operation Customize → Pilot → Cine EI / Cine EI Quick`, then set
-it to `On`.
+Bring up the **SigmaUI** overlay with the shortcut you configured — by default
+**hold Fn** (SigmaUI also offers hold MENU, tap C1, hold C3, tap Fn and hold
+AF-ON, set under its own `呼出方式` / `Trigger` option). The overlay is only
+available in photo and movie mode.
+
+**Left column**: the list of loaded Pilot modules. **Right column**: that
+module's options and submenus. SigmaUI remembers the last module you opened.
+Select this module and set **Cine EI / Cine EI Quick** to `On`. The status line
+under the title shows the module description in real time.
+
+`MENU → Setup → Operation Customize → Pilot` only reports which modules loaded;
+it is not where the options live.
 
 The toggle state is persisted to `config.txt` and re-applied automatically on
 every boot. No other option is exposed; state diagnostics go to the Pilot log
-(`CINE_APPLY` / `CINE_REVERT` / `CINE_PM_REAPPLY` / `CINE_MENU_READY`).
+(`CINE_APPLY` / `CINE_REVERT` / `CINE_FALLBACK` / `CINE_MENU_READY`).
+
+> **The banner text is ASCII-only in both languages.** The MenuUI banner renders
+> with Sony's native recording-time font (RID `0x0207A018`), which carries
+> digits and Latin only, so a CJK character there draws as a tofu box. The
+> description shown inside the SigmaUI overlay uses SigmaUI's own pre-rasterised
+> YaHei glyphs and is translated normally.
 
 ## Where the camera menu is
 
@@ -174,8 +190,10 @@ entries become active.
 
 1. Boot the camera. The Pilot load banner should read `N/N` including this
    module, with no error.
-2. `MENU → Setup → Operation Customize → Pilot` — **Cine EI / Cine EI Quick**
-   should be present and `Off`.
+2. Bring up the SigmaUI overlay with your configured shortcut (by default
+   **hold Fn**) and find the Cine EI entry in the module list. It should be
+   present and `Off`. `MENU → Setup → Operation Customize → Pilot` only lists
+   which modules loaded — it is not where the option lives.
 3. Turn it `On`. A banner confirms `Cine EI: ON`.
 4. Switch to movie mode, open `Log Shooting`, and confirm **Cine EI** and
    **Cine EI Quick** are selectable. → Layer 1 is good.

@@ -403,7 +403,12 @@ static void *cine_worker(void *arg)
         /* Refuse to revoke a patch the body still needs. With Log Shooting on
          * Cine EI, reverting would leave a locked EI panel and a stale Base ISO
          * anchor, which is a worse state than the one being undone. The toggle
-         * itself still flips and persists; only the RAM side is held. */
+         * itself still flips and persists; only the RAM side is held.
+         *
+         * A fallback-applied patch leaves g_applied=1 with g_desired=0, so the
+         * wait condition above never becomes true again on its own. Without
+         * this guard the loop would spin on the refusal forever, so the refusal
+         * has to put the loop back to sleep explicitly. */
         if (!want) {
             uint32_t mode = 0;
             if (cine_ei_read_log_mode(g_api, &mode) &&
@@ -414,7 +419,10 @@ static void *cine_worker(void *arg)
                          mode);
                 pm_emit_log(g_api, msg);
                 pthread_mutex_lock(&g_state_lock);
-                g_desired = 0;
+                /* Park the loop: the next on_enable_change() signals the
+                 * condition and re-arms it. */
+                g_desired = g_applied;
+                g_cine_options[0].value = 0;
                 pthread_mutex_unlock(&g_state_lock);
                 const CineStrings *ui = cine_ui_str();
                 cine_toast(ui->toast_warn, 4500u);
