@@ -1,0 +1,7 @@
+{
+  "modules": {
+    "pilot_menu_ui.so": true,
+    "pilot_canvas.so": true,
+    "pilot_grid.so": true
+  }
+}
