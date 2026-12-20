@@ -123,6 +123,10 @@ static const char *const kModeNames[VMODE_COUNT] = {
 /* Native lookup checks both the running slot and the queue under their lock. */
 #define APPFW_SEQ_FIND_PENDING_OFF  0x328BA30ULL
 #define APPFW_SYSMODE_OFF           0x8D2E298ULL /* u32: 2=REC_STILL, 3=REC_MOVIE, 4=PLAY_STILL */
+#define APPFW_MOVIE_REC_STATE_OFF   0x8D3E104ULL /* u32: 0xa18 movie_recording_state (0=idle) */
+#define APPFW_MOVIE_REC_STATE2_OFF  0x8D3E114ULL /* u32: 0xa19 movie_recording_state_2nd (1=active) */
+#define APPFW_MOVIE_REC_HAITA_OFF   0x8D3E124ULL /* u32: 0xa1a movie_recording_state_haita (2=standby, 1=rec) */
+#define APPFW_MOVIE_REC_STARTED_OFF 0x8D3E134ULL /* u32: 0xa1b is_started_sequence_start_movie_recording */
 #define APPFW_PANEL_OUT_OFF         0x8D62CF8ULL /* u32: 0=EVF, 1=LCD, 2=OFF (from 0x2F876A8) */
 #define APPFW_SEQ_ID_MODE_TRANS     0x25u
 #define APPFW_SEQ_ID_MOVIE_FMT      0xCAu
@@ -2859,10 +2863,24 @@ static int prepare_al_dmm(const PilotApi *api, u32 original_sysmode, int *in_pla
     return !busy;
 }
 
+static int is_movie_recording_active(const PilotApi *api, u64 appfw) {
+    if (!api || !api->memory_read || !appfw)
+        return 0;
+    u32 r0 = 0u, r1 = 0u, r2 = 0u, r3 = 0u;
+    if (api->memory_read((uintptr_t)(appfw + APPFW_MOVIE_REC_STATE_OFF), &r0, sizeof(r0)) != PILOT_STATUS_OK ||
+        api->memory_read((uintptr_t)(appfw + APPFW_MOVIE_REC_STATE2_OFF), &r1, sizeof(r1)) != PILOT_STATUS_OK ||
+        api->memory_read((uintptr_t)(appfw + APPFW_MOVIE_REC_HAITA_OFF), &r2, sizeof(r2)) != PILOT_STATUS_OK ||
+        api->memory_read((uintptr_t)(appfw + APPFW_MOVIE_REC_STARTED_OFF), &r3, sizeof(r3)) != PILOT_STATUS_OK)
+        return 0;
+    return (r0 != 0u || r1 != 0u || (r2 != 0u && r2 != 2u) || r3 != 0u) ? 1 : 0;
+}
+
 /* Observe only. Never start a sequence just to make a native mode ready. */
 static u32 read_idle_capture_mode(const PilotApi *api) {
     u64 appfw = pm_find_so_base("appFw.so");
     if (!appfw)
+        return 0u;
+    if (is_movie_recording_active(api, appfw))
         return 0u;
     typedef void *(*get_seq_mgr_fn)(void);
     get_seq_mgr_fn get_mgr = (get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF);
@@ -2874,6 +2892,7 @@ static u32 read_idle_capture_mode(const PilotApi *api) {
         find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT) ||
         find_pending(mgr, APPFW_SEQ_ID_DISP_UPDATE) ||
         read_appfw_sysmode(api) != mode ||
+        is_movie_recording_active(api, appfw) ||
         find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS))
         return 0u;
     return mode;
