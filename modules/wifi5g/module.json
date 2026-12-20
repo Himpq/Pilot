@@ -1,0 +1,9 @@
+{
+  "name": "wifi5g",
+  "description": "Unlocks the worldwide 5 GHz Wi-Fi channels and the Wi-Fi Frequency Band menu on 2.4 GHz-locked regional bodies with a reversible RAM-only patch of libWlanResource.so, libNetService.so and two appFw.so .bss words",
+  "version": "0.1.0",
+  "abi": 2,
+  "devices": ["a6700"],
+  "modules": ["pilot_wifi5g.so"],
+  "requires": ["pilot_menu_ui.so"]
+}
