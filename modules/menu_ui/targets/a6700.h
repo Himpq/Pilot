@@ -8,6 +8,7 @@
  * Included by pilot_menu_ui.c before all .inc components. */
 #ifndef PILOT_MENU_UI_TARGET_A6700_H
 #define PILOT_MENU_UI_TARGET_A6700_H
+#include "a6700_fn.h"
 
 /* Screen & menu group IDs */
 #define PILOT_GROUP_ID 0x535u
@@ -154,8 +155,6 @@
 #define APPFW_VIEW_STRING_PARAM_GET_OFF 0x19A61B0ull
 #define APPFW_VIEW_STRING_UPDATE_OFF    0x19A78E8ull
 #define APPFW_VIEW_STRING_TYPE_OFF      0x8343B90ull
-#define APPFW_VIEW_WIDGET_COUNT_OFF     0x5DD0ull
-#define APPFW_VIEW_WIDGETS_OFF          0xA05E00ull
 #define APPFW_VIEW_STRING_PARAM_OFF     0x1D0ull
 #define LV_TEXT_VISIBLE_OFF             0x2Cu
 #define LV_TEXT_RID_OFF                 0x30u

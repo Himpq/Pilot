@@ -426,16 +426,44 @@ static int reg_read_module_meta(const char *module_name,
                                          desc_out, desc_cap);
 }
 
+#include "pilot_fn_registry.inc"
+
 static PilotStatus reg_register_menu_locked(const char *module_name,
-                                          const PilotUiMenuSpec *spec)
+                                          const PilotUiMenuSpec *spec, int inline_fn)
 {
+    if (strlen(module_name) >= PILOT_REG_NAME_CAP) return PILOT_STATUS_RANGE;
     PilotRegOptEntry *reg = reg_find_opt_locked(module_name);
+    PilotUiOption *pending[PILOT_FN_LIMIT] = {0};
+    if (inline_fn) {
+        PilotStatus st = collect_fn_options(pending, spec->options, spec->option_count, 0);
+        if (st != PILOT_STATUS_OK) return st;
+        size_t needed = g_fn_count;
+        for (size_t i = 1; i < PILOT_FN_LIMIT; ++i)
+            if (pending[i]) ++needed;
+        for (size_t h = 1; h <= g_fn_count; ++h)
+            if (g_fn_registry[h].owner == reg && pending[g_fn_registry[h].local_id]) --needed;
+        if (needed >= PILOT_FN_LIMIT) return PILOT_STATUS_RANGE;
+    }
+
     if (!reg) {
         if (g_reg_opt_count >= PILOT_REG_ACTIVE_MAX)
             return PILOT_STATUS_RANGE;
         reg = &g_reg_opts[g_reg_opt_count++];
         snprintf(reg->module_name, sizeof(reg->module_name), "%.64s",
                  module_name);
+    }
+    for (size_t h = 1; h <= g_fn_count; ++h) {
+        if (g_fn_registry[h].owner != reg) continue;
+        uint8_t id = g_fn_registry[h].local_id;
+        g_fn_registry[h].option = pending[id];
+        pending[id] = NULL;
+    }
+    for (size_t id = 1; id < PILOT_FN_LIMIT; ++id) {
+        if (!pending[id]) continue;
+        size_t h = ++g_fn_count;
+        g_fn_registry[h].owner = reg;
+        g_fn_registry[h].local_id = id;
+        g_fn_registry[h].option = pending[id];
     }
     reg->options = spec->options;
     reg->count = spec->option_count;
@@ -460,13 +488,13 @@ static PilotStatus reg_register_options(const char *module_name,
         .option_count = option_count,
     };
     pthread_mutex_lock(&g_reg_lock);
-    PilotStatus st = reg_register_menu_locked(module_name, &spec);
+    PilotStatus st = reg_register_menu_locked(module_name, &spec, 0);
     pthread_mutex_unlock(&g_reg_lock);
     return st;
 }
 
-static PilotStatus reg_register_menu(const char *module_name,
-                                     const PilotUiMenuSpec *spec)
+static PilotStatus reg_register_menu_impl(const char *module_name,
+                                     const PilotUiMenuSpec *spec, int inline_fn)
 {
     if (!module_name || !module_name[0] || !spec ||
         spec->struct_size < sizeof(PilotUiMenuSpec) ||
@@ -475,7 +503,7 @@ static PilotStatus reg_register_menu(const char *module_name,
         return PILOT_STATUS_INVALID_ARGUMENT;
 
     pthread_mutex_lock(&g_reg_lock);
-    PilotStatus st = reg_register_menu_locked(module_name, spec);
+    PilotStatus st = reg_register_menu_locked(module_name, spec, inline_fn);
     PilotUiLangChangeFn cb = spec->on_lang_change;
     void *user = spec->lang_user;
     int lang = g_reg_lang;
@@ -488,6 +516,17 @@ static PilotStatus reg_register_menu(const char *module_name,
         cb(k_reg_lang_codes[idx], lang, user);
     }
     return PILOT_STATUS_OK;
+}
+
+static PilotStatus reg_register_menu(const char *module_name, const PilotUiMenuSpec *spec)
+{
+    return reg_register_menu_impl(module_name, spec, 0);
+}
+
+__attribute__((visibility("default")))
+PilotStatus pilot_ui_register_menu_v2(const char *module_name, const PilotUiMenuSpec *spec)
+{
+    return reg_register_menu_impl(module_name, spec, 1);
 }
 
 static PilotStatus reg_get_module_options(const char *module_name,
@@ -589,7 +628,7 @@ static PilotStatus reg_resolve_option_text(
 
     out_text->label = opt->label;
     out_text->choices = (opt->kind == PILOT_UI_OPT_ENUM) ? opt->choices : NULL;
-    out_text->action_text = opt->action_text;
+    out_text->action_text = pilot_ui_action_text(opt);
 
     pthread_mutex_lock(&g_reg_lock);
     int lang_id = g_reg_lang;

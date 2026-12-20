@@ -13,7 +13,7 @@
 #include "pilot_canvas_internal.h"
 #include "canvas_scope_trace.h"
 #include "canvas_scope_raster.h"
-#include "pilot_ui.h"
+#include "pilot_ui_fn.h"
 #include "localization.h"
 
 #define SCOPE_PANEL_W 336
@@ -686,6 +686,8 @@ static PilotUiOption g_sub_status_opts[] = {
         .choices      = k_onoff_choices,
         .choice_count = 2,
         .on_change    = on_scope_status_opt,
+        .fn_id        = 1,
+        .fn_format    = PILOT_FN_FORMAT_MONITOR,
     },
     {
         .label        = "尺寸",
@@ -1113,10 +1115,12 @@ void canvas_scope_widget_init(void)
     g_sub_global_opts[0].label   = cs->opt_disp_mode;
     g_sub_global_opts[0].choices = cs->disp_choices;
 
-    (void)pilot_ui_register_options(
-        "pilot_canvas.so",
-        g_scope_options,
-        sizeof(g_scope_options) / sizeof(g_scope_options[0]));
+    const PilotUiMenuSpec menu = {
+        .struct_size = sizeof(PilotUiMenuSpec),
+        .options = g_scope_options,
+        .option_count = sizeof(g_scope_options) / sizeof(g_scope_options[0]),
+    };
+    (void)pilot_ui_register_menu("pilot_canvas.so", &menu);
 }
 
 void canvas_scope_widget_tick_label(void)

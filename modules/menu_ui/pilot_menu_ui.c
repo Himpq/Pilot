@@ -2,9 +2,11 @@
 #include "../../sdk/pilot_compat.h"
 #include "../../sdk/pilot_mod_util.h"
 #include "pilot_ui.h"
+#include "pilot_fn.h"
+#include "targets/a6700_fn.h"
 #include "localization.h"
 
-PILOT_MODULE_META("menu_ui", "0.5.0", "ui_registry=1")
+PILOT_MODULE_META("menu_ui", "0.5.0-fn60.1", "ui_registry=1")
 
 #include <dlfcn.h>
 #include <link.h>
@@ -957,6 +959,8 @@ static PilotUiOption g_menu_ui_options[2] = {
         .choices = k_pilot_lang_names,
         .choice_count = PILOT_LANG_COUNT,
         .on_change = on_lang_option_changed,
+        .fn_id = 1,
+        .fn_format = PILOT_FN_FORMAT_LANGUAGE,
     },
 #ifdef PILOT_MENU_DEBUG_FILL
     {
@@ -1485,7 +1489,7 @@ static PilotOptionText pilot_resolve_option_text(size_t mod_idx,
     PilotOptionText fallback = {
         opt ? opt->label : NULL,
         (opt && opt->kind == PILOT_UI_OPT_ENUM) ? opt->choices : NULL,
-        opt ? opt->action_text : NULL,
+        pilot_ui_action_text(opt),
     };
     if (!opt || mod_idx >= g_mod_count)
         return fallback;
@@ -1505,6 +1509,53 @@ static PilotOptionText pilot_resolve_option_text(size_t mod_idx,
         resolved.action_text,
     };
 }
+
+#ifdef APPFW_ACC_SLOT_FN_LIST
+/* Fn opens independently of the menu's current submenu stack. */
+static int fn_find_path(const PilotUiOption *options, size_t count, const PilotUiOption *opt,
+                        size_t *path, int depth)
+{
+    for (size_t i = 0; i < count; ++i) {
+        path[depth] = i;
+        if (&options[i] == opt) return depth;
+        if (options[i].kind == PILOT_UI_OPT_SUBMENU && depth < (int)PILOT_OPT_SUB_STACK_MAX) {
+            int found = fn_find_path(options[i].sub_options, options[i].sub_count, opt,
+                                     path, depth + 1);
+            if (found >= 0) return found;
+        }
+    }
+    return -1;
+}
+
+static const char *fn_option_text(uint32_t id, const char *const **choices)
+{
+    const PilotRegOptEntry *reg = g_fn_registry[id].owner;
+    const PilotUiOption *opt = g_fn_registry[id].option;
+    size_t path[PILOT_OPT_SUB_STACK_MAX + 1];
+    int depth = fn_find_path(reg->options, reg->count, opt, path, 0);
+    menu_ensure_reg_hooks();
+    menu_sync_test_lang();
+    PilotUiResolvedOptionText text = {opt->label, opt->choices, NULL};
+    if (depth >= 0)
+        (void)reg_active_ops()->resolve_option_text(
+            reg->module_name, path, (size_t)depth, path[depth], opt, &text);
+    if (choices) *choices = text.choices;
+    return text.label;
+}
+
+static void fn_prepare_choices(uint32_t id, const PilotUiOption *option)
+{
+    const char *const *choices;
+    const char *title = fn_option_text(id, &choices);
+    if (option->kind == PILOT_UI_OPT_BOOL) {
+        const PilotMenuStrings *s = ui_str();
+        const char *boolean[] = {s->toggle_on, s->toggle_off};
+        pilot_2a7_prepare_choices(title, boolean, 2, !option->value);
+    } else {
+        pilot_2a7_prepare_choices(title, choices, option->choice_count, option->value);
+    }
+}
+#endif
 
 static void format_option_list_value(char *val_out, size_t val_cap,
                                      size_t mod_idx, size_t row_idx,
@@ -1929,6 +1980,9 @@ PilotStatus pilot_ui_set_rid_override_v1(uint32_t rid, const char *text)
 
 static void pilot_set_string_rid_hook(void *sprite, uint32_t rid)
 {
+#ifdef APPFW_ACC_SLOT_FN_LIST
+    if (g_orig_set_string_cstr && fn_render_label(sprite, rid)) return;
+#endif
     if (g_orig_set_string_cstr) {
         if (rid == PILOT_BUSY_MSG_RID && pilot_busy_is_active()) {
             char msg[160];
@@ -2532,13 +2586,8 @@ static void pilot_2a7_apply_selection(uint32_t choice_index)
     if (!active_opt_array(mod_idx, &opts, &opt_cnt) || row_idx >= opt_cnt)
         return;
     PilotUiOption *opt = &opts[row_idx];
-    if (opt->kind == PILOT_UI_OPT_BOOL) {
-        opt->value = (choice_index == 0u) ? 1 : 0;
-    } else if (opt->kind == PILOT_UI_OPT_ENUM && choice_index < opt->choice_count) {
-        opt->value = (int32_t)choice_index;
-    }
-    if (opt->on_change)
-        opt->on_change(opt, opt->user);
+    if (!pilot_apply_choice(opt, choice_index))
+        return;
     PilotOptionText text = pilot_resolve_option_text(mod_idx, row_idx, opt);
     if (row_idx < PILOT_SUBITEM_MAX) {
         format_option_list_value(g_active_opt_values[row_idx],
@@ -2567,6 +2616,7 @@ static int pilot_open_2a7_picker(void *ctrl, size_t mod_idx, size_t row_idx,
     if (!go)
         return 0;
 
+    fn_picker = NULL;
     pilot_2a7_prepare_choices(title, choices, count, current_index);
     g_pilot_2a7_mod_idx = mod_idx;
     g_pilot_2a7_row_idx = row_idx;
@@ -3197,7 +3247,7 @@ static PilotStatus install_pilot_menu_ui(void)
     /* 6. Register group 0x535 and item IDs in non-setting runtime tree */
     load_lang_config_fsys();
     refresh_all_ui_language();
-    (void)reg_active_ops()->register_menu("pilot_menu_ui.so", &k_menu_ui_spec);
+    (void)pilot_ui_register_menu_v2("pilot_menu_ui.so", &k_menu_ui_spec);
     g_tree_entry.group_id = PILOT_GROUP_ID;
     g_tree_entry.desc_ptr = (uintptr_t)g_desc;
     g_active_page = resolve_page(&g_pilot_root_page);
@@ -3235,7 +3285,11 @@ static PilotStatus install_pilot_menu_ui(void)
     }
 
     (void)install_pilot_option_2a7();
+#ifdef PILOT_MENU_ONLY
+    (void)install_pilot_lv_ui;
+#else
     install_pilot_lv_ui();
+#endif
 
     ui_log("PILOT_UI_READY group=0x535 list=0x293 detail=0x1c3 nav=lifecycle-v1 focus=typed-layout-v2 lv=text-widget-v5");
     return PILOT_STATUS_OK;

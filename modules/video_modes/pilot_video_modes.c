@@ -30,7 +30,7 @@
 #include "pilot_pm_hook.h"
 #include "pilot_sdk.h"
 #include "pilot_ap_hook.h"
-#include "pilot_ui.h"
+#include "pilot_ui_fn.h"
 #include "video_mode_patches.h"
 #include "og_ddx.h"
 #include "lcd_refresh_state.h"
@@ -50,7 +50,7 @@
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
 
-PILOT_MODULE_META("video_modes", "0.1.5", "pm_hub=1")
+PILOT_MODULE_META("video_modes", "0.1.5-fn60.1", "pm_hub=1")
 
 #include "stock_boot_diagnostic.h"
 #include "og_lifecycle.h"
@@ -3322,6 +3322,8 @@ static PilotUiOption g_vmode_options[] = {
         .choices = kModeNames,
         .choice_count = VMODE_COUNT,
         .on_change = on_vmode_changed,
+        .fn_id = 1,
+        .fn_modes = PILOT_FN_VIDEO_ONLY,
     },
     {
         .label = "2K 100p Bitrate",

@@ -34,10 +34,25 @@ typedef struct PilotUiOption {
         size_t choice_count;
         size_t sub_count;
     };
-    const char *action_text;
+    union {
+        const char *action_text; /* ACTION and SUBMENU */
+        /* BOOL and ENUM share the v1 pointer slot on 64-bit targets. */
+        struct {
+            uint16_t fn_id;         /* 0 disables Fn, 1..254 are module-local IDs */
+            uint8_t fn_modes;       /* 0 defaults to both banks */
+            uint8_t fn_format;      /* 0 uses the option label and choices */
+            uint32_t fn_setup_rid; /* 0 uses the value caption */
+        };
+    };
     void (*on_change)(struct PilotUiOption *opt, void *user);
     void *user;
 } PilotUiOption;
+
+static inline const char *pilot_ui_action_text(const PilotUiOption *opt)
+{
+    return opt && (opt->kind == PILOT_UI_OPT_ACTION || opt->kind == PILOT_UI_OPT_SUBMENU)
+        ? opt->action_text : NULL;
+}
 
 typedef struct PilotUiOptionText {
     const char *label;
@@ -87,6 +102,7 @@ enum {
 };
 
 #define PILOT_UI_REGISTER_OPTIONS_SYMBOL   "pilot_ui_register_options_v1"
+#define PILOT_UI_REGISTER_MENU_V2_SYMBOL "pilot_ui_register_menu_v2"
 #define PILOT_UI_REGISTER_MENU_SYMBOL      "pilot_ui_register_menu_v1"
 #define PILOT_UI_GET_MODULE_OPTIONS_SYMBOL "pilot_ui_get_module_options_v1"
 #define PILOT_UI_LIST_MODULES_SYMBOL       "pilot_ui_list_modules_v1"
@@ -287,7 +303,7 @@ static inline PilotStatus pilot_ui_resolve_option_text(
     if (!resolved.object) {
         out_text->label = opt->label;
         out_text->choices = (opt->kind == PILOT_UI_OPT_ENUM) ? opt->choices : NULL;
-        out_text->action_text = opt->action_text;
+        out_text->action_text = pilot_ui_action_text(opt);
         return PILOT_STATUS_NOT_FOUND;
     }
     return resolved.function(module_name, sub_path, sub_depth, row_idx, opt, out_text);
@@ -395,7 +411,8 @@ static inline void pilot_ui_apply_lang_texts_fallback(
                 options[i].sub_options, options[i].sub_count,
                 items[i].sub_texts, items[i].sub_text_count, depth + 1);
         }
-        if (items[i].action_text)
+        if (items[i].action_text && (options[i].kind == PILOT_UI_OPT_ACTION ||
+                                     options[i].kind == PILOT_UI_OPT_SUBMENU))
             options[i].action_text = items[i].action_text;
     }
 }
@@ -413,7 +430,9 @@ static inline PilotStatus pilot_ui_register_menu(const char *module_name,
         void *object;
         PilotUiRegisterMenuFn function;
     } resolved;
-    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_MENU_SYMBOL);
+    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_MENU_V2_SYMBOL);
+    if (!resolved.object)
+        resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_REGISTER_MENU_SYMBOL);
     if (resolved.object)
         return resolved.function(module_name, spec);
 
