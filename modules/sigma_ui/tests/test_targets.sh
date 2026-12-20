@@ -22,3 +22,6 @@ gcc "${flags[@]}" -fsyntax-only sigma_cam.c
 gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/test_overview.c sigma_live_sd_bench.c sigma_font_rm.c -ldl -pthread -o "$tmp/navigation"
 "$tmp/navigation"
+gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/test_input_wait.c -ldl -pthread -o "$tmp/input_wait"
+"$tmp/input_wait"

@@ -72,6 +72,7 @@ void        sigma_input_set_watch_dial(int enabled);
 void        sigma_input_set_menu_open(int open, uint32_t swallow_release_key);
 int         sigma_input_is_menu_open(void);
 int         sigma_input_pop(SigmaInputEvent *out);
+void        sigma_input_wait(unsigned ms);
 uint64_t    sigma_input_dropped_count(void);
 const char *sigma_key_name(uint32_t code, uint8_t source);
 

@@ -4,6 +4,7 @@
 #include "sigma_ui.h"
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -52,7 +53,8 @@ static void              *g_replay_msg = NULL;
 static uint64_t           g_hold_start_ms = 0;
 static uint32_t           g_hold_key = 0;
 
-static volatile int       g_ring_lock;
+static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_input_ready = PTHREAD_COND_INITIALIZER;
 static SigmaInputEvent    g_ring[SIGMA_EVENT_RING_CAP];
 static uint32_t           g_ring_head;
 static uint32_t           g_ring_tail;
@@ -103,17 +105,30 @@ static uintptr_t find_appfw_base(void)
 
 static void ring_push(const SigmaInputEvent *ev)
 {
-    while (__atomic_test_and_set(&g_ring_lock, __ATOMIC_ACQUIRE)) {
-        /* short bounded critical section */
-    }
+    pthread_mutex_lock(&g_ring_lock);
+    int empty = g_ring_tail == g_ring_head;
     uint32_t next = (g_ring_head + 1u) % SIGMA_EVENT_RING_CAP;
     if (next == g_ring_tail) {
         g_ring_tail = (g_ring_tail + 1u) % SIGMA_EVENT_RING_CAP;
-        ++g_ring_dropped;
+        __atomic_fetch_add(&g_ring_dropped, 1, __ATOMIC_RELAXED);
     }
     g_ring[g_ring_head] = *ev;
     g_ring_head = next;
-    __atomic_clear(&g_ring_lock, __ATOMIC_RELEASE);
+    if (empty) pthread_cond_signal(&g_input_ready);
+    pthread_mutex_unlock(&g_ring_lock);
+}
+
+void sigma_input_wait(unsigned ms)
+{
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)ms * 1000000L;
+    until.tv_sec += until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    pthread_mutex_lock(&g_ring_lock);
+    if (g_ring_head == g_ring_tail)
+        pthread_cond_timedwait(&g_input_ready, &g_ring_lock, &until);
+    pthread_mutex_unlock(&g_ring_lock);
 }
 
 int sigma_input_pop(SigmaInputEvent *out)
@@ -121,14 +136,13 @@ int sigma_input_pop(SigmaInputEvent *out)
     if (!out)
         return 0;
     int have = 0;
-    while (__atomic_test_and_set(&g_ring_lock, __ATOMIC_ACQUIRE)) {
-    }
+    pthread_mutex_lock(&g_ring_lock);
     if (g_ring_tail != g_ring_head) {
         *out = g_ring[g_ring_tail];
         g_ring_tail = (g_ring_tail + 1u) % SIGMA_EVENT_RING_CAP;
         have = 1;
     }
-    __atomic_clear(&g_ring_lock, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_ring_lock);
     return have;
 }
 

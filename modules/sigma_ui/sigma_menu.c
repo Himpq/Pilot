@@ -132,6 +132,7 @@ typedef struct {
     int               touch_last_y;
     SigmaTouchZone    touch_zone;
     SigmaUiRect       pressed;
+    int               pressed_row;
     uint32_t          finger;
     int               control;
     int               first_tab;
@@ -153,6 +154,11 @@ static const PilotSharedCanvas *g_canvas;
 static PilotCanvasLayer         g_layer;
 static int                      g_using_fallback;
 static uint32_t                *g_argb_fb;
+static unsigned desc_epoch = 1;
+static struct {
+    unsigned epoch;
+    char text[256];
+} desc_cache[SIGMA_MAX_PILOT_MODS];
 
 static SigmaLiveUiPage          g_live_pages[SIGMA_MAX_LIVE_PAGES];
 static SigmaUiPageV2            g_live_pages_v2[SIGMA_MAX_LIVE_PAGES];
@@ -500,6 +506,7 @@ static SigmaLiveUiPage *active_live_page(void)
 
 static void refresh_pilot_modules(void)
 {
+    __atomic_add_fetch(&desc_epoch, 1, __ATOMIC_RELEASE);
     PilotUiModuleInfo raw[SIGMA_MAX_PILOT_MODS];
     size_t cnt = 0u;
     if (pilot_ui_list_modules(raw, SIGMA_MAX_PILOT_MODS, &cnt) != PILOT_STATUS_OK) {
@@ -579,11 +586,16 @@ static int active_module_desc(char *out, size_t cap)
     if (!mod || !mod->module_name[0])
         return 0;
 
-    if (pilot_ui_get_module_desc(mod->module_name, out, cap) != PILOT_STATUS_OK || !out[0]) {
-        const PilotUiRegistryOps *ops = pilot_ui_registry_ops();
-        if (ops && ops->read_module_meta)
-            (void)ops->read_module_meta(mod->module_name, NULL, 0u, out, cap);
+    unsigned epoch = __atomic_load_n(&desc_epoch, __ATOMIC_ACQUIRE);
+    int idx = g_menu.rail_idx;
+    if (desc_cache[idx].epoch != epoch) {
+        char *text = desc_cache[idx].text;
+        text[0] = 0;
+        /* The registry reads metadata when there is no live description. */
+        (void)pilot_ui_get_module_desc(mod->module_name, text, sizeof(desc_cache[idx].text));
+        desc_cache[idx].epoch = epoch;
     }
+    snprintf(out, cap, "%s", desc_cache[idx].text);
     if (!out[0])
         return 0;
 
@@ -622,6 +634,7 @@ static void on_registry_lang_changed(const char *lang_code,
     (void)lang_code;
     (void)lang_id;
     (void)user;
+    __atomic_add_fetch(&desc_epoch, 1, __ATOMIC_RELEASE);
     if (g_menu.open)
         __atomic_store_n(&g_menu.dirty, 1, __ATOMIC_RELEASE);
 }
@@ -634,6 +647,7 @@ static void on_registry_desc_changed(const char *module_name,
     (void)desc;
     (void)active;
     (void)user;
+    __atomic_add_fetch(&desc_epoch, 1, __ATOMIC_RELEASE);
     if (!g_menu.open || g_menu.view != VIEW_QUICK_PILOT)
         return;
     const PilotUiModuleInfo *mod = active_module();
@@ -809,7 +823,7 @@ static void enter_submenu(PilotUiOption *opt, int opt_row)
         g_menu.sub_depth >= SIGMA_MAX_SUB_DEPTH)
         return;
 
-    PilotUiResolvedOptionText txt;
+    PilotUiResolvedOptionText txt = {0};
     (void)pilot_ui_resolve_option_text(
         mod->module_name, g_menu.sub_path, (size_t)g_menu.sub_depth,
         (size_t)opt_row, opt, &txt);
@@ -948,11 +962,11 @@ static void paint_overlay_picker(uint32_t *fb, const PilotUiModuleInfo *mod,
     if (!mod || !opt)
         return;
 
-    /* Dim right option panel underneath */
-    sigma_argb_blend_rect(fb, SIGMA_FB_W, SIGMA_FB_H,
+    /* Do not dim the panel again when only repainting the picker. */
+    if (panel_h > 0) sigma_argb_blend_rect(fb, SIGMA_FB_W, SIGMA_FB_H,
                           Q_PANEL_X, Q_PANEL_Y, Q_PANEL_W, panel_h, 0x99000000u);
 
-    PilotUiResolvedOptionText txt;
+    PilotUiResolvedOptionText txt = {0};
     (void)pilot_ui_resolve_option_text(
         mod->module_name, g_menu.sub_path, (size_t)g_menu.sub_depth,
         (size_t)opt_row, opt, &txt);
@@ -1215,7 +1229,7 @@ static void paint_quick_pilot(uint32_t *fb)
             continue;
 
         PilotUiOption *opt = &opts[idx];
-        PilotUiResolvedOptionText txt;
+        PilotUiResolvedOptionText txt = {0};
         (void)pilot_ui_resolve_option_text(
             mod->module_name, g_menu.sub_path, (size_t)g_menu.sub_depth,
             (size_t)idx, opt, &txt);
@@ -1397,18 +1411,36 @@ static void paint_menu_argb_ui(void *unused)
     draw_focus(g_argb_fb);
 }
 
+#include "sigma_frames.inc"
+
 static void paint_menu_frame(uint16_t *pixels, uint16_t w, uint16_t h, void *user)
 {
     (void)user;
     if (!pixels || w < SIGMA_FB_W || h < SIGMA_FB_H || !g_argb_fb)
         return;
 
-    /* Run the entire frame's TextRM width + glyph rasterization in one UI-thread
-     * batch instead of stalling 1 VSYNC per cache-missed string. */
-    if (pilot_canvas_run_on_ui(paint_menu_argb_ui, NULL) != PILOT_STATUS_OK)
+    uint64_t start = monotonic_ms();
+    unsigned epoch = __atomic_load_n(&desc_epoch, __ATOMIC_ACQUIRE);
+    if (same_quick_page(epoch)) {
+        /* TextRM dispatches new glyphs to the UI thread on a cache miss. */
+        if (g_menu.picker_open) {
+            paint_overlay_picker(g_argb_fb, active_module(), last_frame.picker,
+                                 g_menu.picker_opt_row, 0);
+            draw_focus(g_argb_fb);
+            ++nav_stats.picker;
+        } else {
+            paint_menu_argb_ui(NULL);
+        }
+        ++nav_stats.warm;
+    } else if (pilot_canvas_run_on_ui(paint_menu_argb_ui, NULL) != PILOT_STATUS_OK) {
+        last_frame.valid = 0;
+        ++nav_stats.failed;
         return;
-
+    }
+    remember_frame(epoch);
+    uint64_t painted = monotonic_ms();
     sigma_argb_to_rgba4444(g_argb_fb, pixels, SIGMA_FB_W, SIGMA_FB_H);
+    account_frame(start, painted, monotonic_ms());
 }
 
 static void render_menu(void)
@@ -1479,6 +1511,8 @@ static void trace_open(const char *view, uint64_t lookup, uint64_t start)
 
 void sigma_menu_open(void)
 {
+    last_frame.valid = 0;
+    memset(&nav_stats, 0, sizeof(nav_stats));
     uint64_t start = monotonic_ms();
     refresh_pilot_modules();
     uint64_t lookup = monotonic_ms() - start;
@@ -1513,6 +1547,7 @@ void sigma_menu_close(void)
     free(g_argb_fb);
     g_argb_fb = NULL;
     sigma_lv_set_hidden(0);
+    report_frames();
 }
 
 int sigma_menu_is_open(void)
@@ -1753,6 +1788,7 @@ static void handle_touch_event(const SigmaInputEvent *ev, int *should_close)
         } else {
             g_menu.touch_zone = (tx < L_RAIL_W) ? ZONE_LIVE_RAIL : ZONE_LIVE_VP;
         }
+        g_menu.pressed_row = -1;
         g_menu.pressed = touch_target(tx, ty);
         if (g_menu.pressed.w) g_menu.dirty = 1;
         return;

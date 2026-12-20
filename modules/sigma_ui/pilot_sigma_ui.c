@@ -3,17 +3,17 @@
 
 #include "sigma_ui.h"
 #include "pilot_compat.h"
-#include "pilot_mod_util.h"
 #include "pilot_sdk.h"
+#include "pilot_mod_util.h"
 #include "pilot_ui.h"
-
-PILOT_MODULE_META("sigma_ui", "0.1.0-test.1", "live_ui=1")
 
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+
+PILOT_MODULE_META("sigma_ui", "0.1.0-test.2", "live_ui=1")
 
 #ifdef PILOT_MODEL_A7C2
 __attribute__((visibility("default"), used))
@@ -447,7 +447,7 @@ static void *sigma_worker(void *arg)
             last_dropped = dropped;
             mlogf("SIGMA_EVT_DROP total=%llu", (unsigned long long)dropped);
         }
-        sleep_ms(sigma_menu_is_open() ? 12u : 15u);
+        sigma_input_wait(sigma_menu_is_open() ? 12u : 15u);
     }
     return NULL;
 }

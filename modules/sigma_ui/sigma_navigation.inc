@@ -107,6 +107,15 @@ static SigmaUiRect row_rect(int x, int w, int top, int height, int row_h, int sc
     return (SigmaUiRect){x, start, w, end - start};
 }
 
+static SigmaUiRect pressed_option(int x, int w, int top, int height, int row_h, int scroll, int y)
+{
+    if (g_menu.pressed_row < 0)
+        g_menu.pressed_row = (y - top + scroll) / row_h;
+    int start = top + g_menu.pressed_row * row_h - scroll;
+    if (start >= top + height || start + row_h <= top) return (SigmaUiRect){0};
+    return row_rect(x, w, top, height, row_h, scroll, start);
+}
+
 static SigmaUiRect touch_target(int x, int y)
 {
     SigmaUiRect r = {0};
@@ -126,10 +135,21 @@ static SigmaUiRect touch_target(int x, int y)
             return row_rect(0, Q_RAIL_W, Q_RAIL_VP_Y, Q_RAIL_VP_H, Q_ROW_H, g_menu.rail_scroll_px, y);
         break;
     case ZONE_PICKER:
-        return row_rect(P_X, P_W, P_VP_Y, P_VP_MAX_H, P_ROW_H, g_menu.picker_scroll_px, y);
-    case ZONE_PANEL:
-        return row_rect(Q_PANEL_X, Q_PANEL_W, Q_OPT_VP_Y, Q_OPT_VP_MAX_H,
+    case ZONE_PANEL: {
+        PilotUiOption *opts = NULL;
+        size_t count = 0;
+        active_options(&opts, &count, NULL);
+        if (g_menu.touch_zone == ZONE_PICKER) {
+            int row = g_menu.picker_opt_row;
+            if (!opts || row < 0 || (size_t)row >= count) return r;
+            int h = picker_viewport_height(picker_choice_count(&opts[row]));
+            return pressed_option(P_X, P_W, P_VP_Y, h, P_ROW_H, g_menu.picker_scroll_px, y);
+        }
+        int desc = opt_desc_height();
+        return pressed_option(Q_PANEL_X, Q_PANEL_W, Q_OPT_VP_Y + desc,
+                        opt_viewport_height_for(count, desc),
                         Q_OPT_ROW_H, g_menu.opt_scroll_px, y);
+    }
     default:
         if (!g_menu.picker_open && x < Q_RAIL_W && y >= Q_LIVE_Y)
             return (SigmaUiRect){0, Q_LIVE_Y, Q_RAIL_W, SIGMA_FB_H - Q_LIVE_Y};
@@ -142,7 +162,10 @@ static void draw_focus(uint32_t *fb)
 {
     SigmaUiRect r;
     int pressed = g_menu.touch_active && !g_menu.touch_dragged && g_menu.pressed.w;
-    if (pressed) r = g_menu.pressed;
+    if (g_menu.touch_active && g_menu.view == VIEW_QUICK_PILOT && g_menu.pressed_row >= 0) {
+        r = touch_target(g_menu.touch_down_x, g_menu.touch_down_y);
+        pressed = 1;
+    } else if (pressed) r = g_menu.pressed;
     else if (g_menu.view != VIEW_LIVE_FULL || !g_menu.live_focus ||
              !control_rect(g_menu.control, &r)) return;
     if (r.w >= 6 && r.h >= 6)

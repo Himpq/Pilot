@@ -73,7 +73,8 @@ static void overview_on_enter(void *user)
     g_ov.choosing = 0;
 }
 
-enum { OV_X = L_VP_X + 12, OV_W = L_VP_W - 24, OV_H = 66, OV_TOP = L_VP_Y + 12 };
+enum { OV_X = L_VP_X + 12, OV_W = L_VP_W - 24, OV_TOP = L_VP_Y + 12,
+       OV_H = (SIGMA_FB_H - OV_TOP - 54 - 10) / SIGMA_TRIG_COUNT };
 
 static int overview_list_y(void)
 {
@@ -114,13 +115,13 @@ static void overview_on_render(const SigmaUiDrawCtx *ctx, const SigmaUiDrawOps *
         if (i)
             sigma_argb_fill_rect(fb, w, h, OV_X + 16, y, OV_W - 32, 1, COL_LINE);
         const char *label = picker ? overview_name(g_ov.row, i) : ov_label(i);
-        sigma_argb_draw_text_aa(fb, w, h, OV_X + 16, y + 41, label, &g_sigma_font_24,
+        sigma_argb_draw_text_aa(fb, w, h, OV_X + 16, y + OV_H/2 + 8, label, &g_sigma_font_24,
                                 0, COL_TEXT_BRIGHT);
         if (picker && i != current) continue;
         const char *val = picker ? sigma_tr("Current", "当前") : overview_name(i, overview_value(i));
         int vw = sigma_text_width_aa(val, &g_sigma_font_24, 0);
         sigma_argb_draw_text_aa(fb, w, h, OV_X + OV_W - (picker ? 16 : 36) - vw,
-                                y + 41, val, &g_sigma_font_24, 0, picker ? COL_GOOD : COL_ACCENT);
+                                y + OV_H/2 + 8, val, &g_sigma_font_24, 0, picker ? COL_GOOD : COL_ACCENT);
         if (!picker)
             sigma_argb_draw_chevron_right(fb, w, h, OV_X + OV_W - 14, y + OV_H / 2, COL_TEXT_SUB);
     }
