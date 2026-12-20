@@ -67,6 +67,15 @@ static int g_started = 0;
 static int g_desired = 0;
 static int g_applied = 0;
 
+/* A toggle request the worker has not handled yet.
+ *
+ * This used to be inferred from g_desired != g_applied, which breaks in both
+ * directions: a fallback-applied patch leaves g_applied=1 with g_desired=0, so
+ * the loop woke on its own and spun on the refusal; and turning the toggle on
+ * from that same state made g_desired == g_applied, so the loop never woke at
+ * all and the switch looked dead. An explicit flag has neither problem. */
+static int g_pending = 0;
+
 static PilotPmHub *g_pm_hub    = NULL;
 static int         g_pm_handle = -1;
 
@@ -149,6 +158,15 @@ static int run_transition(int enable, const char *trigger, int show_toast)
     return ok;
 }
 
+/* Menu callback: record the request and hand the decision to the worker.
+ *
+ * Deliberately does NOT write config.txt. Persisting here used to tear the
+ * state apart: with the body still on Cine EI, the worker refuses the revoke
+ * (reverting would lock the EI panel and stale the Base ISO anchor), yet the
+ * file already said enabled=0. A reboot then loaded g_applied=0 while the
+ * patch was in fact still live in RAM, and since Log mode was no longer 2/3
+ * the fallback stayed quiet, so the patch was neither revoked nor re-applied.
+ * config.txt is now written only after the RAM side actually matches. */
 static void on_enable_change(PilotUiOption *opt, void *user)
 {
     (void)user;
@@ -156,10 +174,9 @@ static void on_enable_change(PilotUiOption *opt, void *user)
 
     pthread_mutex_lock(&g_state_lock);
     g_desired = want;
+    g_pending = 1;
     pthread_cond_signal(&g_state_cond);
     pthread_mutex_unlock(&g_state_lock);
-
-    save_config(want);
 }
 
 /* ---- Fallback: the body is already in Cine EI but the patch is not applied ----
@@ -316,6 +333,16 @@ static void on_pm_resume(const PilotPmResumeInfo *info, void *user_data)
         char amsg[192];
         snprintf(amsg, sizeof(amsg), "CINE_PM_REAPPLY ok=%d detail=%s", ok, detail);
         pm_emit_log(g_api, amsg);
+        /* A boot that timed out waiting for the engine leaves g_applied=0, so
+         * this is the path that actually turns the patch on in that case.
+         * Without syncing it the description would keep reporting a failure
+         * that has since been repaired. */
+        if (ok) {
+            pthread_mutex_lock(&g_state_lock);
+            g_applied = 1;
+            pthread_mutex_unlock(&g_state_lock);
+            update_module_desc();
+        }
     }
 
     /* Same reasoning as at boot: if the body is in Cine EI and the patch is not
@@ -368,6 +395,8 @@ static void *cine_worker(void *arg)
     if (boot_want) {
         int ready = pilot_pm_wait_appfw_ready(150u, 100u, g_pm_hub);
         if (!ready) {
+            /* Leave config.txt alone: nothing was attempted, so the toggle
+             * stays as the user set it and the next resume retries. */
             pm_emit_log(g_api, "CINE_APPLY trigger=boot skip=ENGINE_NOT_READY_TIMEOUT");
         } else {
             int ok = run_transition(1, "boot", 0);
@@ -377,11 +406,10 @@ static void *cine_worker(void *arg)
             } else {
                 g_desired = 0;
                 g_cine_options[0].value = 0;
-                pthread_mutex_unlock(&g_state_lock);
-                save_config(0);
-                pthread_mutex_lock(&g_state_lock);
             }
+            int snap = g_applied;
             pthread_mutex_unlock(&g_state_lock);
+            save_config(snap);
         }
     }
 
@@ -395,20 +423,20 @@ static void *cine_worker(void *arg)
     /* Interactive menu event loop. */
     for (;;) {
         pthread_mutex_lock(&g_state_lock);
-        while (pilot_pm_is_suspending(g_pm_hub) || g_desired == g_applied)
+        while (pilot_pm_is_suspending(g_pm_hub) || !g_pending)
             pthread_cond_wait(&g_state_cond, &g_state_lock);
+        g_pending = 0;
         int want = g_desired;
         pthread_mutex_unlock(&g_state_lock);
 
         /* Refuse to revoke a patch the body still needs. With Log Shooting on
          * Cine EI, reverting would leave a locked EI panel and a stale Base ISO
-         * anchor, which is a worse state than the one being undone. The toggle
-         * itself still flips and persists; only the RAM side is held.
+         * anchor, which is a worse state than the one being undone.
          *
-         * A fallback-applied patch leaves g_applied=1 with g_desired=0, so the
-         * wait condition above never becomes true again on its own. Without
-         * this guard the loop would spin on the refusal forever, so the refusal
-         * has to put the loop back to sleep explicitly. */
+         * The toggle is rolled back to match, and config.txt is left alone: it
+         * is only written once the RAM side genuinely changed. Nothing can
+         * re-arm this branch on its own, so the loop goes back to waiting for
+         * the next toggle request. */
         if (!want) {
             uint32_t mode = 0;
             if (cine_ei_read_log_mode(g_api, &mode) &&
@@ -419,10 +447,8 @@ static void *cine_worker(void *arg)
                          mode);
                 pm_emit_log(g_api, msg);
                 pthread_mutex_lock(&g_state_lock);
-                /* Park the loop: the next on_enable_change() signals the
-                 * condition and re-arms it. */
                 g_desired = g_applied;
-                g_cine_options[0].value = 0;
+                g_cine_options[0].value = g_applied;
                 pthread_mutex_unlock(&g_state_lock);
                 const CineStrings *ui = cine_ui_str();
                 cine_toast(ui->toast_warn, 4500u);
@@ -439,12 +465,13 @@ static void *cine_worker(void *arg)
         } else {
             g_desired = g_applied;
             g_cine_options[0].value = g_applied;
-            int snap = g_applied;
-            pthread_mutex_unlock(&g_state_lock);
-            save_config(snap);
-            pthread_mutex_lock(&g_state_lock);
         }
+        int snap = g_applied;
         pthread_mutex_unlock(&g_state_lock);
+        /* Persist what the body actually holds, not what the toggle asked for.
+         * On a refused or failed transition this rewrites the same value it
+         * already had, which keeps config.txt and RAM from drifting apart. */
+        save_config(snap);
         update_module_desc();
     }
     return NULL;

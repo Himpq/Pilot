@@ -4,7 +4,7 @@ English · [中文](README.zh-CN.md)
 
 Applicable body: **Sony ILCE-6700 (FW 2.00)**
 
-Status: **host-tested (85 checks green) · on-device: apply/verify paths and the fallback read confirmed on a stock body · the mode 2/3 fallback trigger still needs a body that is actually left in Cine EI**
+Status: **host-tested (91 checks green) · on-device: boot apply, menu toggle, exact revert and the mode 2/3 fallback trigger all confirmed on hardware**
 
 Unlocks the FX30 **Cine EI** and **Cine EI Quick** shooting modes on the
 a6700, together with the **Base ISO / Exposure Index** menu group they need.
@@ -71,8 +71,11 @@ Three properties worth knowing:
    off while the body is in Cine EI logs
    `skip=BODY_STILL_IN_CINE_EI` and keeps the patch: reverting would leave a
    locked EI panel and a stale anchor, which is worse than the state being
-   undone. The menu description says `Auto: body was left in Cine EI` rather
-   than claiming the user turned it on.
+   undone. The toggle rolls back to match and the menu description says
+   `Auto: body was left in Cine EI` rather than claiming the user turned it on.
+   `config.txt` is written only after the RAM side actually changed, so the
+   file never claims a state the body is not in — switch `Log Shooting` back to
+   `Off` and the toggle then turns the patch off for real.
 
 The one case no RAM module can cover is a body left in Cine EI *without this
 module ever being loaded again*. That body shows a locked EI panel reading `—`
@@ -264,16 +267,17 @@ cc -std=c11 -Wall -Wextra -UNDEBUG -DCINE_EI_HOST_TEST \
 /tmp/test_cine
 ```
 
-Seventeen assertion groups, 85 checks, cover offset-table shape, stock
+Eighteen assertion groups, 91 checks, cover offset-table shape, stock
 detection, apply, Layer 3 verification-without-write, idempotency, exact
 revert, foreign-byte refusal, bad descriptor slot refusal, counter underflow
 rollback, out-of-range counter refusal, `mprotect` failure rollback, the
 guarantee that neighbouring bytes are never overwritten, `PREPATCHED`
 detection, refusal to revert a patch this module does not own, the guarantee
 that the 56 inactive pairs are left untouched, Log mode read-back for all four
-documented values (plus refusal of out-of-contract ones), and — the safety case
-for the fallback — that reading a mode of `0` or `1` issues **zero** `mprotect`
-calls and **zero** icache flushes.
+documented values (plus refusal of out-of-contract ones), the safety case for
+the fallback — that reading a mode of `0` or `1` issues **zero** `mprotect` calls
+and **zero** icache flushes — and the source-level invariant that `config.txt` is
+never written ahead of the RAM state.
 
 > `-UNDEBUG` is required. Without it `assert` is compiled out and the test
 > proves nothing.

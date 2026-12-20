@@ -757,6 +757,7 @@ static void t15_inactive_pairs_never_touched(void)
 
 static void t16_log_mode_readback(void);
 static void t17_fallback_never_writes_on_normal_modes(void);
+static void t18_config_never_ahead_of_ram(void);
 
 int main(void)
 {
@@ -780,6 +781,7 @@ int main(void)
 
     t16_log_mode_readback();
     t17_fallback_never_writes_on_normal_modes();
+    t18_config_never_ahead_of_ram();
 
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
@@ -860,4 +862,56 @@ static void t17_fallback_never_writes_on_normal_modes(void)
                            mode == CINE_LOG_MODE_CINE_EI);
         check(needs_patch, "cine mode requests the patch");
     }
+}
+
+/* config.txt must never claim a state the RAM side does not hold.
+ *
+ * The bug this guards against: on_enable_change() used to call save_config()
+ * directly, so turning the toggle off while the body was still on Cine EI
+ * wrote enabled=0 even though the worker then refused the revoke. A reboot
+ * loaded g_applied=0 with the patch still live, and because Log mode was no
+ * longer 2/3 the fallback stayed quiet, so the patch was neither revoked nor
+ * re-applied. That is a source-level invariant, so it is checked against the
+ * source text rather than by driving the worker (which needs pthread/dlsym
+ * and is not linked into this host test). */
+static void t18_config_never_ahead_of_ram(void)
+{
+    printf("18 config.txt is never written ahead of the RAM state\n");
+
+    FILE *f = fopen("modules/cine_ei/pilot_cine_ei.c", "rb");
+    if (!f) f = fopen("pilot_cine_ei.c", "rb");
+    if (!f) {
+        check(0, "source file is readable");
+        return;
+    }
+    static char src[1 << 17];
+    size_t n = fread(src, 1, sizeof(src) - 1, f);
+    fclose(f);
+    src[n] = '\0';
+
+    /* Extract on_enable_change() and require that it does not persist. */
+    const char *fn = strstr(src, "static void on_enable_change(");
+    check(fn != NULL, "on_enable_change is present");
+    if (fn) {
+        const char *end = strstr(fn, "\n}\n");
+        size_t len = end ? (size_t)(end - fn) : strlen(fn);
+        char body[2048];
+        size_t copy = len < sizeof(body) - 1 ? len : sizeof(body) - 1;
+        memcpy(body, fn, copy);
+        body[copy] = '\0';
+        check(strstr(body, "save_config") == NULL,
+              "on_enable_change does not write config.txt");
+        check(strstr(body, "g_pending = 1") != NULL,
+              "on_enable_change raises g_pending");
+    }
+
+    /* The worker must persist what g_applied holds, not what the toggle asked
+     * for, and it must wake on g_pending rather than on g_desired != g_applied
+     * (that comparison is false in both the fallback and the toggle-on case). */
+    check(strstr(src, "save_config(snap)") != NULL,
+          "worker persists the applied state");
+    check(strstr(src, "g_desired == g_applied)\n            pthread_cond_wait") == NULL,
+          "worker no longer wakes on g_desired != g_applied");
+    check(strstr(src, "!g_pending)\n            pthread_cond_wait") != NULL,
+          "worker wakes on a pending request");
 }
