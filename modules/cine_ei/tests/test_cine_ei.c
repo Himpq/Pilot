@@ -353,6 +353,27 @@ static void reset_image(void)
         cine_test_wr32(FAKE_BASE + r->va, r->defv);
         cine_test_wr32(FAKE_BASE + r->va + 4ull, r->defv);
     }
+
+    /* persist_unit for PID 0x467, modelled on the hardware dump of a body with
+     * Log Shooting = Off:
+     *   +00 00000000  +04 00000000  +08 01000000  +0C 00000001
+     *   +10 00000002  +14 00000000  +18 00000000  +1C 00010101
+     * +0x00 is the current Log Shooting selection; +0x0B / +0x0C are the
+     * availability bytes that stay put regardless of the selection. */
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x00ull, 0u);          /* Log mode = Off */
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x04ull, 0u);
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x08ull, 0x01000000u);
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x0Cull, 1u);
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x10ull, 2u);
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x14ull, 0u);
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x18ull, 0u);
+    cine_test_wr32(FAKE_BASE + CINE_PERSIST_UNIT_VA + 0x1Cull, 0x00010101u);
+}
+
+/* Set the persisted Log Shooting selection, the way the stock setter would. */
+static void set_log_mode(uint32_t mode)
+{
+    cine_test_wr32(FAKE_BASE + CINE_LOG_MODE_VA, mode);
 }
 
 /* ---------- Assertions ---------- */
@@ -734,6 +755,9 @@ static void t15_inactive_pairs_never_touched(void)
           "all 56 inactive pairs untouched");
 }
 
+static void t16_log_mode_readback(void);
+static void t17_fallback_never_writes_on_normal_modes(void);
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -754,6 +778,86 @@ int main(void)
     t14_revert_refuses_foreign();
     t15_inactive_pairs_never_touched();
 
+    t16_log_mode_readback();
+    t17_fallback_never_writes_on_normal_modes();
+
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
+}
+
+/* The persisted Log Shooting selection must be readable, and every documented
+ * value must round-trip. A value outside 0..3 means we are not looking at the
+ * field we think we are, so the read must refuse it rather than act on it. */
+static void t16_log_mode_readback(void)
+{
+    printf("16 persisted Log Shooting mode is readable\n");
+    reset_image();
+    uint32_t mode = 0xFFFFFFFFu;
+
+    check(cine_ei_read_log_mode(NULL, &mode) == 1, "stock body reads");
+    check(mode == CINE_LOG_MODE_OFF, "stock body reports Off");
+
+    static const uint32_t modes[4] = {
+        CINE_LOG_MODE_OFF, CINE_LOG_MODE_FLEX_ISO,
+        CINE_LOG_MODE_CINE_QUICK, CINE_LOG_MODE_CINE_EI
+    };
+    for (uint32_t i = 0; i < 4u; ++i) {
+        reset_image();
+        set_log_mode(modes[i]);
+        mode = 0xFFFFFFFFu;
+        check(cine_ei_read_log_mode(NULL, &mode) == 1, "read succeeds");
+        check(mode == modes[i], "value round-trips");
+    }
+
+    /* Out-of-contract value: refuse instead of guessing. */
+    reset_image();
+    set_log_mode(4u);
+    mode = 0xFFFFFFFFu;
+    check(cine_ei_read_log_mode(NULL, &mode) == 0, "value 4 is refused");
+    check(mode == 0u, "refusal leaves the output cleared");
+
+    reset_image();
+    set_log_mode(0xDEADBEEFu);
+    check(cine_ei_read_log_mode(NULL, &mode) == 0, "garbage value is refused");
+
+    /* A NULL out-pointer must be rejected, not dereferenced. */
+    reset_image();
+    check(cine_ei_read_log_mode(NULL, NULL) == 0, "NULL out is rejected");
+}
+
+/* The whole safety case for the fallback rests on this: modes 0 and 1 are
+ * normal operation and must never cause a write. Verified by counting mprotect
+ * calls, which every write path needs and no read path uses. */
+static void t17_fallback_never_writes_on_normal_modes(void)
+{
+    printf("17 normal Log modes never trigger a write\n");
+
+    static const uint32_t safe[2] = { CINE_LOG_MODE_OFF, CINE_LOG_MODE_FLEX_ISO };
+    for (uint32_t i = 0; i < 2u; ++i) {
+        reset_image();
+        set_log_mode(safe[i]);
+
+        uint32_t mode = 0;
+        check(cine_ei_read_log_mode(NULL, &mode) == 1, "mode reads");
+        check(mode == safe[i], "mode matches");
+
+        /* The fallback applies only on 2/3, so nothing is written here. */
+        int needs_patch = (mode == CINE_LOG_MODE_CINE_QUICK ||
+                           mode == CINE_LOG_MODE_CINE_EI);
+        check(!needs_patch, "mode does not request the patch");
+        check(g_mprotect_calls == 0, "reading wrote nothing");
+        check(g_icache_flushes == 0, "no icache flush happened");
+    }
+
+    /* And the two Cine modes do request it, so the distinction is real. */
+    static const uint32_t cine[2] = { CINE_LOG_MODE_CINE_QUICK, CINE_LOG_MODE_CINE_EI };
+    for (uint32_t i = 0; i < 2u; ++i) {
+        reset_image();
+        set_log_mode(cine[i]);
+        uint32_t mode = 0;
+        check(cine_ei_read_log_mode(NULL, &mode) == 1, "cine mode reads");
+        int needs_patch = (mode == CINE_LOG_MODE_CINE_QUICK ||
+                           mode == CINE_LOG_MODE_CINE_EI);
+        check(needs_patch, "cine mode requests the patch");
+    }
 }

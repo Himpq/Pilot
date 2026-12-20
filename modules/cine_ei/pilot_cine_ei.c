@@ -110,9 +110,15 @@ static void update_module_desc(void)
     int desired = g_desired;
     pthread_mutex_unlock(&g_state_lock);
 
-    const char *text = (applied == desired)
-        ? (applied ? ui->desc_on : ui->desc_off)
-        : ui->desc_err;
+    /* A fallback-applied patch is not the same as "the user turned it on":
+     * say so, so the menu never claims a state the user did not choose. */
+    const char *text;
+    if (applied && !desired)
+        text = ui->desc_fallback;
+    else if (applied == desired)
+        text = applied ? ui->desc_on : ui->desc_off;
+    else
+        text = ui->desc_err;
     (void)pilot_ui_set_module_desc(MODULE_SO_NAME, text);
 }
 
@@ -156,6 +162,73 @@ static void on_enable_change(PilotUiOption *opt, void *user)
     save_config(want);
 }
 
+/* ---- Fallback: the body is already in Cine EI but the patch is not applied ----
+ *
+ * The stock set_log_shooting() setter persists Log mode 2/3 to flash, so a body
+ * can be sitting in Cine EI with the EI panel locked, the Layer 3 Base ISO
+ * anchor stale and the menu entry gone. A user who forgot to switch Log
+ * Shooting back before pulling the battery lands exactly here, and the only
+ * recovery would otherwise be reinstalling the module and remembering why.
+ *
+ * So instead of relying on the toggle, read what the body actually holds and
+ * apply the patch when it is already in Cine EI. The trigger is deliberately
+ * narrow: modes 0 and 1 are normal operation and never cause a write, so a body
+ * that has never used Cine EI stays untouched.
+ *
+ * The fallback never rewrites config.txt. The user's toggle is theirs; this only
+ * keeps the body consistent with a choice the user already made in the camera
+ * menu. Turning the toggle off while the body is in Cine EI therefore keeps the
+ * patch on, and the menu description says so. */
+static void fallback_check(const char *trigger)
+{
+    uint32_t mode = 0;
+    if (!cine_ei_read_log_mode(g_api, &mode)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "CINE_FALLBACK trigger=%s mode=unreadable action=none", trigger);
+        pm_emit_log(g_api, msg);
+        return;
+    }
+
+    if (mode != CINE_LOG_MODE_CINE_QUICK && mode != CINE_LOG_MODE_CINE_EI) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "CINE_FALLBACK trigger=%s mode=%u action=none", trigger, mode);
+        pm_emit_log(g_api, msg);
+        return;
+    }
+
+    pthread_mutex_lock(&g_state_lock);
+    int already = g_applied;
+    pthread_mutex_unlock(&g_state_lock);
+    if (already) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "CINE_FALLBACK trigger=%s mode=%u action=already_applied",
+                 trigger, mode);
+        pm_emit_log(g_api, msg);
+        return;
+    }
+
+    /* Do not mark g_desired: the user did not turn the toggle on. */
+    char detail[96] = {0};
+    int ok = cine_ei_apply(g_api, detail, sizeof(detail));
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "CINE_FALLBACK trigger=%s mode=%u action=apply ok=%d detail=%s",
+             trigger, mode, ok, detail);
+    pm_emit_log(g_api, msg);
+
+    if (ok) {
+        pthread_mutex_lock(&g_state_lock);
+        g_applied = 1;
+        pthread_mutex_unlock(&g_state_lock);
+        update_module_desc();
+        const CineStrings *ui = cine_ui_str();
+        cine_toast(ui->toast_fallback, 4500u);
+    }
+}
+
 /* The menu exposes exactly one option: the unlock switch.
  *
  * There is deliberately no self-test action. State diagnostics stay in the
@@ -170,6 +243,50 @@ static PilotUiOption g_cine_options[] = {
         .on_change = on_enable_change,
     },
 };
+
+/* Read-only dump of what the body currently holds for Log Shooting / Base ISO.
+ * Shared by the boot probe and the resume probe: the power switch only does a
+ * mem suspend, so the AP process survives and the module is not re-initialised,
+ * which means a boot-time probe alone would never see a menu change. */
+static void emit_probe(const char *trigger)
+{
+    CineProbe p;
+    cine_ei_probe(g_api, &p);
+
+    char pmsg[384];
+    snprintf(pmsg, sizeof(pmsg),
+             "CINE_PROBE trigger=%s found=%d log_mode=%u(%d) base_iso=%u(%d) "
+             "step3=%u/%u/%u(%d%d%d)",
+             trigger, p.found, p.log_mode, p.log_mode_ok, p.base_iso, p.base_iso_ok,
+             p.step3[0], p.step3[1], p.step3[2],
+             p.step3_ok[0], p.step3_ok[1], p.step3_ok[2]);
+    pm_emit_log(g_api, pmsg);
+
+    for (uint32_t i = 0; i < CINE_EI_REC_COUNT; ++i) {
+        if (!p.ei_rec_ok[i])
+            continue;
+        char rmsg[128];
+        snprintf(rmsg, sizeof(rmsg), "CINE_PROBE_REC %s a=%u b=%u",
+                 k_cine_ei_records[i].name, p.ei_rec[i][0], p.ei_rec[i][1]);
+        pm_emit_log(g_api, rmsg);
+    }
+
+    /* Dump the whole persist_unit window so the Log Shooting field offset can
+     * be identified by diffing against the stock baseline. */
+    if (p.persist_ok) {
+        for (uint32_t i = 0; i < CINE_PERSIST_UNIT_LEN / 4u; i += 4u) {
+            char wmsg[160];
+            snprintf(wmsg, sizeof(wmsg),
+                     "CINE_PROBE_PU +%02X: %08X %08X %08X %08X",
+                     (unsigned)(i * 4u),
+                     p.persist[i], p.persist[i + 1u],
+                     p.persist[i + 2u], p.persist[i + 3u]);
+            pm_emit_log(g_api, wmsg);
+        }
+    } else {
+        pm_emit_log(g_api, "CINE_PROBE_PU unreadable");
+    }
+}
 
 static void on_pm_resume(const PilotPmResumeInfo *info, void *user_data)
 {
@@ -186,6 +303,11 @@ static void on_pm_resume(const PilotPmResumeInfo *info, void *user_data)
              info->epoch, info->ap_ready, info->cp_ready, want);
     pm_emit_log(g_api, msg);
 
+    /* Re-read the body state on every wake-up. The power switch only suspends,
+     * so this is the only place a menu change made while the body was awake
+     * becomes visible without a battery pull. */
+    emit_probe("resume");
+
     /* The AP process survives WBI suspend, but the exclusion engine may rebuild
      * its support state on resume. Re-apply idempotently when enabled. */
     if (want && info->ap_ready && !pilot_pm_is_interrupted(info->hub, info->epoch)) {
@@ -195,6 +317,11 @@ static void on_pm_resume(const PilotPmResumeInfo *info, void *user_data)
         snprintf(amsg, sizeof(amsg), "CINE_PM_REAPPLY ok=%d detail=%s", ok, detail);
         pm_emit_log(g_api, amsg);
     }
+
+    /* Same reasoning as at boot: if the body is in Cine EI and the patch is not
+     * on, the user cannot recover on their own. */
+    if (info->ap_ready && !pilot_pm_is_interrupted(info->hub, info->epoch))
+        fallback_check("resume");
 }
 
 static void *cine_worker(void *arg)
@@ -232,6 +359,12 @@ static void *cine_worker(void *arg)
     int boot_want = g_desired;
     pthread_mutex_unlock(&g_state_lock);
 
+    /* Read-only diagnostic. Reports what the body actually holds for Log
+     * Shooting / Base ISO so the fallback design can be decided from real data
+     * instead of from the on-disk image, where these .bss sites are zero.
+     * Writes nothing and never touches a code page. */
+    emit_probe("boot");
+
     if (boot_want) {
         int ready = pilot_pm_wait_appfw_ready(150u, 100u, g_pm_hub);
         if (!ready) {
@@ -251,6 +384,12 @@ static void *cine_worker(void *arg)
             pthread_mutex_unlock(&g_state_lock);
         }
     }
+
+    /* The toggle is off, but the body may already be sitting in Cine EI from a
+     * previous session whose Log Shooting was never switched back. That is the
+     * one state the user cannot recover from on their own, so it is repaired
+     * here regardless of what config.txt says. */
+    fallback_check("boot");
     update_module_desc();
 
     /* Interactive menu event loop. */
@@ -260,6 +399,29 @@ static void *cine_worker(void *arg)
             pthread_cond_wait(&g_state_cond, &g_state_lock);
         int want = g_desired;
         pthread_mutex_unlock(&g_state_lock);
+
+        /* Refuse to revoke a patch the body still needs. With Log Shooting on
+         * Cine EI, reverting would leave a locked EI panel and a stale Base ISO
+         * anchor, which is a worse state than the one being undone. The toggle
+         * itself still flips and persists; only the RAM side is held. */
+        if (!want) {
+            uint32_t mode = 0;
+            if (cine_ei_read_log_mode(g_api, &mode) &&
+                (mode == CINE_LOG_MODE_CINE_QUICK || mode == CINE_LOG_MODE_CINE_EI)) {
+                char msg[160];
+                snprintf(msg, sizeof(msg),
+                         "CINE_REVERT trigger=menu skip=BODY_STILL_IN_CINE_EI mode=%u",
+                         mode);
+                pm_emit_log(g_api, msg);
+                pthread_mutex_lock(&g_state_lock);
+                g_desired = 0;
+                pthread_mutex_unlock(&g_state_lock);
+                const CineStrings *ui = cine_ui_str();
+                cine_toast(ui->toast_warn, 4500u);
+                update_module_desc();
+                continue;
+            }
+        }
 
         int ok = run_transition(want, "menu", 1);
 

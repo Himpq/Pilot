@@ -373,4 +373,32 @@ static const CineEiRecord k_cine_ei_records[CINE_EI_REC_COUNT] = {
 #define CINE_L3_LAX_TARGET 0x04585258ull
 #define CINE_L3_DZ_SLOT    0x051BFF68ull
 
+
+/* ---- Runtime persist_unit for PID 0x467 (Log Shooting) ----
+ * Two independent derivations agree on the base: the 0x467 prohibition flags
+ * sit at 0x08D36D67 / 0x08D36D68, and the upstream spec names the Quick and
+ * Cine EI availability bytes persist_unit+0xB / +0xC. Both give 0x08D36D5C.
+ *
+ * The current Log Shooting selection is expected inside this unit, which is
+ * what the fallback needs in order to decide whether to re-apply the patch on
+ * a body that was left in Cine EI. The probe dumps a window rather than a
+ * single offset because the field layout is not documented upstream. */
+#define CINE_PERSIST_UNIT_VA   0x08D36D5Cull
+#define CINE_PERSIST_UNIT_LEN  32u
+
+/* Log Shooting current selection lives at persist_unit + 0x00.
+ *
+ * Verified on hardware by diffing two dumps of the same body:
+ *   Log Shooting = Off          -> +0x00 = 0
+ *   Log Shooting = Flexible ISO -> +0x00 = 1
+ * and the upstream spec names 2 = Cine EI Quick, 3 = Cine EI. The neighbouring
+ * words (+0x10, +0x1C..+0x1E) move together with it, which corroborates the
+ * identification; +0x0B / +0x0C stay put because those are availability bytes
+ * rather than the current selection. */
+#define CINE_LOG_MODE_OFF        0u
+#define CINE_LOG_MODE_FLEX_ISO   1u
+#define CINE_LOG_MODE_CINE_QUICK 2u
+#define CINE_LOG_MODE_CINE_EI    3u
+#define CINE_LOG_MODE_VA         (CINE_PERSIST_UNIT_VA + 0x00ull)
+
 #endif /* PILOT_CINE_EI_OFFSETS_H */

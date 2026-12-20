@@ -4,7 +4,7 @@ English · [中文](README.zh-CN.md)
 
 Applicable body: **Sony ILCE-6700 (FW 2.00)**
 
-Status: **host-tested (57 checks green) · on-device verification pending**
+Status: **host-tested (85 checks green) · on-device: apply/verify paths and the fallback read confirmed on a stock body · the mode 2/3 fallback trigger still needs a body that is actually left in Cine EI**
 
 Unlocks the FX30 **Cine EI** and **Cine EI Quick** shooting modes on the
 a6700, together with the **Base ISO / Exposure Index** menu group they need.
@@ -23,7 +23,8 @@ values out of range.
 - **But the feature itself writes flash.** Once you select Cine EI in the
   camera menu, the stock `set_log_shooting()` setter persists Log mode `2`
   (Cine EI Quick) or `3` (Cine EI) to flash, and it survives power loss. That
-  is the camera's own behaviour, not something this module can undo.
+  is the camera's own behaviour, not something this module can undo — which is
+  exactly why the [fallback](#automatic-fallback) below exists.
 - **Nine executable code sites are rewritten**, not just data bytes. Each is
   4-byte aligned and inside a single page, and each is written last — after
   all data layers are in place — so there is no window where patched code
@@ -31,8 +32,59 @@ values out of range.
 - **All-or-nothing with full rollback.** Every site is verified byte-for-byte
   before the first write. If any guard fails, or any write fails mid-way, the
   whole patch is rolled back in reverse order and the body is left stock.
-- **Ships disabled.** With no `config.txt`, or with the toggle `Off`, the body
-  is never touched. Enabling it is an explicit opt-in.
+- **Ships disabled, and stays inert on a stock body.** With no `config.txt`, or
+  with the toggle `Off`, nothing is written — unless the body is *already* in
+  Cine EI, which the fallback detects by reading it (see below).
+
+## Automatic fallback
+
+The stock setter persists Log mode `2`/`3` to flash, so a body can be left
+sitting in Cine EI with the EI panel locked, the Layer 3 Base ISO anchor stale
+and the menu entry gone. A user who forgot to switch Log Shooting back before
+pulling the battery lands exactly there — and previously the only recovery was
+reinstalling the module and remembering why.
+
+So the module reads what the body actually holds instead of trusting the toggle:
+
+| Persisted Log mode | Action |
+|---|---|
+| `0` Off, `1` Flexible ISO | nothing — zero writes, zero `mprotect` calls |
+| `2` Cine EI Quick, `3` Cine EI | the patch is applied automatically |
+
+The selection lives at `persist_unit + 0x00` (`0x08D36D5C`), identified on
+hardware by diffing two dumps of the same body (Off → `0`, Flexible ISO → `1`);
+the neighbouring words move with it while the `+0x0B` / `+0x0C` availability
+bytes stay put. The read is checked at boot and again on every PM resume,
+because the power switch only suspends: the AP process survives, so the module
+is not re-initialised and a boot-time check alone would never see a menu change.
+
+Three properties worth knowing:
+
+1. **It does not depend on the user's memory or on the SD card.** A lost card,
+   a swapped card or a toggle the user switched off manually all recover the
+   same way, because the decision comes from the body rather than from
+   `config.txt`.
+2. **It never rewrites `config.txt`.** The toggle stays the user's; the
+   fallback only keeps the body consistent with a choice already made in the
+   camera menu.
+3. **It refuses to revoke a patch the body still needs.** Turning the toggle
+   off while the body is in Cine EI logs
+   `skip=BODY_STILL_IN_CINE_EI` and keeps the patch: reverting would leave a
+   locked EI panel and a stale anchor, which is worse than the state being
+   undone. The menu description says `Auto: body was left in Cine EI` rather
+   than claiming the user turned it on.
+
+The one case no RAM module can cover is a body left in Cine EI *without this
+module ever being loaded again*. That body shows a locked EI panel reading `—`
+but does **not** black out, because the stock Base ISO default is `Auto`
+rather than HIGH 2500; switching `Log Shooting` back to `Off` clears it.
+
+## Before you disable this
+
+Switch `Log Shooting` back to `Off` or `Flexible ISO` first. With the fallback
+above, forgetting is no longer dangerous — but it is still the clean way to
+put the body back to stock, because the persisted Log mode is the camera's own
+state, not the module's.
 
 ## What is patched
 
@@ -65,20 +117,6 @@ FireHydrant in verifying only.
 | Layer 1 (menu permission) | Cine EI is not offered in `Log Shooting` at all |
 | Layer 2 (support bits / counters) | The entry appears, but the EI value reads `—` and cannot be changed |
 | Layer 3 (defaults / Base ISO anchor) | Selecting **HIGH Base ISO 2500** gives a **black screen** |
-
-## Before you disable this
-
-**Switch `Log Shooting` back to `Off` or `Flexible ISO` first.**
-
-If you disable the module while `Log Shooting` is still set to Cine EI, the RAM
-side returns to stock but flash still holds Log mode `2` / `3`. The body then
-boots into Cine EI with the EI panel locked and the menu entry gone, and the
-Layer 3 Base ISO anchor is no longer applied — so picking HIGH Base ISO 2500
-blacks out the image.
-
-Turning the toggle off shows `Set Log Shooting to Off first` as a reminder. It
-is a reminder, not a guard: the module cannot read the persisted Log mode
-before the engine initialises.
 
 ## Installation
 
@@ -149,9 +187,14 @@ entries become active.
 7. Optional: put the camera to sleep and wake it. The module re-applies
    idempotently on resume (`CINE_PM_REAPPLY ok=1` in the log).
 
+On a stock body that has never used Cine EI, the log should show
+`CINE_FALLBACK trigger=boot mode=0 action=none` and **no** `CINE_APPLY` /
+`CINE_REVERT` lines at all — that is the fallback confirming it stays inert.
+
 To switch everything off again: set `Log Shooting` back to `Off` or
 `Flexible ISO` **first**, then turn the toggle off. Every patched byte is
-restored exactly.
+restored exactly. If the body is still in Cine EI when you switch the toggle
+off, the module keeps the patch on and logs `skip=BODY_STILL_IN_CINE_EI`.
 
 ## State machine
 
@@ -163,20 +206,24 @@ restored exactly.
 | `CONFLICT` | a guard failed or only part of the state is patched; nothing is written |
 | `UNAVAIL` | appFw is not mapped, or the support maps are not initialised yet |
 
-## Four things worth knowing
+## Five things worth knowing
 
 1. **The engine must be ready first.** The patch waits for `engine_manager` to
    finish initialising the support maps; until then they are empty and the
    menu stays hidden. The module waits about 15 seconds and otherwise skips,
    logging `CINE_APPLY trigger=boot skip=ENGINE_NOT_READY_TIMEOUT`.
 2. **It re-applies after WBI suspend/resume.** A PM hub resume listener
-   re-applies idempotently when the body wakes up.
+   re-applies idempotently when the body wakes up, and re-checks the fallback
+   at the same time.
 3. **Code patches are written last, and rolled back first.** Data first, code
    last on apply; code first, data last on rollback. This keeps patched code
    from ever running against an unlocked-but-unprepared menu.
 4. **Do not combine with a permanent (flash) variant.** If the same patch is
    already burned into flash, the state is detected as `PREPATCHED` and this
    module neither writes nor rolls back.
+5. **The power switch only suspends.** The AP process survives, so the module
+   is not re-initialised and a boot-time check alone would never notice a menu
+   change — which is why both the re-apply and the fallback run on resume too.
 
 ## Build
 
@@ -199,13 +246,16 @@ cc -std=c11 -Wall -Wextra -UNDEBUG -DCINE_EI_HOST_TEST \
 /tmp/test_cine
 ```
 
-Fifteen assertion groups, 57 checks, cover offset-table shape, stock
+Seventeen assertion groups, 85 checks, cover offset-table shape, stock
 detection, apply, Layer 3 verification-without-write, idempotency, exact
 revert, foreign-byte refusal, bad descriptor slot refusal, counter underflow
 rollback, out-of-range counter refusal, `mprotect` failure rollback, the
 guarantee that neighbouring bytes are never overwritten, `PREPATCHED`
-detection, refusal to revert a patch this module does not own, and the
-guarantee that the 56 inactive pairs are left untouched.
+detection, refusal to revert a patch this module does not own, the guarantee
+that the 56 inactive pairs are left untouched, Log mode read-back for all four
+documented values (plus refusal of out-of-contract ones), and — the safety case
+for the fallback — that reading a mode of `0` or `1` issues **zero** `mprotect`
+calls and **zero** icache flushes.
 
 > `-UNDEBUG` is required. Without it `assert` is compiled out and the test
 > proves nothing.

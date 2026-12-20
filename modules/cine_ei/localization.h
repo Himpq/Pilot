@@ -20,8 +20,10 @@ typedef struct CineStrings {
     const char *toast_off;
     const char *toast_err;
     const char *toast_warn;
+    const char *toast_fallback;
     const char *desc_off;
     const char *desc_on;
+    const char *desc_fallback;
     const char *desc_err;
 } CineStrings;
 
@@ -33,24 +35,28 @@ typedef struct CineStrings {
  * RAM module can undo that. */
 static const CineStrings k_cine_strings[2] = {
     [PILOT_UI_LANG_EN] = {
-        .opt_enable = "Cine EI / Cine EI Quick",
-        .toast_on   = "Cine EI: ON",
-        .toast_off  = "Cine EI: OFF",
-        .toast_err  = "Cine EI: Failed",
-        .toast_warn = "Set Log Shooting to Off first",
-        .desc_off   = "Off. Log Shooting back to Off/Flex ISO",
-        .desc_on    = "On. Movie: Log Shooting",
-        .desc_err   = "Failed, see log",
+        .opt_enable     = "Cine EI / Cine EI Quick",
+        .toast_on       = "Cine EI: ON",
+        .toast_off      = "Cine EI: OFF",
+        .toast_err      = "Cine EI: Failed",
+        .toast_warn     = "Set Log Shooting to Off first",
+        .toast_fallback = "Cine EI: restored (Log Shooting was on)",
+        .desc_off       = "Off. Log Shooting back to Off/Flex ISO",
+        .desc_on        = "On. Movie: Log Shooting",
+        .desc_fallback  = "Auto: body was left in Cine EI",
+        .desc_err       = "Failed, see log",
     },
     [PILOT_UI_LANG_ZH] = {
-        .opt_enable = "Cine EI / Cine EI 快速",
-        .toast_on   = "Cine EI：已开启",
-        .toast_off  = "Cine EI：已关闭",
-        .toast_err  = "Cine EI：失败",
-        .toast_warn = "请先把 Log 拍摄切回关闭",
-        .desc_off   = "已关闭。Log 拍摄请切回关闭/灵活 ISO",
-        .desc_on    = "已开启。摄像：Log 拍摄",
-        .desc_err   = "失败，见日志",
+        .opt_enable     = "Cine EI / Cine EI 快速",
+        .toast_on       = "Cine EI：已开启",
+        .toast_off      = "Cine EI：已关闭",
+        .toast_err      = "Cine EI：失败",
+        .toast_warn     = "请先把 Log 拍摄切回关闭",
+        .toast_fallback = "Cine EI：已自动恢复（Log 拍摄未归位）",
+        .desc_off       = "已关闭。Log 拍摄请切回关闭/灵活 ISO",
+        .desc_on        = "已开启。摄像：Log 拍摄",
+        .desc_fallback  = "自动：机身停在 Cine EI 未归位",
+        .desc_err       = "失败，见日志",
     },
 };
 

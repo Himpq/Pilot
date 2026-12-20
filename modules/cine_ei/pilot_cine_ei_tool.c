@@ -1137,3 +1137,127 @@ int cine_ei_revert(const PilotApi *api, char *detail, size_t detail_cap)
              "reverted(log_shooting_may_persist)");
     return 1;
 }
+
+/* ---------- Read-only body-state probe ----------
+ *
+ * Diagnostic only. It answers a question that cannot be answered offline: the
+ * Log Shooting / Base ISO values live in .bss, so the on-disk appFw.so holds
+ * zeroes there and only the running engine knows the real values.
+ *
+ * Safety contract for this function:
+ *   - no write primitive is called (no cine_wr8 / cine_wr32 / cine_inc32)
+ *   - no mprotect, so no page is ever made writable
+ *   - no code page is touched, so no icache flush is needed
+ *   - every read is range-checked against the process maps first
+ * A read of an unmapped address is reported as "not ok", never attempted. */
+/* Read the persisted Log Shooting selection.
+ *
+ * Returns 1 and stores the value on success; returns 0 when the address is not
+ * mapped or the engine has not populated it yet. Read-only: no write primitive
+ * is called, no page is made writable, no code page is touched.
+ *
+ * This is the input to the "body is already in Cine EI" fallback. Because the
+ * stock setter persists Log mode 2/3 to flash, a body can be sitting in Cine EI
+ * with the EI panel locked and the patch not applied, and the user has no way
+ * to recover other than reinstalling the module. */
+int cine_ei_read_log_mode(const PilotApi *api, uint32_t *mode_out)
+{
+    (void)api;
+    if (!mode_out)
+        return 0;
+    *mode_out = 0;
+
+    PilotApProcMaps maps;
+    if (!cine_load_maps(&maps) || !maps.appfw_base)
+        return 0;
+
+    uint64_t at = maps.appfw_base + CINE_LOG_MODE_VA;
+    if (pilot_ap_find_region(&maps, at, 4u) < 0)
+        return 0;
+
+    uint32_t v = cine_rd32(at);
+    /* Only the four documented values are meaningful. Anything else means we
+     * are not looking at the field we think we are, so refuse to act on it. */
+    if (v > CINE_LOG_MODE_CINE_EI)
+        return 0;
+
+    *mode_out = v;
+    return 1;
+}
+
+void cine_ei_probe(const PilotApi *api, CineProbe *out)
+{
+    (void)api;
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+
+    PilotApProcMaps maps;
+    if (!cine_load_maps(&maps) || !maps.appfw_base)
+        return;
+    uint64_t base = maps.appfw_base;
+
+    /* Step 3 HIGH Base ISO anchors: three u32, stock 26 (ISO 12800). */
+    for (uint32_t i = 0; i < CINE_STEP3_COUNT; ++i) {
+        uint64_t at = base + k_cine_step3_va[i];
+        if (pilot_ap_find_region(&maps, at, 4u) >= 0) {
+            out->step3[i] = cine_rd32(at);
+            out->step3_ok[i] = 1;
+            out->found = 1;
+        }
+    }
+
+    /* The eight .bss EI / Latitude records, two u32 copies each. */
+    for (uint32_t i = 0; i < CINE_EI_REC_COUNT; ++i) {
+        uint64_t at = base + k_cine_ei_records[i].va;
+        if (pilot_ap_find_region(&maps, at, 8u) < 0)
+            continue;
+        out->ei_rec[i][0] = cine_rd32(at);
+        out->ei_rec[i][1] = cine_rd32(at + 4ull);
+        out->ei_rec_ok[i] = 1;
+        out->found = 1;
+    }
+    if (out->ei_rec_ok[0]) {
+        out->base_iso = out->ei_rec[0][0];
+        out->base_iso_ok = 1;
+    }
+
+    /* PID 0x467 (Log Shooting) through the value-support map. The node layout
+     * is { next, key@+8, value@+12 }; the nested map for a PID holds the
+     * supported values, and the *current* selection may or may not be one of
+     * them, so report the outer node and both nested values verbatim. */
+    uint64_t outer = 0;
+    if (umap_find(&maps, base + CINE_MAP_VAL_SUPPORT, CINE_L2_PID, &outer) && outer) {
+        uint64_t inner_map = 0;
+        if (pilot_ap_find_region(&maps, outer + 16ull, 8u) >= 0) {
+            inner_map = cine_rd64(outer + 16ull);
+            for (uint32_t i = 0; i < CINE_L2_COUNT; ++i) {
+                uint64_t node = 0;
+                if (umap_find(&maps, inner_map, k_cine_l2_vals[i], &node) && node &&
+                    pilot_ap_find_region(&maps, node + 12ull, 4u) >= 0) {
+                    out->log_mode = cine_rd32(node + 12ull);
+                    out->log_mode_ok = 1;
+                    out->found = 1;
+                }
+            }
+        }
+    }
+
+    /* persist_unit window for PID 0x467. The value-support map above only
+     * answers "which values are supported", not "which one is selected", so
+     * the current Log Shooting mode has to come from here. */
+    {
+        uint64_t at = base + CINE_PERSIST_UNIT_VA;
+        if (pilot_ap_find_region(&maps, at, CINE_PERSIST_UNIT_LEN) >= 0) {
+            for (uint32_t i = 0; i < CINE_PERSIST_UNIT_LEN / 4u; ++i)
+                out->persist[i] = cine_rd32(at + (uint64_t)i * 4ull);
+            out->persist_ok = 1;
+            out->found = 1;
+
+            /* +0x00 is the current Log Shooting selection (verified on hardware
+             * by diffing Off against Flexible ISO). */
+            out->log_mode = out->persist[0];
+            out->log_mode_ok = 1;
+        }
+    }
+}

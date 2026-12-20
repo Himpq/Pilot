@@ -57,6 +57,47 @@ const CineBytePatch *cine_ei_byte_patches(void);
 const CinePairSite  *cine_ei_pair_sites(void);
 uint64_t cine_ei_support_map_off(void);
 
+/* ---- Read-only body-state probe (diagnostic build) ------------------------
+ *
+ * Reads the values the stock firmware keeps for Log Shooting / Base ISO and
+ * reports them in the log. It NEVER writes, never calls mprotect and never
+ * touches a code page, so it is safe to run on any body regardless of the
+ * toggle state.
+ *
+ * This exists to answer one question offline-impossible to answer: the values
+ * live in .bss and are zero in the on-disk appFw.so, so the only way to learn
+ * whether the persisted Log mode is readable at runtime is to ask the camera.
+ *
+ * `found` is 0 when a site could not be read at all (engine not initialised
+ * yet, or the address is not mapped). Values are reported verbatim, including
+ * out-of-range ones, because the whole point is to see what is really there. */
+typedef struct CineProbe {
+    int      found;         /* 1 = at least one site was read               */
+    uint32_t log_mode;      /* PID 0x467 current value, if readable          */
+    int      log_mode_ok;   /* 1 = log_mode was read                         */
+    uint32_t base_iso;      /* 0x506 .bss record (0=800, 1=2500, 2=Auto)     */
+    int      base_iso_ok;
+    uint32_t step3[3];      /* HIGH Base ISO anchors, stock = 26             */
+    int      step3_ok[3];
+    uint32_t ei_rec[CINE_EI_REC_COUNT][2];
+    int      ei_rec_ok[CINE_EI_REC_COUNT];
+    /* Raw persist_unit window for PID 0x467 (Log Shooting). Dumped verbatim
+     * because the field layout is not documented upstream; the current Log
+     * Shooting selection is expected to be one of these words. */
+    uint32_t persist[CINE_PERSIST_UNIT_LEN / 4u];
+    int      persist_ok;
+} CineProbe;
+
+void cine_ei_probe(const PilotApi *api, CineProbe *out);
+
+/* Read the persisted Log Shooting selection (0 Off, 1 Flexible ISO, 2 Cine EI
+ * Quick, 3 Cine EI). Returns 1 on success. Read-only.
+ *
+ * Drives the fallback: the stock setter persists mode 2/3 to flash, so a body
+ * can be sitting in Cine EI with the EI panel locked and the patch not applied.
+ * Reading 2 or 3 here means the patch is needed regardless of the toggle. */
+int cine_ei_read_log_mode(const PilotApi *api, uint32_t *mode_out);
+
 #ifdef __cplusplus
 }
 #endif
