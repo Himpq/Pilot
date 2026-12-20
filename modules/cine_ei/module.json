@@ -1,0 +1,9 @@
+{
+  "name": "cine_ei",
+  "description": "Unlocks the FX30 Cine EI and Cine EI Quick entries in the Log Shooting menu, the Base ISO / Exposure Index panels behind them, and the HIGH Base ISO calculation anchor on the ILCE-6700 with a runtime RAM-only patch",
+  "version": "0.1.0",
+  "abi": 2,
+  "devices": ["a6700"],
+  "modules": ["pilot_cine_ei.so"],
+  "requires": ["pilot_menu_ui.so"]
+}

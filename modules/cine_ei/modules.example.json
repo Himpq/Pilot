@@ -1,0 +1,6 @@
+{
+  "modules": {
+    "pilot_menu_ui.so": true,
+    "pilot_cine_ei.so": false
+  }
+}

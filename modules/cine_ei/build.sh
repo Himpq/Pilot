@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+# SPDX-License-Identifier: GPL-3.0-only
+# Pilot: https://github.com/Himpq/Pilot
+#
+# Build pilot_cine_ei.so for the Sony ILCE-6700 (firmware 2.00).
+#
+# The module has two translation units:
+#   pilot_cine_ei_tool.c  — offset tables, guards and the RAM patch itself
+#   pilot_cine_ei.c       — module entry, MenuUI registration, config, worker
+#
+# Set AARCH64_CC to a cross compiler if aarch64-linux-gnu-gcc-11 is not on PATH,
+# and PILOT_A6700_SYSROOT to a rootfs containing the camera's libc 2.25.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+MOD="$ROOT/modules/cine_ei"
+SYSROOT=${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}
+CC=${AARCH64_CC:-aarch64-linux-gnu-gcc-11}
+OUT=${1:-$ROOT/build/pilot_cine_ei.so}
+TMP=$(mktemp -d /tmp/pilot-cine-ei.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT
+
+COMMON=(--sysroot="$SYSROOT" -std=c11 -O2 -march=armv8-a -mno-outline-atomics -fno-stack-protector -fPIC -fvisibility=hidden -Wall -Wextra -Werror)
+LINK=(--sysroot="$SYSROOT" -shared -nostdlib -Wl,--no-undefined -Wl,--no-as-needed -Wl,--build-id=none -L"$SYSROOT/lib")
+LIBS=(-l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc)
+
+INCS=(-I "$ROOT/patch" -I "$ROOT/sdk" -I "$ROOT/modules/menu_ui" -I "$MOD")
+
+for src in pilot_cine_ei_tool.c pilot_cine_ei.c; do
+    "$CC" "${COMMON[@]}" "${INCS[@]}" -c "$MOD/$src" -o "$TMP/${src%.c}.o"
+done
+
+mkdir -p "$(dirname "$OUT")"
+"$CC" "${LINK[@]}" -Wl,-soname,pilot_cine_ei.so \
+    -o "$OUT" \
+    "$TMP/pilot_cine_ei_tool.o" \
+    "$TMP/pilot_cine_ei.o" \
+    "${LIBS[@]}"
+
+ELF_HEADER="$(readelf -h "$OUT")"
+ELF_DYNAMIC="$(readelf -d "$OUT")"
+ELF_SYMBOLS="$(readelf -sW "$OUT")"
+grep -q AArch64 <<<"$ELF_HEADER"
+if grep -q '(TEXTREL)' <<<"$ELF_DYNAMIC"; then exit 1; fi
+grep -q 'pilot_module_init' <<<"$ELF_SYMBOLS"
+verify=(python3 "$ROOT/tools/verify_module_release.py" cine_ei "$OUT")
+if [[ -v PILOT_RELEASE_TAG ]]; then
+    "${verify[@]}" --release-tag "$PILOT_RELEASE_TAG"
+else
+    "${verify[@]}" --inspect
+fi
+sha256sum "$OUT"
+stat -c 'size_bytes=%s' "$OUT"
