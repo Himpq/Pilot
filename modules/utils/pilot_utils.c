@@ -513,7 +513,8 @@ static void *utils_worker(void *arg)
                (g_desired.sd_speed == g_applied.sd_speed &&
                 g_desired.shutter_off == g_applied.shutter_off &&
                 g_desired.c5_look == g_applied.c5_look &&
-                g_desired.c6_look == g_applied.c6_look)) {
+                g_desired.c6_look == g_applied.c6_look &&
+                g_desired.flex_exposure == g_applied.flex_exposure)) {
             pthread_cond_wait(&g_state_cond, &g_state_lock);
         }
         int do_sd  = (g_desired.sd_speed != g_applied.sd_speed);
