@@ -17,4 +17,5 @@ Compatibility: module ABI 2, Sony ILCE-6700 firmware 2.00. Install by copying th
 | [6k](6k/) | `pilot_6k.so` | 5760×3240 23.976p in-camera recording in the XAVC HS 4K 24p slot | 0.1.0 | — | [6k-v0.1.0](https://github.com/Himpq/Pilot/releases/tag/6k-v0.1.0) |
 | [utils](utils/) | `pilot_utils.so` | FL2 / FL3 Creative Looks, [custom filters](../filters/), SD card speed check bypass and shutter closing at power-off | 0.1.2 | menu_ui (first) | [utils-v0.1.2](https://github.com/Himpq/Pilot/releases/tag/utils-v0.1.2) |
 | [sdb](sdb/) | `pilot_sdb.so` | Sony Debug Bridge for wireless debugging and SD card file transfers | 0.1.0 | menu_ui | — |
+| [grid](grid/) | `pilot_grid.so` | Composition guides for Live View (thirds, golden section, thirds + diagonals, 1:1 frame, 2.39:1 / 2.35:1 bands, centre cross) with an opacity step; drawn through pilot_canvas, patches nothing | 0.1.0 | menu_ui (first), pilot_canvas | — |
 | [sample](sample/) | `pilot_sample.so` | Minimal reference starter template (`PilotSdk` config, bilingual `MenuUI`, model isolation, host test) | 0.1.0 | menu_ui (recommended) | — |
