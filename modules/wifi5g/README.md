@@ -4,7 +4,7 @@
 
 Applicable body: **Sony ILCE-6700 (firmware 2.00)**
 
-Status: **host-tested (139 checks green) · cross-compiled, `-Werror` clean, release verifier passing · verified on hardware (ILCE-6700 firmware 2.00)**
+Status: **host-tested (152 checks green) · cross-compiled, `-Werror` clean, release verifier passing · verified on hardware (ILCE-6700 firmware 2.00)**
 ⚠️ **A no-op on mainland-China bodies**: hardware probing shows that firmware
 does not lock 5 GHz out of the box — see "Hardware verification" below.
 
@@ -103,7 +103,7 @@ Host test (no camera needed):
 ```bash
 cc -std=c11 -O1 -Wall -Wextra -UNDEBUG -I patch -I sdk -I modules/wifi5g \
    modules/wifi5g/tests/test_wifi5g.c -o test_wifi5g && ./test_wifi5g
-# 139 passed, 0 failed
+# 152 passed, 0 failed
 ```
 
 `-UNDEBUG` is mandatory: without it `assert()` is compiled away and the test

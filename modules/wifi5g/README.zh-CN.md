@@ -4,7 +4,7 @@
 
 适用机身：**Sony ILCE-6700（固件 2.00）**
 
-状态：**主机测试通过（139 项检查全绿）· 交叉编译 `-Werror` 零警告、发布校验通过 · 实机验证通过（ILCE-6700 固件 2.00）**
+状态：**主机测试通过（152 项检查全绿）· 交叉编译 `-Werror` 零警告、发布校验通过 · 实机验证通过（ILCE-6700 固件 2.00）**
 ⚠️ **对国行机身是空转**：实机探测表明国行固件出厂就不锁 5 GHz，见下方「实机验证」。
 
 区域版 a6700 的 Wi-Fi 被锁在 2.4 GHz：射频栈查询的区域表只有 2.4 GHz 信道，
@@ -93,7 +93,7 @@ bash ../../toolchain/build_module.sh wifi5g pilot_wifi5g.so \
 ```bash
 cc -std=c11 -O1 -Wall -Wextra -UNDEBUG -I patch -I sdk -I modules/wifi5g \
    modules/wifi5g/tests/test_wifi5g.c -o test_wifi5g && ./test_wifi5g
-# 139 passed, 0 failed
+# 152 passed, 0 failed
 ```
 
 `-UNDEBUG` 是必需的：不加它 `assert()` 会被编译掉，测试会在什么都没检查的情况下
