@@ -49,7 +49,7 @@
   <tr>
     <td width="50%">
       <strong>Photo &amp; Utils</strong><br />
-      <sub><a href="modules/auto_recog/">Auto Subject Recognition</a> · <a href="https://github.com/zhuorantiancheng/a6700-precapture">Pre-Capture (Community)</a> · <a href="modules/pplut_still/">Still PPLUT</a> · <a href="modules/utils/">FL2/FL3 &amp; SD bypass</a> · <a href="filters/">Filters</a></sub>
+      <sub><a href="modules/comp_photo/">Comp Photo</a> · <a href="modules/auto_recog/">Auto Subject Recognition</a> · <a href="https://github.com/zhuorantiancheng/a6700-precapture">Pre-Capture (Community)</a> · <a href="modules/pplut_still/">Still PPLUT</a> · <a href="modules/utils/">FL2/FL3 &amp; SD bypass</a> · <a href="filters/">Filters</a></sub>
     </td>
     <td width="50%">
       <strong>System</strong><br />
