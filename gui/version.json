@@ -1,8 +1,8 @@
 ﻿{
-    "version":  "0.1.2",
-    "release_tag":  "gui-v0.1.2",
-    "download_url":  "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.2/PilotManager-win64.zip",
-    "sha256":  "c61e4bafcaf273f11ee7dc87c1c2f4567ce3a307a501081928bff3dc6f119b18",
-    "size_bytes":  20877110,
-    "notes":  "新增滤镜市场（支持远端目录与预设滤镜下载、可拖拽分屏对比与放大预览、一键安装到 SD 卡）及社区模块 Release 附图展示。"
+    "version":  "0.1.4",
+    "release_tag":  "gui-v0.1.4",
+    "download_url":  "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.4/PilotManager-win64.zip",
+    "sha256":  "c93ee7aa989f44cd19a17531204ac1a403a7992948745d49dd89006403ea5ddc",
+    "size_bytes":  22028810,
+    "notes":  "官方模块按机型筛选、按安装包更新时间排序，补充模块预览图，修复 macOS 下 A6700 多次补丁操作之间的 USB 设备占用与释放问题。"
 }
