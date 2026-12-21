@@ -65,6 +65,11 @@ def verify(path):
         assert read(layout + idx * 0x60 + 0x40, 8) == struct.pack(
             "<II", 0x0207A018, 0x0207A000)
 
+    for layout, idx in ((0x50749F0, 30),):
+        record = layout + idx * 0x60
+        assert string(qword(record + 16)).endswith("SpotFocusGuide")
+        assert read(record + 0x40, 8) == struct.pack("<II", 0x0207A00E, 0x0207A000)
+
     vtable = 0x4A072A8
     assert qword(vtable + 0x140) == 0x19A61B0
     assert qword(vtable + 0x150) == 0x19A78E8
@@ -111,9 +116,10 @@ def verify(path):
         for method in (0x30, 0x40, 0x48, 0x58, 0x88):
             write_qword(vtable + method, method_stub)
         write(widget + 0x1FC, bytes([visible]))
-        geometry = (78, 291, 484, 36) if kind == "LCD" else (60, 307, 520, 36)
+        geometry = (0, 0, 640, 480)
         write(widget + 0x1E8, struct.pack("<4i", *geometry))
-        write(widget + 0x214, struct.pack("<II", 0x0207A018, 0x0207A000))
+        font = 0x0207A018 if payload.isascii() else 0x0207A00E
+        write(widget + 0x214, struct.pack("<II", font, 0x0207A000))
         write(widget + 0x200, struct.pack("<I", 0xFFFFFFFF if use_cstr else 0x02FFFF61))
         write_qword(widget + 0x208, text_address if use_cstr else 0)
         write(widget + 0x520, struct.pack("<I", 0xFFFFFFFF))
@@ -157,8 +163,8 @@ def verify(path):
         elif use_cstr:
             assert cstr_calls == [(widget + 0x7F8, payload)], cstr_calls
             assert not rid_calls
-            assert len(font_calls) == 1 and font_calls[0][1:3] == (
-                0x0207A018, 0x0207A000), font_calls
+            assert len(font_calls) == 1 and len(font_calls[0]) == 6, font_calls
+            assert font_calls[0][1:3] == (font, 0x0207A000), font_calls
         else:
             assert not cstr_calls and rid_calls == [0x02FFFF61]
         print(f"{kind} bytes={len(payload)} visible={visible} cstr={use_cstr}: OK")
@@ -166,6 +172,8 @@ def verify(path):
     for kind in ("LCD", "EVF"):
         run(kind, b"Pilot Ready (3/3)")
         run(kind, "Pilot 文字提示".encode("utf-8"))
+        run(kind, "加载: (8/8)".encode())
+        run(kind, "Desqueeze 已开启".encode())
         run(kind, b"x" * 159)
         run(kind, b"Hidden", visible=0)
         run(kind, b"RID", use_cstr=False)

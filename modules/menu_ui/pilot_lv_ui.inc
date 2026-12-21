@@ -254,7 +254,17 @@ static void *pilot_lv_monitor_thread(void *arg)
         if (loaded >= (uint32_t)total) {
             all_ready = 1;
             char msg[128];
-            if (has_6k) {
+            if (g_menu_lang == PILOT_LANG_ZH) {
+                if (has_6k) {
+                    snprintf(msg, sizeof(msg),
+                             "加载: [6K] (%u/%zu)",
+                             loaded, total);
+                } else {
+                    snprintf(msg, sizeof(msg),
+                             "加载: (%u/%zu)",
+                             loaded, total);
+                }
+            } else if (has_6k) {
                 snprintf(msg, sizeof(msg),
                          "Pilot Ready [6K] (%u/%zu)",
                          loaded, total);
@@ -270,9 +280,15 @@ static void *pilot_lv_monitor_thread(void *arg)
         if (g_lv_cfg_show_progress && loaded != last_loaded) {
             last_loaded = loaded;
             char msg[128];
-            snprintf(msg, sizeof(msg),
-                     "Pilot Loading (%u/%zu)...",
-                     loaded, total);
+            if (g_menu_lang == PILOT_LANG_ZH) {
+                snprintf(msg, sizeof(msg),
+                         "加载中 (%u/%zu)...",
+                         loaded, total);
+            } else {
+                snprintf(msg, sizeof(msg),
+                         "Pilot Loading (%u/%zu)...",
+                         loaded, total);
+            }
             lv_set_banner_internal(msg, 12000u);
         } else if (loaded != last_loaded) {
             last_loaded = loaded;
@@ -282,9 +298,15 @@ static void *pilot_lv_monitor_thread(void *arg)
 
     if (!all_ready) {
         char msg[128];
-        snprintf(msg, sizeof(msg),
-                 "Pilot Loaded (%u/%zu)",
-                 last_loaded ? last_loaded : 1u, total);
+        if (g_menu_lang == PILOT_LANG_ZH) {
+            snprintf(msg, sizeof(msg),
+                     "加载: (%u/%zu)",
+                     last_loaded ? last_loaded : 1u, total);
+        } else {
+            snprintf(msg, sizeof(msg),
+                     "Pilot Loaded (%u/%zu)",
+                     last_loaded ? last_loaded : 1u, total);
+        }
         lv_set_banner_internal(msg, g_lv_cfg_toast_ms);
     }
 

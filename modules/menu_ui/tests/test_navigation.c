@@ -221,8 +221,60 @@ static void *detail_factory(void *buf, void *a1, void *a2, void *a3, uint32_t a4
     return test_ctrl;
 }
 
+static unsigned banner_fonts, banner_positions, banner_clips, banner_strings;
+
+static void banner_font(void *sprite, uint32_t *ids, uint8_t count)
+{
+    assert(sprite && count == 2 && ids[0] == PILOT_LV_TEXT_FONT_RID);
+    ++banner_fonts;
+}
+
+static void banner_pos(void *sprite, const float *xy)
+{
+    assert(sprite && xy[0] == 16.f && xy[1] == 404.f);
+    ++banner_positions;
+}
+
+static void banner_clip(void *sprite, float w, float h)
+{
+    assert(sprite && w > 0.f && w <= 608.f && h == 36.f);
+    ++banner_clips;
+}
+
+static void banner_string(void *sprite, const char *text)
+{
+    assert(sprite && text == g_lv_render_probe->text);
+    ++banner_strings;
+}
+
+static void test_lv_banner(void)
+{
+    const char *messages[] = {"加载: (14/14)", "Cine EI 已开启", "Pilot Ready"};
+    g_lv_set_text_font = banner_font;
+    lv_sprite_pos = banner_pos;
+    lv_sprite_clip = banner_clip;
+    g_orig_set_string_cstr = banner_string;
+    for (unsigned i = 0; i < 3; ++i) {
+        const char *text = messages[i];
+        struct lv_text_render_probe probe = {
+            text, NULL, 0, lv_text_has_non_ascii(text), lv_banner_width(text)
+        };
+        g_lv_render_probe = &probe;
+        pilot_lv_set_string_cstr_hook(&probe, text);
+        assert(probe.sprite == &probe && probe.calls == 1);
+        assert(banner_fonts == (i == 2));
+        assert(banner_positions == i + 1 && banner_clips == i + 1 && banner_strings == i + 1);
+        g_lv_render_probe = NULL;
+    }
+    g_lv_set_text_font = NULL;
+    lv_sprite_pos = NULL;
+    lv_sprite_clip = NULL;
+    g_orig_set_string_cstr = NULL;
+}
+
 int main(void)
 {
+    test_lv_banner();
     void *mapping = mmap(NULL, 0x5000000, PROT_READ | PROT_WRITE | PROT_EXEC,
                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(mapping != MAP_FAILED);

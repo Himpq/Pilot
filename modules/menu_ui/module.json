@@ -1,7 +1,7 @@
 {
   "name": "menu_ui",
   "description": "Pilot entry in the camera custom-settings menu: framework version, module list, enable state, file paths, and integrated UI registry APIs",
-  "version": "0.5.0",
+  "version": "0.5.0-fn60.1.cjk.4",
   "abi": 2,
   "devices": ["a6700", "fx30"],
   "modules": ["pilot_menu_ui.so"],

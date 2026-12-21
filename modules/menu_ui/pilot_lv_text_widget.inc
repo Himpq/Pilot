@@ -32,7 +32,8 @@
 #define LV_TEXT_ARG_COUNT_OFF          0x328u
 #define LV_TEXT_GEOMETRY_OFF           0x18u
 #define LV_TEXT_FONTS_OFF              0x44u
-#define PILOT_LV_TEXT_FONT_RID         0x0207A018u /* native movie recording-time font */
+#define PILOT_LV_TEXT_FONT_RID         0x0207A018u /* native movie recording-time font (ASCII) */
+#define PILOT_LV_TEXT_CJK_FONT_RID     0x0207A00Eu /* small SpotFocusGuide with native six-attribute font */
 #define PILOT_LV_TEXT_DEFAULT_FONT_RID 0x0207A000u
 
 typedef void (*lv_presenter_update_fn)(void *presenter, uint32_t flag);
@@ -57,6 +58,8 @@ struct lv_text_render_probe {
     const char *text;
     void *sprite;
     uint32_t calls;
+    int use_native_font;
+    float width;
 };
 
 struct lv_text_render_state {
@@ -69,22 +72,47 @@ struct lv_text_render_state {
 static lv_presenter_update_fn g_orig_lv_lcd_update;
 static lv_presenter_update_fn g_orig_lv_evf_update;
 static lv_text_set_font_fn g_lv_set_text_font;
+static void (*lv_sprite_pos)(void *, const float *);
+static void (*lv_sprite_clip)(void *, float, float);
+
+/* Keep the canvas host at full size. Only the message sprite is positioned.
+ * The native layout centers inside its clip, so constrain short labels. */
+static float lv_banner_width(const char *text)
+{
+    unsigned w = 12;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if ((*p & 0xc0u) == 0x80u) continue;
+        w += *p >= 0x80u ? 30u : 16u;
+    }
+    return w > 608u ? 608.f : (float)w;
+}
 static pthread_mutex_t g_lv_render_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread struct lv_text_render_probe *g_lv_render_probe;
 static struct lv_text_render_state g_lv_render_states[2];
 static void *g_lv_last_presenter[2];
 
+static int lv_text_has_non_ascii(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; p && *p; ++p) {
+        if (*p >= 0x80u)
+            return 1;
+    }
+    return 0;
+}
+
 static void pilot_lv_set_string_cstr_hook(void *sprite, const char *text)
 {
     struct lv_text_render_probe *probe = g_lv_render_probe;
     if (probe && text == probe->text) {
-        /* This is the font profile used by the original small Pilot banner.
-         * Apply it after the native layout/font setup and before setString.
-         */
-        uint32_t fonts[2] = {
-            PILOT_LV_TEXT_FONT_RID, PILOT_LV_TEXT_DEFAULT_FONT_RID
-        };
-        g_lv_set_text_font(sprite, fonts, 2u);
+        /* view_string has already passed six font attributes to this sprite.
+         * Preserve those language/layout attributes for localized messages. */
+        if (!probe->use_native_font) {
+            uint32_t fonts[2] = { PILOT_LV_TEXT_FONT_RID, PILOT_LV_TEXT_DEFAULT_FONT_RID };
+            g_lv_set_text_font(sprite, fonts, 2u);
+        }
+        const float pos[2] = {16.f, 404.f};
+        lv_sprite_pos(sprite, pos);
+        lv_sprite_clip(sprite, probe->width, 36.f);
         probe->sprite = sprite;
         ++probe->calls;
     }
@@ -280,8 +308,11 @@ static void lv_apply_banner_common(void *presenter, int is_evf)
     *(uint32_t *)(param + LV_TEXT_RID_OFF) = 0xFFFFFFFFu;
     *(const char **)(param + LV_TEXT_CSTR_OFF) = text;
     *(uint32_t *)(param + LV_TEXT_ARG_COUNT_OFF) = 0u;
+    int use_native_font = lv_text_has_non_ascii(text);
+    uint32_t active_font_rid = use_native_font ? PILOT_LV_TEXT_CJK_FONT_RID
+                                               : PILOT_LV_TEXT_FONT_RID;
     memcpy(param + LV_TEXT_GEOMETRY_OFF, geometry, sizeof(*geometry));
-    *(uint32_t *)(param + LV_TEXT_FONTS_OFF) = PILOT_LV_TEXT_FONT_RID;
+    *(uint32_t *)(param + LV_TEXT_FONTS_OFF) = active_font_rid;
     *(uint32_t *)(param + LV_TEXT_FONTS_OFF + 4u) =
         PILOT_LV_TEXT_DEFAULT_FONT_RID;
 
@@ -290,7 +321,7 @@ static void lv_apply_banner_common(void *presenter, int is_evf)
      * BEFORE the widget update draws. */
     lv_canvas_attach(widget, is_evf);
 
-    struct lv_text_render_probe probe = { text, NULL, 0u };
+    struct lv_text_render_probe probe = { text, NULL, 0u, use_native_font, lv_banner_width(text) };
     g_lv_render_probe = &probe;
     ((lv_text_widget_update_fn)widget_vtable[0x150u / 8u])(widget);
     g_lv_render_probe = NULL;
@@ -310,13 +341,15 @@ static void lv_apply_banner_common(void *presenter, int is_evf)
         char message[320];
         snprintf(message, sizeof(message),
                  "PILOT_LV_UI_RENDER kind=%s idx=%u seq=%u cstr_calls=%u "
-                 "bytes=%zu widget=%p sprite=%p xy=%d,%d wh=%d,%d "
-                 "font=0x%x profile=small-left native_rid=0x%x "
+                 "bytes=%zu widget=%p sprite=%p host=%d,%d,%d,%d msg=16,404,%u,36 "
+                 "font=0x%x profile=%s native_fonts=0x%x,0x%x native_rid=0x%x "
                  "native_visible=%u",
                  is_evf ? "EVF" : "LCD", idx, seq, probe.calls,
                  strlen(text), widget, probe.sprite,
                  geometry->x, geometry->y, geometry->width, geometry->height,
-                 PILOT_LV_TEXT_FONT_RID, rid, (unsigned)visible);
+                 (unsigned)probe.width, active_font_rid,
+                 use_native_font ? "small-native6" : "small-left",
+                 native_fonts[0], native_fonts[1], rid, (unsigned)visible);
         ui_log(message);
         state->error = NULL;
     }
@@ -351,7 +384,9 @@ static PilotStatus lv_install_text_render_probe(void)
 {
     g_lv_set_text_font = (lv_text_set_font_fn)dlsym(
         RTLD_DEFAULT, "_ZN2ux6gfxeng10TextSprite7setFontEPjh");
-    if (!g_lv_set_text_font) {
+    lv_sprite_pos = dlsym(RTLD_DEFAULT, "_ZN2ux6gfxeng7Element11setLocalPosERKNS_4core7Vector2E");
+    lv_sprite_clip = dlsym(RTLD_DEFAULT, "_ZN2ux6gfxeng10TextSprite11setClipSizeEff");
+    if (!g_lv_set_text_font || !lv_sprite_pos || !lv_sprite_clip) {
         ui_log("PILOT_LV_UI_ERR stage=small_font_symbol");
         return PILOT_STATUS_NOT_FOUND;
     }
