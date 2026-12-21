@@ -530,8 +530,8 @@
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/comp_photo",
       "releases": "https://github.com/Himpq/Pilot/releases/tag/comp-photo-v0.1.0-test.1",
       "download_url": "https://github.com/Himpq/Pilot/releases/download/comp-photo-v0.1.0-test.1/pilot_comp_photo.so",
-      "size_bytes": 514088,
-      "sha256": "f8d5c0a94fee84862acb6441994dec215e5fa8913c650d3fb0ecb63a7932d03c",
+      "size_bytes": 270216,
+      "sha256": "b340a6b991d88893cfcb1e338260ae52ced6e034c2abf4695088c3f75d81499c",
       "description": "Unified Live ND, Multi-Exposure, and 26MP HDR Merge in one switcher with native Fn menu support. Requires JPEG or RAW+JPEG.",
       "i18n": {
         "zh-CN": {
