@@ -11,10 +11,12 @@
  *   1. SD Card Speed Limit Bypass (libmpr.so 20B MPR-only patch)
  *   2. Shutter Close on Off & Silent Linkage
  *   3. FL2 / FL3 + SD Card Color Filter (.bin) Hot-Swap
+ *   4. Flexible Exposure Mode (independent Auto/Manual for Iris / Shutter / ISO)
  */
 
 #define _GNU_SOURCE
 #include "pilot_utils.h"
+#include "util_flex_exposure.h"
 #include "pilot_mod_util.h"
 #include "pilot_pm_hook.h"
 #include "pilot_sdk.h"
@@ -35,6 +37,7 @@ struct utils_config {
     int shutter_off;
     int c5_look;
     int c6_look;
+    int flex_exposure;
 };
 
 static const PilotConfigInt k_utils_config_fields[] = {
@@ -42,6 +45,7 @@ static const PilotConfigInt k_utils_config_fields[] = {
     PILOT_CONFIG_INT(struct utils_config, shutter_off, 0, 0, 1),
     PILOT_CONFIG_INT(struct utils_config, c5_look,     0, 0, 15),
     PILOT_CONFIG_INT(struct utils_config, c6_look,     0, 0, 15),
+    PILOT_CONFIG_INT(struct utils_config, flex_exposure, 0, 0, 1),
 };
 
 static const PilotConfigSchema k_utils_config_schema =
@@ -57,8 +61,8 @@ static pthread_cond_t  g_state_cond   = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t g_fl23_op_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int g_started = 0;
-static struct utils_config g_desired = { 0, 0, 0, 0 };
-static struct utils_config g_applied = { 0, 0, 0, 0 };
+static struct utils_config g_desired = { 0, 0, 0, 0, 0 };
+static struct utils_config g_applied = { 0, 0, 0, 0, 0 };
 
 static PilotPmHub *g_pm_hub       = NULL;
 static int         g_pm_handle    = -1;
@@ -128,6 +132,17 @@ static void on_c6_look_change(PilotUiOption *opt, void *user)
     save_config(&snap);
 }
 
+static void on_flex_exposure_change(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    pthread_mutex_lock(&g_state_lock);
+    g_desired.flex_exposure = opt->value ? 1 : 0;
+    struct utils_config snap = g_desired;
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
+    save_config(&snap);
+}
+
 static PilotUiOption g_utils_options[] = {
     {
         .label     = "SD Speed Bypass",
@@ -156,6 +171,12 @@ static PilotUiOption g_utils_options[] = {
         .on_change = on_c6_look_change,
         .fn_id     = 2,
         .fn_setup_rid = FL23_RID_C6_SHORT,
+    },
+    {
+        .label     = "Flexible Exposure",
+        .kind      = PILOT_UI_OPT_BOOL,
+        .value     = 0,
+        .on_change = on_flex_exposure_change,
     },
 };
 
@@ -187,6 +208,10 @@ static int run_tool_transition(const PilotUtilTool *tool,
         } else if (tool == &g_util_fl23) {
             utils_toast(ok ? (enable ? ui->toast_fl23_on : ui->toast_fl23_off)
                            : ui->toast_fl23_err,
+                        ok ? 2500u : 3500u);
+        } else if (tool == &g_util_flex_exposure) {
+            utils_toast(ok ? (enable ? ui->toast_flex_on : ui->toast_flex_off)
+                           : ui->toast_flex_err,
                         ok ? 2500u : 3500u);
         }
     }
@@ -398,7 +423,7 @@ static void *utils_worker(void *arg)
 
     int refresh_on_boot = 0;
     /* 2. Apply appFw.so runtime patches once engine_manager finishes support initialization. */
-    if (boot_cfg.shutter_off || boot_cfg.c5_look || boot_cfg.c6_look) {
+    if (boot_cfg.shutter_off || boot_cfg.c5_look || boot_cfg.c6_look || boot_cfg.flex_exposure) {
         int ready = pilot_pm_wait_appfw_ready(150u, 100u, g_pm_hub);
         if (boot_cfg.shutter_off) {
             int ok = ready ? run_tool_transition(&g_util_shutter_off, 1, "boot", 0) : 0;
@@ -413,6 +438,21 @@ static void *utils_worker(void *arg)
             pthread_mutex_unlock(&g_state_lock);
             if (ok)
                 fl23_refresh_lv(g_api);
+        }
+        if (boot_cfg.flex_exposure) {
+            /* Same engine_manager gate as shutter_off: the live support map
+             * is empty until it finishes building, and the patch would then
+             * find no sites to flip. */
+            int ok = ready ? run_tool_transition(&g_util_flex_exposure, 1, "boot", 0) : 0;
+            if (!ready)
+                pm_emit_log(g_api, "UTILS_flex_exposure trigger=boot skip=ENGINE_NOT_READY_TIMEOUT");
+            pthread_mutex_lock(&g_state_lock);
+            g_applied.flex_exposure = ok ? 1 : 0;
+            if (!ok) {
+                g_desired.flex_exposure = 0;
+                g_utils_options[4].value = 0;
+            }
+            pthread_mutex_unlock(&g_state_lock);
         }
         if (boot_cfg.c5_look || boot_cfg.c6_look) {
             pthread_mutex_lock(&g_fl23_op_lock);
@@ -484,6 +524,8 @@ static void *utils_worker(void *arg)
                       g_desired.c6_look != g_applied.c6_look);
         int want_c5 = g_desired.c5_look;
         int want_c6 = g_desired.c6_look;
+        int do_fx  = (g_desired.flex_exposure != g_applied.flex_exposure);
+        int want_fx = g_desired.flex_exposure;
         pthread_mutex_unlock(&g_state_lock);
 
         if (do_sd)
@@ -492,6 +534,8 @@ static void *utils_worker(void *arg)
             handle_menu_toggle(&g_util_shutter_off, want_sh, &g_desired.shutter_off, &g_applied.shutter_off, &g_utils_options[1]);
         if (do_fl)
             handle_menu_looks(want_c5, want_c6);
+        if (do_fx)
+            handle_menu_toggle(&g_util_flex_exposure, want_fx, &g_desired.flex_exposure, &g_applied.flex_exposure, &g_utils_options[4]);
     }
     return NULL;
 }
@@ -530,6 +574,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
     g_utils_options[1].value = g_desired.shutter_off;
     g_utils_options[2].value = g_desired.c5_look;
     g_utils_options[3].value = g_desired.c6_look;
+    g_utils_options[4].value = g_desired.flex_exposure;
     save_config(&g_desired);
 
     const PilotUiMenuSpec menu_spec = {
@@ -545,9 +590,10 @@ PilotStatus pilot_module_init(const PilotApi *api)
     if (ust != PILOT_STATUS_OK) {
         snprintf(msg, sizeof(msg), "UTILS_MENU_REG_FAIL status=%d", (int)ust);
     } else {
-        snprintf(msg, sizeof(msg), "UTILS_MENU_READY sd=%d sht=%d c5=%d c6=%d n=%zu",
+        snprintf(msg, sizeof(msg), "UTILS_MENU_READY sd=%d sht=%d c5=%d c6=%d flex=%d n=%zu",
                  g_desired.sd_speed, g_desired.shutter_off,
-                 g_desired.c5_look, g_desired.c6_look, choice_cnt);
+                 g_desired.c5_look, g_desired.c6_look,
+                 g_desired.flex_exposure, choice_cnt);
     }
     pm_emit_log(api, msg);
     pthread_mutex_unlock(&g_init_lock);

@@ -17,6 +17,16 @@
    - 纯 RAM 注入 AP（`appFw.so + 0x34E5604` 112 B）、CP（48 段 4,456 B）与色彩单元（`0x016F1094` / `0x016F3594`）；自动识别已固化态。
    - 支持从 `SD:/pilot/modules/pilot_utils/` 读取 `unit01.bin`（8,192 B）、`unit0d.bin`（28,672 B）和 `gamma.bin`（2,304 B，仅纯 LUT 数据区）进行热替换，关闭时精准恢复应用前状态。
    - 在 Utils 菜单中提供 `Custom 5+ST` 与 `Custom 6+ST` 两个选项，可分别选择 `Off`、`FL2`、`FL3` 或 `SD:/pilot/modules/pilot_utils/filters.json` 中 `"filters"` 数组定义的自定义滤镜，并自动将滤镜 `"name"` 注入相机创意外观菜单标题。
+4. **灵活曝光模式（`flex_exposure`）**
+   - 放开 FX30 的「灵活曝光模式」菜单组：光圈 / 快门 / ISO 可各自独立设为自动或手动。
+   - a6700 固件已完整实现该功能，只是把本机身标记为「不支持」从而隐藏了菜单项；本工具在 RAM 中翻转该标记。
+   - **100% 运行时 RAM 补丁**：不写 `/usr/lib/appFw.so`、`/cp/cpapp-b.bin`、WBI 或 `/setting/`。拔电池约 10 秒即回到原厂状态，菜单开关可逐字节还原。
+   - **不改可执行代码**，只翻转数据字节；三组补丁在任何写入前都逐字节校验，任一校验失败则整体放弃、零写入：
+     - 4 处 `.rodata` 机型可用性初始化字节（`0x00 → 0x01`），每处由前 4 字节的所属 PID 守卫
+     - 13 处 `.data.rel.ro` 菜单权限字节（`0x00 → 0x01`），**按单字节写入**，不会波及相邻权限标志
+     - 实时 support map 位（PID `0x497` / `0x50c` / `0x50d` / `0x50e`）+ 16 组禁止计数/标志对（计数仅在归零时才清标志，避免 `exclusion_manager` 下溢）
+   - 开机自动应用需等待 `engine_manager` 完成 support map 初始化（约 15 秒），否则 map 仍为空、菜单不会出现。
+   - ⚠️ **许可证**：`util_flex_exposure.c` / `.h` 为 **GPL-3.0-only**（偏移源自三个 GPL-3.0 项目），而 utils 其余文件为 MIT。GPL-3.0 不能并入 MIT 作品，因此这两个文件保留原 SPDX 标识，**是否接受由上游决定** —— 详见文件头的 LICENSE NOTE 与 PR #61。
 
 ## 创意外观设置说明
 

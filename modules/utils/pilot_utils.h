@@ -36,6 +36,11 @@ typedef struct PilotUtilTool {
 extern const PilotUtilTool g_util_sd_speed;
 extern const PilotUtilTool g_util_shutter_off;
 extern const PilotUtilTool g_util_fl23;
+/* Flexible Exposure lives in util_flex_exposure.{c,h} (GPL-3.0-only, see the
+ * license note in that file). Its descriptor is declared there rather than
+ * here, to keep the GPL boundary explicit; pilot_utils.c includes that
+ * header to reach it. */
+extern const PilotUtilTool g_util_flex_exposure;
 
 /* Native Creative Look short labels shared by FL23 and Fn setup. */
 #define FL23_RID_C5_SHORT  0x020006BFu

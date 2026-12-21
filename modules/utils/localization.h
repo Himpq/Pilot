@@ -22,6 +22,10 @@ typedef struct UtilsStrings {
     const char *toast_fl23_on;
     const char *toast_fl23_off;
     const char *toast_fl23_err;
+    const char *opt_flex_exposure;
+    const char *toast_flex_on;
+    const char *toast_flex_off;
+    const char *toast_flex_err;
 } UtilsStrings;
 
 static const UtilsStrings k_utils_strings[2] = {
@@ -38,6 +42,10 @@ static const UtilsStrings k_utils_strings[2] = {
         .toast_fl23_on     = "FL2/3 Look: ON",
         .toast_fl23_off    = "FL2/3 Look: OFF",
         .toast_fl23_err    = "FL2/3 Look: Failed",
+        .opt_flex_exposure = "Flexible Exposure",
+        .toast_flex_on     = "Flexible Exposure: ON",
+        .toast_flex_off    = "Flexible Exposure: OFF",
+        .toast_flex_err    = "Flexible Exposure: Failed",
     },
     [PILOT_UI_LANG_ZH] = {
         .opt_sd_speed      = "绕过 SD 卡速限制",
@@ -52,6 +60,13 @@ static const UtilsStrings k_utils_strings[2] = {
         .toast_fl23_on     = "FL2/3 Look: ON",
         .toast_fl23_off    = "FL2/3 Look: OFF",
         .toast_fl23_err    = "FL2/3 Look: Failed",
+        .opt_flex_exposure = "灵活曝光模式",
+        /* toast_* stays ASCII in both languages: menu_ui's banner font
+         * (RID 0x0207A018) carries digits and Latin only, so CJK would draw
+         * as tofu boxes. See Pilot issue #65. */
+        .toast_flex_on     = "Flexible Exposure: ON",
+        .toast_flex_off    = "Flexible Exposure: OFF",
+        .toast_flex_err    = "Flexible Exposure: Failed",
     },
 };
 
@@ -61,23 +76,25 @@ static inline const UtilsStrings *utils_ui_str(void)
     return &k_utils_strings[(lang == PILOT_UI_LANG_ZH) ? PILOT_UI_LANG_ZH : PILOT_UI_LANG_EN];
 }
 
-static const PilotUiOptionText k_utils_texts_en[4] = {
+static const PilotUiOptionText k_utils_texts_en[5] = {
     { .label = "SD Speed Bypass" },
     { .label = "Shutter Close on Off" },
     { .label = "Custom 5+ST" },
     { .label = "Custom 6+ST" },
+    { .label = "Flexible Exposure" },
 };
 
-static const PilotUiOptionText k_utils_texts_zh[4] = {
+static const PilotUiOptionText k_utils_texts_zh[5] = {
     { .label = "绕过 SD 卡速限制" },
     { .label = "关机快门帘与静音联动" },
     { .label = "Custom 5+ST 滤镜" },
     { .label = "Custom 6+ST 滤镜" },
+    { .label = "灵活曝光模式" },
 };
 
 static const PilotUiLangTexts k_utils_langs[] = {
-    { .language = "en", .items = k_utils_texts_en, .item_count = 4u },
-    { .language = "zh", .items = k_utils_texts_zh, .item_count = 4u },
+    { .language = "en", .items = k_utils_texts_en, .item_count = 5u },
+    { .language = "zh", .items = k_utils_texts_zh, .item_count = 5u },
 };
 
 #endif /* PILOT_UTILS_LOCALIZATION_H */
