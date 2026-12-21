@@ -74,7 +74,7 @@ type PageId =
   | "settings";
 type CommunityTab = "official" | "community" | "ports";
 
-const APP_VERSION = "0.1.3";
+const APP_VERSION = "0.1.4";
 const PILOT_REPO_URL = "https://github.com/Himpq/Pilot";
 
 const BUILD_STACK = [
