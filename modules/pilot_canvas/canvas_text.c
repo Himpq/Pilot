@@ -7,6 +7,7 @@
 
 #define PILOT_CANVAS_MAX_TEXTS      8u
 #define PILOT_TEXT_FONT_RID         0x0207A018u
+#define PILOT_TEXT_CJK_FONT_RID     0x0207A02Bu
 #define PILOT_TEXT_DEFAULT_FONT_RID 0x0207A000u
 
 struct canvas_text_slot {
@@ -371,6 +372,15 @@ PilotStatus pilot_canvas_set_text_suppressed_v1(int suppressed)
     return PILOT_STATUS_OK;
 }
 
+static int text_has_non_ascii(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; p && *p; ++p) {
+        if (*p >= 0x80u)
+            return 1;
+    }
+    return 0;
+}
+
 void canvas_sync_texts(void *widget, u32 disp)
 {
     if (!widget || disp >= PILOT_DISPLAY_COUNT || !g_sym.text_ctor ||
@@ -380,8 +390,11 @@ void canvas_sync_texts(void *widget, u32 disp)
         return;
 
     u64 now = canvas_now_ms();
-    static const u32 fonts[2] = {
+    static const u32 fonts_ascii[2] = {
         PILOT_TEXT_FONT_RID, PILOT_TEXT_DEFAULT_FONT_RID
+    };
+    static const u32 fonts_cjk[2] = {
+        PILOT_TEXT_CJK_FONT_RID, PILOT_TEXT_DEFAULT_FONT_RID
     };
 
     pthread_mutex_lock(&g_text_lock);
@@ -433,14 +446,15 @@ void canvas_sync_texts(void *widget, u32 disp)
                 g_sym.node_set_clip_pos(mls, 0.0f, 0.0f);
             if (g_sym.text_set_clip_size)
                 g_sym.text_set_clip_size(mls, (float)s->w, (float)s->h);
+            const u32 *fonts = text_has_non_ascii(s->text) ? fonts_cjk : fonts_ascii;
             g_sym.text_set_font(mls, fonts, 2u);
             g_sym.text_set_string(mls, s->text);
             g_sym.text_draw(mls);
             if (g_sym.text_freeze)
                 g_sym.text_freeze(mls);
             g_sym.elem_set_visible(mls, true);
-            mlogf("CANVAS_TEXT_DRAW disp=%u slot=%u tag=%s xy=%d,%d wh=%d,%d",
-                  disp, i, s->tag, s->x, s->y, s->w, s->h);
+            mlogf("CANVAS_TEXT_DRAW disp=%u slot=%u tag=%s xy=%d,%d wh=%d,%d font=0x%x bytes=%zu",
+                  disp, i, s->tag, s->x, s->y, s->w, s->h, fonts[0], strlen(s->text));
         }
         s->dirty[disp] = 0;
     }

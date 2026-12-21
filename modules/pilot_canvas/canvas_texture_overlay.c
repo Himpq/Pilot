@@ -38,6 +38,7 @@ typedef struct {
     u16 image_width, image_height;
     u32 image_id;
     u64 uploaded_generation;
+    int first_submit;
 } CanvasTextureLayer;
 
 static pthread_mutex_t g_tex_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -175,6 +176,8 @@ static void tex_on_render(PilotPanel *panel, PilotCanvas *c)
         canvas_scope_trace_end("scope_tex_upload", start_us, cpu_us, (int)src_w * src_h * 2);
     }
     u32 res_id = layer->image_id;
+    PilotCanvasLayer first = layer->first_submit ? layer->handle : 0;
+    layer->first_submit = 0;
     pthread_mutex_unlock(&g_tex_lock);
 
     const uint64_t submit_start = layer == &g_scope_layer ? canvas_scope_trace_begin() : 0;
@@ -190,16 +193,9 @@ static void tex_on_render(PilotPanel *panel, PilotCanvas *c)
     c->rect_count = 1u;
     g_sym.sprite_set_count(c->sprite, 1u);
     canvas_scope_trace_end("scope_tex_submit", submit_start, submit_cpu, set_rc == 0 ? 1 : set_rc);
-    (void)set_rc;
-}
-
-static int tex_wants_canvas(PilotPanel *panel)
-{
-    CanvasTextureLayer *layer = canvas_panel_user_data(panel);
-    pthread_mutex_lock(&g_tex_lock);
-    int active = layer->active;
-    pthread_mutex_unlock(&g_tex_lock);
-    return active;
+    if (first)
+        mlogf("CANVAS_LAYER_FIRST handle=%u gen=%llu size=%ux%u set_rc=%d",
+              (unsigned)first, (unsigned long long)gen, src_w, src_h, set_rc);
 }
 
 void canvas_scope_texture_init(PilotPanel *anchor)
@@ -216,12 +212,14 @@ void canvas_scope_texture_init(PilotPanel *anchor)
         mlog("SCOPE_TEXTURE panel registration failed");
 }
 
-static void tex_register(CanvasTextureLayer *layer, const char *id, int lazy)
+static void tex_register(CanvasTextureLayer *layer, const char *id, int owned)
 {
     PilotPanelDesc desc = {
         .id = id, .w = CANVAS_SCREEN_W, .h = CANVAS_SCREEN_H, .rear_lcd_overlay = 1,
-        .user_data = layer, .wants_canvas = lazy ? tex_wants_canvas : NULL, .on_render = tex_on_render,
-        .sprite_rect_capacity = lazy ? 1u : 0u,
+        /* Bind the one-rect sprite during the first host attach. A dirty-frame
+         * flush cannot create it; image and pixel storage stay on demand. */
+        .user_data = layer, .on_render = tex_on_render,
+        .sprite_rect_capacity = owned ? 1u : 0u,
     };
     PilotPanel *panel = canvas_panel_register(&desc);
     pthread_mutex_lock(&g_tex_lock);
@@ -270,6 +268,7 @@ static PilotStatus shared_create(PilotCanvasLayer *out)
             continue;
         }
         layer->handle = ++g_next_handle;
+        layer->first_submit = 1;
         *out = layer->handle;
         status = PILOT_STATUS_OK;
         break;
