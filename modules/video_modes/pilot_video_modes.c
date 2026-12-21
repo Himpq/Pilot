@@ -50,7 +50,7 @@
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
 
-PILOT_MODULE_META("video_modes", "0.1.5-fn60.1", "pm_hub=1")
+PILOT_MODULE_META("video_modes", "0.1.5-hs50.2", "pm_hub=1,hs50=150/250/300")
 
 #include "stock_boot_diagnostic.h"
 #include "og_lifecycle.h"
@@ -718,6 +718,12 @@ static uintptr_t setting_write_hook(void *ctx, u32 sid, void *avail, void *val_p
                         safe = movie_clamp_rate(mode, pal, fmt, orig);
                     } else if (sid == VMOD_SID_HS_QUAL_50P && mode == VMODE_6K) {
                         safe = movie_target_6k_quality(VMOD_RATE_50P, orig);
+                        if (g_api && pal) {
+                            char msg[96];
+                            snprintf(msg, sizeof(msg), "VMOD_HS50 setting=%u selected=%u target_mbps=%u",
+                                     orig, safe, safe == 21u ? 250u : safe == 26u ? 300u : 150u);
+                            pm_emit_log(g_api, msg);
+                        }
                     } else if (sid == VMOD_SID_HS_QUAL_24P &&
                                (mode == VMODE_6K || mode == VMODE_OG57K)) {
                         safe = movie_target_6k_quality(VMOD_RATE_24P, orig);
@@ -1813,7 +1819,9 @@ done:;
  *  stays stock 4K because 6K 4:2:2 (~44.5 MiB/frame) exceeds CP 0x57F parent
  *  pool (71 MiB for 2 slots).
  * ========================================================================= */
-static const char *apply_6k_ap(int enable) {
+#include "hs50_bitrate.h"
+
+static const char *apply_6k_ap(int enable, int pal) {
     u64 base = pm_find_so_base("libmpr.so");
     if (!base) return "LIBMPR_NOT_FOUND";
     static const u8 dim_4k[4] = {0x00, 0x0F, 0x70, 0x08};
@@ -1851,10 +1859,12 @@ static const char *apply_6k_ap(int enable) {
         if (strcmp(rc, "APPLY_OK") != 0) return rc;
         ++found;
     }
-    return found == 9u ? "APPLY_OK" : "6K_WRITER_SITE_COUNT";
+    if (found != 9u) return "6K_WRITER_SITE_COUNT";
+    if (enable && !pal) return "APPLY_OK";
+    return apply_hs50_bitrate(base, enable);
 }
 
-static const char *apply_6k_avcam(int enable) {
+static const char *apply_6k_avcam(int enable, int pal) {
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd < 0) return "DEVMEM_OPEN_FAIL";
     u8 cc_buf[CC_ROW_LEN], es_buf[ES_ROW_LEN];
@@ -1881,6 +1891,19 @@ static const char *apply_6k_avcam(int enable) {
                 pread(fd, es_buf, ES_ROW_LEN, (off_t)(AVCAM_BASE_PHYS + p->src_es_off)) != ES_ROW_LEN) {
                 close(fd); return "AVCAM_SRC_RD_FAIL";
             }
+            if (pal && (p->src_cc_off == 0x3A2A78u || p->src_cc_off == 0x3A7938u ||
+                        p->src_cc_off == 0x3A43C8u)) {
+                int ok = set_hs50_rows(p->src_cc_off, cc_buf, es_buf);
+                char msg[192];
+                snprintf(msg, sizeof(msg),
+                         "VMOD_HS50_ES dst=%x ok=%d cc=%u es=%u target=%u/%u hrd=%u/%u cpb=%u/%u",
+                         p->dst_es_off, ok, pm_rd_u32(cc_buf, 0x10), pm_rd_u32(es_buf, 0x14),
+                         pm_rd_u32(es_buf, 0xac), pm_rd_u32(es_buf, 0xb0),
+                         pm_rd_u32(es_buf, 0xb4), pm_rd_u32(es_buf, 0xb8),
+                         pm_rd_u32(es_buf, 0xbc), pm_rd_u32(es_buf, 0xc0));
+                pm_emit_log(g_api, msg);
+                if (!ok) { close(fd); return "HS50_SOURCE_RATE_MISMATCH"; }
+            }
             pm_wr_u32(cc_buf, 0x28u, p->dst_id);
             pm_wr_u32(cc_buf, 0x38u, 2u);
             pm_wr_u32(cc_buf, 0x3Cu, 8u);
@@ -1898,15 +1921,14 @@ static const char *apply_6k_avcam(int enable) {
             pm_wr_u16(es_buf, 0x8Au, (u16)TARGET_6K_W);
             pm_wr_u16(es_buf, 0x8Cu, (u16)TARGET_6K_H);
             es_buf[0x97u] = 1u; es_buf[0x9Eu] = 0xB7u;
-            {
-                /* Higher RC bitrates for 6K 4:2:0: 300M (100M slot), 200M (50M), 140M (30M), 350M (50p) */
-                static const u32 kRc6k[4][6] = {
+            if (i < 12u) {
+                /* Only the 24/25/30p rows use the legacy RC tiers. */
+                static const u32 kRc6k[3][6] = {
                     { 2u, 0x0011e1a2u, 9u, 0x00002886u, 7u, 0x0002887eu }, /* 300M / 340M / 1360M */
                     { 8u, 0x00002fafu, 8u, 0x0000374fu, 6u, 0x00037501u }, /* 200M / 232M / 928M  */
                     { 8u, 0x0000215fu, 8u, 0x00002813u, 6u, 0x0002813fu }, /* 140M / 168M / 672M  */
-                    { 1u, 0x0029ac5du, 9u, 0x00002e7du, 7u, 0x0002e7dfu }, /* 350M / 390M / 1560M */
                 };
-                u32 tier = (i >= 12u) ? 3u : (i / 3u == 1u) ? 1u : (i / 3u == 3u) ? 2u : 0u;
+                u32 tier = (i / 3u == 1u) ? 1u : (i / 3u == 3u) ? 2u : 0u;
                 for (u32 k = 0; k < 6u; ++k)
                     pm_wr_u32(es_buf, 0xACu + k * 4u, kRc6k[tier][k]);
             }
@@ -2021,11 +2043,17 @@ static const char *apply_6k_cp(const PilotApi *api, int enable) {
 }
 
 static int run_6k(const PilotApi *api, int enable) {
-    const char *ap = apply_6k_ap(enable);
-    const char *av = strcmp(ap, "APPLY_OK") == 0 ? apply_6k_avcam(enable) : "SKIP";
+    u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    u32 pal = enable && appfw ? read_movie_setting(appfw, VMOD_REGION_GETTER_OFF) : 0;
+    if (enable && (!appfw || pal > 1u)) {
+        pm_emit_log(api, "VMOD_6K REGION_UNAVAILABLE");
+        return 0;
+    }
+    const char *ap = apply_6k_ap(enable, pal);
+    const char *av = strcmp(ap, "APPLY_OK") == 0 ? apply_6k_avcam(enable, pal) : "SKIP";
     const char *cp = strcmp(av, "APPLY_OK") == 0 ? apply_6k_cp(api, enable) : "SKIP";
     char line[192];
-    snprintf(line, sizeof(line), "VMOD_6K en=%d ap=%s av=%s cp=%s", enable, ap, av, cp);
+    snprintf(line, sizeof(line), "VMOD_6K en=%d hs50=%u ap=%s av=%s cp=%s", enable, pal, ap, av, cp);
     pm_emit_log(api, line);
     int ok_ap = strcmp(ap, "APPLY_OK") == 0;
     int ok = ok_ap && (strcmp(av, "APPLY_OK") == 0) && (strcmp(cp, "APPLY_OK") == 0);
@@ -2553,6 +2581,13 @@ static int apply_movie_settings(const PilotApi *api, int mode, int *restore_ok) 
  *  Dynamic Native UI File Format Label Overrides
  * ========================================================================= */
 static void update_format_labels(int mode) {
+    u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    int hs50 = mode == VMODE_6K && appfw &&
+        read_movie_setting(appfw, VMOD_REGION_GETTER_OFF) == 1u;
+    (void)pilot_ui_set_rid_override(0x02008326u, hs50 ? "250M 4:2:0 10bit" : NULL);
+    (void)pilot_ui_set_rid_override(0x020089DAu, hs50 ? "250M" : NULL);
+    (void)pilot_ui_set_rid_override(0x02008B68u, hs50 ? "300M 4:2:0 10bit" : NULL);
+    (void)pilot_ui_set_rid_override(0x02008F4Du, hs50 ? "300M" : NULL);
     if (native_fmt_ext_active())
         mode = VMODE_STOCK;
     if (mode == VMODE_6K) {
