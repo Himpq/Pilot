@@ -43,7 +43,8 @@
             "zh-CN": "请与 Menu UI v0.5.0 配套更新以使用内嵌 UI 注册表接口。"
           }
         }
-      }
+      },
+      "updated_at": "2026-12-19T14:51:51Z"
     },
     {
       "id": "video_modes",
@@ -80,7 +81,8 @@
             "zh-CN": "同时使用两个模块时，请配套更新，共用休眠和唤醒管理。"
           }
         }
-      }
+      },
+      "updated_at": "2026-12-17T08:36:30Z"
     },
     {
       "id": "pilot_canvas",
@@ -124,7 +126,8 @@
             "zh-CN": "请与 Pilot Canvas v0.5.0 配套更新以使用共享纹理层接口。"
           }
         }
-      }
+      },
+      "updated_at": "2026-12-19T14:51:55Z"
     },
     {
       "id": "sigma_ui",
@@ -169,7 +172,8 @@
             "zh-CN": "需要配套更新至 Pilot Canvas v0.5.0。"
           }
         }
-      }
+      },
+      "updated_at": "2026-12-19T14:51:58Z"
     },
     {
       "id": "menu_ui_a7c2",
@@ -195,7 +199,8 @@
           "name": "机身菜单入口 (Menu UI · A7C II)",
           "description": "A7C II (FW 2.01) 自定义设置菜单 Pilot 入口，内嵌 UI 注册表、模块枚举、slot-43 LiveView 宿主与中英语言切换"
         }
-      }
+      },
+      "updated_at": "2026-12-19T17:40:09Z"
     },
     {
       "id": "pilot_canvas_a7c2",
@@ -223,7 +228,8 @@
           "name": "实时监看画布 (Pilot Canvas · A7C II)",
           "description": "A7C II (FW 2.01) 原生实时取景绘制引擎，支持共享纹理层、UI 线程回调与实时示波器叠层组件"
         }
-      }
+      },
+      "updated_at": "2026-12-19T17:40:11Z"
     },
     {
       "id": "sigma_ui_a7c2",
@@ -252,7 +258,8 @@
           "name": "自定义快捷菜单 (SigmaUI · A7C II)",
           "description": "A7C II (FW 2.01) 自绘快捷浮层与全屏 Live UI 大菜单（含同步隐藏 HUD、中英双语、6 种呼出方式）"
         }
-      }
+      },
+      "updated_at": "2026-12-19T17:40:13Z"
     },
     {
       "id": "handheld_assist",
@@ -281,7 +288,8 @@
           "name": "手持防抖指示框 (Handheld IBIS Assist)",
           "description": "索尼 ILCE-6700 (FW 2.00) 类奥林巴斯手持防抖实时指示框：只读 CP 霍尔传感器遥测、零 CP 补丁、60 Hz 阻尼三色安全区 HUD"
         }
-      }
+      },
+      "updated_at": "2026-12-08T17:09:33Z"
     },
     {
       "id": "desqueeze",
@@ -309,7 +317,8 @@
           "name": "变形宽银幕反挤压 (De-Squeeze)",
           "description": "硬件 VDF 实时取景反挤压：7 档倍率 × 16:9 / 片门全开，支持 LCD / EVF / HDMI 独立开关"
         }
-      }
+      },
+      "updated_at": "2026-11-27T13:54:56Z"
     },
     {
       "id": "shutter_angle",
@@ -337,7 +346,8 @@
           "name": "快门角度 (Shutter Angle)",
           "description": "视频与 S&Q 模式真快门角度显示与拨轮控制：支持电影档 / 5° / 15° 步进、切帧率自动重算及自动曝光角度实时显示"
         }
-      }
+      },
+      "updated_at": "2026-12-06T05:50:10Z"
     },
     {
       "id": "pplut_still",
@@ -365,7 +375,8 @@
           "name": "拍照 PP LUT (PP LUT Still)",
           "description": "在静态拍照模式下启用图片配置文件 LUT，支持成片与实时取景独立控制"
         }
-      }
+      },
+      "updated_at": "2026-12-04T19:11:56Z"
     },
     {
       "id": "live_nd",
@@ -394,7 +405,8 @@
           "name": "实时 ND (Live ND)",
           "description": "机内多帧合成实时 ND / 手持防抖 ND / 光轨星轨 (Max)：支持 4 / 8 / 16 / 32 张连拍合成、等效快门角标与即时语言切换"
         }
-      }
+      },
+      "updated_at": "2026-12-11T18:16:58Z"
     },
     {
       "id": "sdb",
@@ -444,7 +456,8 @@
           "name": "6K 内录 (6K Recording)",
           "description": "通过 XAVC HS 4K 24p 档位实现 5760×3240 23.976p 机内录制"
         }
-      }
+      },
+      "updated_at": "2026-11-22T15:08:11Z"
     },
     {
       "id": "utils",
@@ -481,7 +494,8 @@
             "zh-CN": "同时使用两个模块时，请配套更新，共用休眠和唤醒管理。"
           }
         }
-      }
+      },
+      "updated_at": "2026-12-17T10:35:41Z"
     },
     {
       "id": "auto_recog",
@@ -509,7 +523,8 @@
           "name": "自动主体识别 (Auto Subject Recognition)",
           "description": "基于原厂 Adam NPU 实现 6 类主体（人/动物/鸟/昆虫/车/飞机）自动识别切换，零外部权重单文件即装即用，支持半按快门/AF-ON 省电模式与 OSD 提示开关"
         }
-      }
+      },
+      "updated_at": "2026-12-19T18:16:23Z"
     },
     {
       "id": "comp_photo",
@@ -538,7 +553,8 @@
           "name": "计算摄影 (Comp Photo)",
           "description": "统一整合 Live ND、多重曝光与 26MP HDR 合成，支持原厂 Fn 菜单绑定（需 JPEG 或 RAW+JPEG，勿与独立模块同时启用）"
         }
-      }
+      },
+      "updated_at": "2026-12-21T12:45:46Z"
     }
   ]
 }

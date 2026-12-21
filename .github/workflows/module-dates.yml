@@ -1,0 +1,31 @@
+name: Sync module update dates
+on:
+  push:
+    branches: [main]
+    paths: [modules/modules.json]
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: sync-module-dates
+
+jobs:
+  sync:
+    if: github.repository == 'Himpq/Pilot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: python3 tools/sync_module_dates.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: |
+          git diff --quiet -- modules/modules.json && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore(index): sync module asset update dates' -- modules/modules.json
+          git push origin HEAD:main
