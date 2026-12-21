@@ -76,6 +76,25 @@
       "status": "stable",
       "description": "SD card speed-limit bypass: patches the single libmpr.so media-transfer-rate gatekeeper (20-byte entry at 0x0E3F0C) in RAM so XAVC S-I All-Intra and other high-rate formats record on V30-class cards. Volatile-only: power cycle or module removal restores stock behavior.",
       "notes": "With the patch active no format has speed protection - slow cards drop buffers or wedge the CP (battery pull). Match bitrates to your card; V60/V90 recommended for critical work. Verified in daily use on ILCE-6700 FW 2.00."
+    },
+    {
+      "id": "a6700-pilot-cine-ei",
+      "name": "Cine EI / Cine EI Quick for ILCE-6700",
+      "author": "fydefonk",
+      "repo": "https://github.com/fydefonk/a6700-pilot-cine-ei",
+      "version": "0.1.0",
+      "release_tag": "v0.1.0",
+      "releases": "https://github.com/fydefonk/a6700-pilot-cine-ei/releases/tag/v0.1.0",
+      "download_url": "https://github.com/fydefonk/a6700-pilot-cine-ei/releases/download/v0.1.0/pilot_cine_ei.so",
+      "size_bytes": 249888,
+      "sha256": "8e239ad91c83e5c10ff8740cdaacd82229a46c3d9b3ea3c3c664c5c0a1e47d02",
+      "models": ["a6700"],
+      "firmware": ["2.00"],
+      "abi": 2,
+      "requires": ["pilot_menu_ui.so"],
+      "status": "experimental",
+      "description": "Unlocks the FX30 Cine EI and Cine EI Quick entries in Log Shooting, plus the Base ISO / Exposure Index menu group behind them, on the ILCE-6700 (Ver.2.00). Runtime RAM-only patch of nine live code sites; ships disabled.",
+      "notes": "NOT battery-pull safe: Sony's set_log_shooting() persists Log mode 2/3 to flash, so a body can be left in Cine EI with a locked EI panel. The module auto-restores this on the next boot (CINE_FALLBACK reads persist_unit+0x00 at 0x08D36D5C) and refuses to revoke a patch the body still needs. Read the module README before enabling. Temporary solution pending upstream's NVRAM framework and Pilot Utils integration; see Himpq/Pilot#64. Verified on hardware: boot apply, fallback both ways, exact revert of all 81 bytes, and 360 frames recorded at 50p."
     }
   ]
 }
