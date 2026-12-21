@@ -524,7 +524,8 @@
           "description": "基于原厂 Adam NPU 实现 6 类主体（人/动物/鸟/昆虫/车/飞机）自动识别切换，零外部权重单文件即装即用，支持半按快门/AF-ON 省电模式与 OSD 提示开关"
         }
       },
-      "updated_at": "2026-12-19T18:16:23Z"
+      "updated_at": "2026-12-19T18:16:23Z",
+      "preview_url": "https://raw.githubusercontent.com/Himpq/Pilot/main/modules/auto_recog/assets/auto_recog.jpg"
     },
     {
       "id": "comp_photo",
@@ -554,7 +555,8 @@
           "description": "统一整合 Live ND、多重曝光与 26MP HDR 合成，支持原厂 Fn 菜单绑定（需 JPEG 或 RAW+JPEG，勿与独立模块同时启用）"
         }
       },
-      "updated_at": "2026-12-21T12:45:46Z"
+      "updated_at": "2026-12-21T12:45:46Z",
+      "preview_url": "https://raw.githubusercontent.com/Himpq/Pilot/main/modules/comp_photo/assets/comp_photo_sigmaui.png"
     }
   ]
 }
