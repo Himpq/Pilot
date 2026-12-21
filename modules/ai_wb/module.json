@@ -1,0 +1,9 @@
+{
+  "name": "ai_wb",
+  "description": "Experimental AI white balance integration skeleton (requires private backend and SDK).",
+  "version": "0.1.0-exp.1",
+  "abi": 2,
+  "devices": ["a6700"],
+  "modules": ["pilot_ai_wb.so"],
+  "requires": ["pilot_menu_ui.so"]
+}
