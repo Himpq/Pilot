@@ -1921,17 +1921,6 @@ static const char *apply_6k_avcam(int enable, int pal) {
             pm_wr_u16(es_buf, 0x8Au, (u16)TARGET_6K_W);
             pm_wr_u16(es_buf, 0x8Cu, (u16)TARGET_6K_H);
             es_buf[0x97u] = 1u; es_buf[0x9Eu] = 0xB7u;
-            if (i < 12u) {
-                /* Only the 24/25/30p rows use the legacy RC tiers. */
-                static const u32 kRc6k[3][6] = {
-                    { 2u, 0x0011e1a2u, 9u, 0x00002886u, 7u, 0x0002887eu }, /* 300M / 340M / 1360M */
-                    { 8u, 0x00002fafu, 8u, 0x0000374fu, 6u, 0x00037501u }, /* 200M / 232M / 928M  */
-                    { 8u, 0x0000215fu, 8u, 0x00002813u, 6u, 0x0002813fu }, /* 140M / 168M / 672M  */
-                };
-                u32 tier = (i / 3u == 1u) ? 1u : (i / 3u == 3u) ? 2u : 0u;
-                for (u32 k = 0; k < 6u; ++k)
-                    pm_wr_u32(es_buf, 0xACu + k * 4u, kRc6k[tier][k]);
-            }
 
             if (!vmod_patch_avcam(fd, AVCAM_BASE_PHYS + p->dst_cc_off, cc_buf, CC_ROW_LEN) ||
                 !vmod_patch_avcam(fd, AVCAM_BASE_PHYS + p->dst_es_off, es_buf, ES_ROW_LEN)) {
