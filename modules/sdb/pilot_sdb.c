@@ -97,7 +97,7 @@ static const PilotUiOptionText k_sdb_option_text_zh[] = {
 };
 static const PilotUiLangTexts k_sdb_langs[] = {
     {"en", k_sdb_option_text_en, 5},
-    {"zh-CN", k_sdb_option_text_zh, 5},
+    {"zh", k_sdb_option_text_zh, 5},
 };
 
 static void sdb_save_config(void)
