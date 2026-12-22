@@ -8,7 +8,7 @@
  *   qemu-aarch64 -L <aarch64 libc prefix> test_wifi_hook_install_aarch64 \
  *       /path/to/libWlanResource.so
  */
-#include "../hardware/pilot_wifi.h"
+#include "hardware/pilot_wifi.h"
 
 #include <assert.h>
 #include <dlfcn.h>

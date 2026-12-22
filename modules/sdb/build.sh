@@ -56,19 +56,25 @@ build_one() {
             ;;
     esac
 
-    [ -d "$sysroot/usr/include" ] || {
-        echo "sysroot $sysroot has no usr/include (set PILOT_SYSROOT or PILOT_${model^^}_SYSROOT)" >&2
+    local sysroot_flags=()
+    if [ -d "$sysroot/usr/include" ]; then
+        # Do not pass --sysroot here: Debian's cross GCC 15 puts its own
+        # aarch64-linux-gnu headers ahead of the sysroot and redirects
+        # sscanf/strtol to glibc 2.38+ __isoc23_* symbols.  Explicit -I/-L puts
+        # the camera sysroot first.
+        sysroot_flags=(-I"$sysroot/usr/include")
+    elif [ -d "$sysroot/lib" ]; then
+        # Runtime-only camera rootfs (e.g. A6700) has lib/ without usr/include.
+        sysroot_flags=(--sysroot="$sysroot")
+    else
+        echo "sysroot $sysroot has neither usr/include nor lib (set PILOT_SYSROOT or PILOT_${model^^}_SYSROOT)" >&2
         exit 1
-    }
+    fi
     out="${out_override:-$default_out}"
     soname="$(basename "$out")"
     mkdir -p "$(dirname "$out")"
 
-    # Do not pass --sysroot here: Debian's cross GCC 15 puts its own
-    # aarch64-linux-gnu headers ahead of the sysroot and redirects
-    # sscanf/strtol to glibc 2.38+ __isoc23_* symbols.  Explicit -I/-L puts
-    # the camera sysroot first.
-    "$CC" -I"$sysroot/usr/include" \
+    "$CC" "${sysroot_flags[@]}" \
         -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
         -fno-stack-protector -fPIC -fvisibility=hidden \
         -Wall -Wextra -Werror \

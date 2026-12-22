@@ -9,7 +9,7 @@
  *       -o /tmp/test_sdb_trampoline
  *   qemu-aarch64 -L /usr/aarch64-linux-gnu /tmp/test_sdb_trampoline
  */
-#include "../hardware/pilot_wifi.h"
+#include "hardware/pilot_wifi.h"
 
 #include <assert.h>
 #include <stdio.h>

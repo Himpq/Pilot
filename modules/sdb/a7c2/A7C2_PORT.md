@@ -8,7 +8,7 @@
 | --- | --- |
 | 目标 | Sony ILCE-7CM2（A7 C II），固件 2.01；Pilot 模块 ABI 2 |
 | 关键逆向 | `libWlanResource.so`（43,864 B，SHA-256 `aff1a6cd…2a9e1c`）的 5 个导出函数；见 §2 |
-| 硬件适配层 | [`modules/sdb/hardware/pilot_wifi.h`](../hardware/pilot_wifi.h)（header-only；同时支持 A6700 2.00 / A7 C II 2.01） |
+| 硬件适配层 | [`sdk/hardware/pilot_wifi.h`](../../../sdk/hardware/pilot_wifi.h)（header-only；同时支持 A6700 2.00 / A7 C II 2.01） |
 | A7 C II 产物 | `build/pilot_sdb_a7c2.so`，76,736 B；构建时 SHA-256 见 §4.1 |
 | A6700 产物 | `build/pilot_sdb.so`，76,704 B；仅离线构建/测试，未用新构建上机 |
 | 离线验证 | 12/12 启动门禁；adapter host checks；qemu trampoline + mock hook 安装；`test_sdb_client` 5/5；真实库指纹 |
@@ -83,7 +83,7 @@
 ## 3. 适配层设计
 
 `pilot_sdb.c` 只依赖上游 SDK/MenuUI 头；缺失的硬件接口在
-[`hardware/pilot_wifi.h`](../hardware/pilot_wifi.h)：
+[`sdk/hardware/pilot_wifi.h`](../../../sdk/hardware/pilot_wifi.h)：
 
 | SDB 调用 | A7 C II 实现 |
 | --- | --- |

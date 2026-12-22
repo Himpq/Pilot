@@ -4,7 +4,7 @@
  * IPv4 query, TCP socket tuning and trampoline encodings).  Actual AArch64
  * execution of the generated stubs lives in test_wifi_trampoline_aarch64.c.
  */
-#include "../hardware/pilot_wifi.h"
+#include "hardware/pilot_wifi.h"
 
 #include <assert.h>
 #include <arpa/inet.h>
