@@ -940,8 +940,6 @@ static void bring_up_wifi(void)
      * g_sdb_wpa_pid tracks the actual daemon rather than a short-lived parent. */
     char *wpa_argv[] = {"wpa_supplicant", "-Dnl80211", "-i", "wlan0",
                         "-c", "/tmp_network/sdb_wpa.conf", NULL};
-    char *wpa_argv[] = {"wpa_supplicant", "-Dnl80211", "-i", "wlan0",
-                        "-c", "/tmp_network/sdb_wpa.conf", "-B", NULL};
     if (!pilot_wifi_start_process("/usr/bin/wpa_supplicant", wpa_argv,
                                   "/tmp_network/wpa.log", &g_sdb_wpa_pid))
         sdb_logf("SDB_WPA_START failed");
@@ -1030,14 +1028,10 @@ static void describe(char *text, size_t capacity)
         int64_t last_d = __atomic_load_n(&g_last_dhcp_sec, __ATOMIC_ACQUIRE);
         if (last_d == 0 || (now_s - last_d) >= 15) {
             __atomic_store_n(&g_last_dhcp_sec, now_s, __ATOMIC_RELEASE);
-<<<<<<< HEAD
             (void)pilot_wifi_stop_pid(&g_sdb_dhcp_pid);
             /* -B keeps dhcpcd in the foreground of the setsid() child so
              * g_sdb_dhcp_pid tracks the actual daemon rather than exiting early. */
             char *dhcp_argv[] = {"dhcpcd", "-4", "-B", "wlan0", NULL};
-=======
-            char *dhcp_argv[] = {"dhcpcd", "-4", "-b", "wlan0", NULL};
->>>>>>> a951e85 (fix(sdb): avoid owning stock Wi-Fi during shutdown)
             int started = pilot_wifi_start_process("/usr/sbin/dhcpcd", dhcp_argv,
                                                    "/tmp_network/dhcpcd.log",
                                                    &g_sdb_dhcp_pid);
