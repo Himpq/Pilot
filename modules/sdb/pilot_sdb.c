@@ -149,7 +149,7 @@ static int load_wifi_conf(const PilotFileApi *file)
     if (!g_reboot_explicit) {
         g_allow_reboot = g_allow_exec;
     }
-    if (!token || !g_ssid[0] || !g_psk[0])
+    if (!token)
         return 0;
     memcpy(g_token, token, strlen(token) + 1);
     g_conf_ready = 1;
@@ -751,6 +751,9 @@ static volatile int64_t g_last_dhcp_sec = 0;
 static volatile int g_resume_pending = 0;
 static volatile int g_ps_disabled = 0;
 static volatile int64_t g_last_ps_off_sec = 0;
+static volatile int g_system_wifi = 0;
+static pid_t g_sdb_wpa_pid = -1;
+static pid_t g_sdb_dhcp_pid = -1;
 
 static int64_t sdb_mono_sec(void)
 {
@@ -786,7 +789,12 @@ static void sdb_on_suspend(void)
     sdb_logf("SDB_SUSPEND wifi=%d", was_started);
     if (!was_started)
         return;
-    int stop_rc = pilot_wifi_stop_sta(DEVICE, CONTROL);
+    if (__atomic_load_n(&g_system_wifi, __ATOMIC_ACQUIRE)) {
+        sdb_logf("SDB_SUSPEND system_wifi=1; leaving stock Wi-Fi untouched");
+        __atomic_store_n(&g_wifi_started, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    int stop_rc = pilot_wifi_stop_sta(DEVICE, CONTROL, &g_sdb_wpa_pid, &g_sdb_dhcp_pid);
     sdb_logf("SDB_STOP rc=%d", stop_rc);
     __atomic_store_n(&g_wifi_started, 0, __ATOMIC_RELEASE);
 }
@@ -806,6 +814,17 @@ static void bring_up_wifi(void)
 {
     if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) return;
     if (!g_conf_ready || !g_token[0]) return;
+    char address[64];
+    wlan_address(address, sizeof(address));
+    if (strstr(address, " no IPv4") == NULL && strstr(address, " absent") == NULL &&
+        strstr(address, " down") == NULL) {
+        __atomic_store_n(&g_system_wifi, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_wifi_started, 1, __ATOMIC_RELEASE);
+        sdb_logf("SDB_WIFI_SYSTEM ip=%s", address);
+        return;
+    }
+    __atomic_store_n(&g_system_wifi, 0, __ATOMIC_RELEASE);
+
     void *h = pilot_wifi_open_wlan_resource();
     if (!h) return;
 
@@ -813,13 +832,17 @@ static void bring_up_wifi(void)
                                      sdb_on_suspend, sdb_on_resume);
     sdb_logf("SDB_HOOK sus=%d res=%d", g_sus_hooked, g_res_hooked);
 
+    if (!g_ssid[0] || !g_psk[0]) {
+        sdb_logf("SDB_WIFI_CONFIG missing ssid/psk and wlan0 has no IPv4");
+        return;
+    }
     int sw_ret = pilot_wifi_start_hw(h);
     sdb_logf("SDB_WIFI_UP start_wlan=%d", sw_ret);
     if (sw_ret != 0) return;
     __atomic_store_n(&g_wifi_started, 1, __ATOMIC_RELEASE);
 
     (void)pilot_wifi_set_regdom(g_country);
-    if (system("mkdir -p /tmp_network/run") != 0) {}
+    if (mkdir("/tmp_network/run", 0755) != 0 && errno != EEXIST) return;
     FILE *wf = fopen("/tmp_network/sdb_wpa.conf", "w");
     if (wf) {
         fprintf(wf,
@@ -834,7 +857,13 @@ static void bring_up_wifi(void)
         fclose(wf);
         (void)chmod("/tmp_network/sdb_wpa.conf", 0600);
     }
-    if (system("/usr/bin/wpa_supplicant -Dnl80211 -i wlan0 -c /tmp_network/sdb_wpa.conf -B >/tmp_network/wpa.log 2>&1") != 0) {}
+    /* Keep wpa_supplicant in the foreground of the setsid() child so
+     * g_sdb_wpa_pid tracks the actual daemon rather than a short-lived parent. */
+    char *wpa_argv[] = {"wpa_supplicant", "-Dnl80211", "-i", "wlan0",
+                        "-c", "/tmp_network/sdb_wpa.conf", NULL};
+    if (!pilot_wifi_start_process("/usr/bin/wpa_supplicant", wpa_argv,
+                                  "/tmp_network/wpa.log", &g_sdb_wpa_pid))
+        sdb_logf("SDB_WPA_START failed");
 }
 
 static pthread_mutex_t g_fsys_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -920,8 +949,14 @@ static void describe(char *text, size_t capacity)
         int64_t last_d = __atomic_load_n(&g_last_dhcp_sec, __ATOMIC_ACQUIRE);
         if (last_d == 0 || (now_s - last_d) >= 15) {
             __atomic_store_n(&g_last_dhcp_sec, now_s, __ATOMIC_RELEASE);
-            int drc = system("/usr/sbin/dhcpcd -4 -b wlan0 >/tmp_network/dhcpcd.log 2>&1");
-            sdb_logf("SDB_DHCP_TRY rc=%d", drc);
+            (void)pilot_wifi_stop_pid(&g_sdb_dhcp_pid);
+            /* -B keeps dhcpcd in the foreground of the setsid() child so
+             * g_sdb_dhcp_pid tracks the actual daemon rather than exiting early. */
+            char *dhcp_argv[] = {"dhcpcd", "-4", "-B", "wlan0", NULL};
+            int started = pilot_wifi_start_process("/usr/sbin/dhcpcd", dhcp_argv,
+                                                   "/tmp_network/dhcpcd.log",
+                                                   &g_sdb_dhcp_pid);
+            sdb_logf("SDB_DHCP_TRY started=%d", started);
         }
     } else {
         __atomic_store_n(&g_last_dhcp_sec, now_s, __ATOMIC_RELEASE);

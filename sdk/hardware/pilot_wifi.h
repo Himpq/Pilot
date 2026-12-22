@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <signal.h>
 #include <net/if.h>
@@ -30,6 +31,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -347,24 +349,83 @@ static inline int pilot_wifi_set_iface_up(const char *iface, int up)
     return ok;
 }
 
+/* Start one helper owned by SDB.  The caller owns the returned PID and must
+ * pass it to pilot_wifi_stop_pid().  No shell is involved, so arguments and
+ * process ownership are explicit. */
+static inline int pilot_wifi_start_process(const char *path,
+                                           char *const argv[],
+                                           const char *log_path,
+                                           pid_t *out_pid)
+{
+    if (!path || !argv || !argv[0] || !out_pid)
+        return 0;
+    pid_t pid = fork();
+    if (pid < 0)
+        return 0;
+    if (pid == 0) {
+        int fd = -1;
+        if (log_path)
+            fd = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (fd >= 0) {
+            (void)dup2(fd, STDOUT_FILENO);
+            (void)dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        (void)setsid();
+        execv(path, argv);
+        _exit(127);
+    }
+    *out_pid = pid;
+    return 1;
+}
+
+static inline int pilot_wifi_stop_pid(pid_t *pid_ptr)
+{
+    if (!pid_ptr || *pid_ptr <= 1)
+        return 1;
+    pid_t pid = *pid_ptr;
+    if (kill(pid, SIGTERM) != 0 && errno != ESRCH)
+        return 0;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        int status = 0;
+        pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid || (got < 0 && (errno == ECHILD || errno == ESRCH))) {
+            *pid_ptr = -1;
+            return 1;
+        }
+        usleep(20000);
+    }
+    (void)kill(pid, SIGKILL);
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        int status = 0;
+        pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid || (got < 0 && (errno == ECHILD || errno == ESRCH))) {
+            *pid_ptr = -1;
+            return 1;
+        }
+        usleep(20000);
+    }
+    return 0;
+}
+
 /*
  * Called from SDB's suspend hook and never from the hot path.  The camera's
  * wpa_supplicant / dhcpcd were started as standalone processes by SDB, so the
- * stock shutdown path does not know about them.  Terminate both by their
- * /proc/<pid>/comm names (no dependency on killall/ps), wait/escalate, remove
- * the old control socket, then take wlan0 down through SIOCSIFFLAGS (no
- * dependency on ip/ifconfig).
+ * stock shutdown path does not know about them.  Terminate only the PIDs owned
+ * by SDB, wait/escalate, remove the old control socket, then take wlan0 down
+ * through SIOCSIFFLAGS (no dependency on ip/ifconfig).
  *
  * Return bitmask for SDB diagnostics: bit0 wpa_supplicant cleanup, bit1 dhcpcd
  * cleanup, bit2 interface-down ioctl.  A normal fully successful stop is 7.
  */
-static inline int pilot_wifi_stop_sta(const char *iface, const char *ctrl_path)
+static inline int pilot_wifi_stop_sta(const char *iface, const char *ctrl_path,
+                                      pid_t *wpa_pid, pid_t *dhcp_pid)
 {
     char reply[128];
-    if (ctrl_path && ctrl_path[0])
+    if (wpa_pid && *wpa_pid > 1 && ctrl_path && ctrl_path[0])
         (void)pilot_wifi_wpa_request(ctrl_path, "TERMINATE", reply, sizeof(reply));
-    int wpa_ok = pilot_wifi_signal_process_named("wpa_supplicant");
-    int dhcp_ok = pilot_wifi_signal_process_named("dhcpcd");
+    int wpa_ok = pilot_wifi_stop_pid(wpa_pid);
+    int dhcp_ok = pilot_wifi_stop_pid(dhcp_pid);
     if (wpa_ok && ctrl_path && ctrl_path[0])
         (void)unlink(ctrl_path);
     int iface_ok = pilot_wifi_set_iface_up(iface ? iface : PILOT_WIFI_DEFAULT_IFACE, 0);

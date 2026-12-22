@@ -76,7 +76,7 @@ int main(int argc, char **argv)
     else if (strcmp(scenario, "spaces") == 0) config = "ssid=fixture\npsk=fixture\ntoken=   \n";
     else if (strcmp(scenario, "control") == 0) config = "ssid=fixture\npsk=fixture\ntoken=fixture\tvalue\n";
     else if (strcmp(scenario, "duplicate") == 0) config = "ssid=fixture\npsk=fixture\ntoken=fixture\ntoken=another\n";
-    else if (strcmp(scenario, "missing-psk") == 0) config = "ssid=fixture\ntoken=fixture\n";
+    else if (strcmp(scenario, "missing-psk") == 0) config = "token=fixture-random-value\n";
     else if (strcmp(scenario, "embedded-nul") == 0) {
         static const char bad[] = "ssid=fixture\npsk=fixture\ntoken=fixture\0\ntoken=ignored\n";
         config = bad;
@@ -97,9 +97,9 @@ int main(int argc, char **argv)
     PilotFileApi file = { .struct_size = sizeof(file), .read_bytes = no_byte_reader ? NULL : mock_read };
     PilotApi api = { .abi_version = PILOT_ABI_VERSION, .struct_size = sizeof(api),
                      .log = &log, .file = &file };
-    assert(pilot_module_init(&api) == (valid ? PILOT_STATUS_SYSTEM : PILOT_STATUS_OK));
+    assert(pilot_module_init(&api) == ((valid || strcmp(scenario, "missing-psk") == 0) ? PILOT_STATUS_SYSTEM : PILOT_STATUS_OK));
     assert(reads == (no_byte_reader ? 0 : 1));
-    if (valid) {
+    if (valid || strcmp(scenario, "missing-psk") == 0) {
         assert(worker_attempts == 3 && disabled_logs == 0);
     } else {
         assert(worker_attempts == 0 && disabled_logs == 1);

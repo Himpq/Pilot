@@ -25,6 +25,9 @@ socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`
 - **自动起网**：打开 `libWlanResource.so`，调用 `startWlan(0, 0, 0)`，用 SDB
   自己的配置启动 `wpa_supplicant` 并运行 `dhcpcd`，无需菜单/WPS 操作。
   A7 C II 2.01 在调用前校验 `startWlan` 入口字节指纹。
+- **复用原厂 Wi-Fi**：如果 `wlan0` 已经由相机原厂 Wi-Fi 服务获取 IPv4，
+  SDB 直接复用该连接，不读取 SDB 的 SSID/PSK 来起网，也不会额外启动
+  `wpa_supplicant`/`dhcpcd`。此时 suspend 时不触碰原厂 Wi-Fi 进程和接口。
 - **休眠/唤醒生命周期**：通过近地址 trampoline inline-hook
   `wlanResource_sus` 与 `wlanResource_res`，重放原厂指令后再继续原流程；
   SDB 在挂起前停止自己拉起的 `wpa_supplicant`/`dhcpcd` 并拉下 `wlan0`，
@@ -157,7 +160,8 @@ worker 线程 / 起网 / discovery 之前直接 inactive。值不要加引号，
 - `token`（必填）：1–127 字节、非纯空白、无控制字符，且只能有一行
   `token=`；请使用长随机值。认证是 SHA-256 challenge-response，流量不加密。
 - `ssid`、`psk`（起网必填）：Wi-Fi 凭据。生成的 wpa 配置会再包一层引号，
-  这里不要自己加引号。
+  这里不要自己加引号。如果 `wlan0` 已有原厂 DHCP 地址，这两个字段不会用于
+  起网。
 - `country`（可选，默认 `CN`）：两位大写字母或 `00`；非法值会被忽略并保持
   `CN`；尽力执行 `iw reg set` 并写入 wpa 配置。
 - `allow_shell`（默认 `0`）：启用 `SHELL`。
