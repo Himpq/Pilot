@@ -1,14 +1,20 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ */
 #define _GNU_SOURCE
 #include "pilot_compat.h"
-#include "pilot_ap_hook.h"
 #include "pilot_mod_util.h"
+#include "pilot_sha256.h"
 #include "pilot_ui.h"
+#include "sdb_debug_mod.h"
+#include "hardware/pilot_wifi.h"
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <ifaddrs.h>
-#include <net/if.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -16,40 +22,115 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef SDB_HOST_TEST
+#include <sys/reboot.h>
+#endif
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/un.h>
 #include <unistd.h>
 
-#define DEVICE "wlan0"
-#define CONTROL "/tmp_network/run/wpa_supplicant/" DEVICE
+PILOT_MODULE_META("pilot_sdb", "0.2.1", "cpmem=1,apmem=1,mod=1,runso=1,reboot=1");
+
+#define DEVICE PILOT_WIFI_DEFAULT_IFACE
+#define CONTROL PILOT_WIFI_DEFAULT_CTRL_PATH
 #define SDB_PORT 5555
+#define SDB_DISCOVER_PORT 5556
+#define SDB_IO_BUF_SIZE (128u * 1024u)
+#define SDB_TCP_BUF_SIZE (256 * 1024)
+#define SDB_MAX_CLIENTS 4
+#define SDB_AUTH_TIMEOUT_SEC 5
+#define SDB_IO_TIMEOUT_SEC 15
+#ifndef SDB_DEBUG_DIR
+#define SDB_DEBUG_DIR "/tmp_wbshd/pilot/sdb_debug"
+#endif
+#ifndef SDB_DEBUG_MAX_SO_BYTES
+#define SDB_DEBUG_MAX_SO_BYTES (2u * 1024u * 1024u)
+#endif
+#define SDB_DEBUG_MAX_SLOTS 8
+#define SDB_DEBUG_OUT_CAP 65536u
 
 static char g_ssid[64] = "";
 static char g_psk[128] = "";
+static char g_token[128] = "";
+static char g_country[8] = "CN";
+static int g_allow_shell = 0;
+static int g_allow_exec = 0;
+static int g_allow_reboot = 0;
+static int g_reboot_explicit = 0;
+static int g_fs_all = 0;
+static int g_conf_loaded = 0;
+static int g_conf_ready = 0;
 
-static int load_wifi_conf(const PilotApi *api)
+static int parse_bool_val(const char *s)
 {
-    if (g_ssid[0] && g_psk[0]) return 1;
-    char buf[512] = "";
-    if (!api || !PM_FILE_HAS(api->file, read) ||
-        api->file->read(api->file, "wifi.conf", buf, sizeof(buf) - 1) != PILOT_STATUS_OK)
+    return (strcmp(s, "1") == 0 || strcasecmp(s, "true") == 0);
+}
+
+static int valid_sdb_token(const char *token)
+{
+    size_t length = strlen(token);
+    if (!length || length >= sizeof(g_token)) return 0;
+    int has_nonspace = 0;
+    for (const unsigned char *p = (const unsigned char *)token; *p; ++p) {
+        if (iscntrl(*p)) return 0;
+        if (!isspace(*p)) has_nonspace = 1;
+    }
+    return has_nonspace;
+}
+
+/* Read once under the init mutex, before any network worker can observe it. */
+static int load_wifi_conf(const PilotFileApi *file)
+{
+    if (g_conf_loaded) return g_conf_ready;
+    g_conf_loaded = 1;
+    char buf[1024] = "";
+    size_t length = 0;
+    /* A C-string reader cannot report a NUL hidden inside the file. */
+    if (!PM_FILE_HAS(file, read_bytes) ||
+        file->read_bytes(file, "wifi.conf", buf, sizeof(buf) - 1, &length) != PILOT_STATUS_OK ||
+        length >= sizeof(buf) || memchr(buf, '\0', length))
         return 0;
+    buf[length] = '\0';
+    const char *token = NULL;
     char *cursor = NULL;
     for (char *line = strtok_r(buf, "\r\n", &cursor); line; line = strtok_r(NULL, "\r\n", &cursor)) {
         if (strncmp(line, "ssid=", 5) == 0) {
             snprintf(g_ssid, sizeof(g_ssid), "%s", line + 5);
         } else if (strncmp(line, "psk=", 4) == 0) {
             snprintf(g_psk, sizeof(g_psk), "%s", line + 4);
+        } else if (strncmp(line, "token=", 6) == 0) {
+            if (token || !valid_sdb_token(line + 6)) return 0;
+            token = line + 6;
+        } else if (strncmp(line, "country=", 8) == 0 &&
+                   pilot_wifi_is_safe_token(line + 8, 4)) {
+            snprintf(g_country, sizeof(g_country), "%s", line + 8);
+        } else if (strncmp(line, "allow_shell=", 12) == 0) {
+            g_allow_shell = parse_bool_val(line + 12);
+        } else if (strncmp(line, "allow_exec=", 11) == 0) {
+            g_allow_exec = parse_bool_val(line + 11);
+        } else if (strncmp(line, "allow_reboot=", 13) == 0) {
+            g_allow_reboot = parse_bool_val(line + 13);
+            g_reboot_explicit = 1;
+        } else if (strncmp(line, "fs_scope=", 9) == 0) {
+            g_fs_all = (strcmp(line + 9, "all") == 0);
         }
     }
-    return g_ssid[0] != 0 && g_psk[0] != 0;
+    if (!g_reboot_explicit) {
+        g_allow_reboot = g_allow_exec;
+    }
+    if (!token || !g_ssid[0] || !g_psk[0])
+        return 0;
+    memcpy(g_token, token, strlen(token) + 1);
+    g_conf_ready = 1;
+    return 1;
 }
 
 #define FSYS_OPEN_READ 1
 #define FSYS_OPEN_CREATE 0xE
 #define FSYS_SEEK_SET 0
 #define FSYS_SEEK_END 2
+#define FSYS_FIND_SIZE 3112u
 
 typedef int (*fsys_open_fn)(const char *path, void **handle_out, int flags);
 typedef int (*fsys_read_fn)(void *handle, void *buffer, size_t length);
@@ -57,6 +138,8 @@ typedef int (*fsys_write_fn)(void *handle, const void *buffer, size_t length);
 typedef int (*fsys_seek_fn)(void *handle, int64_t offset, int whence, int64_t *pos_out);
 typedef int (*fsys_flush_fn)(void *handle);
 typedef int (*fsys_close_fn)(void *handle);
+typedef int (*fsys_find_first_fn)(const char *pattern, uint32_t attr, void *info);
+typedef int (*fsys_find_next_fn)(void *info);
 
 static struct {
     fsys_open_fn open;
@@ -65,6 +148,8 @@ static struct {
     fsys_seek_fn seek;
     fsys_flush_fn flush;
     fsys_close_fn close;
+    fsys_find_first_fn find_first;
+    fsys_find_next_fn find_next;
     char drive[4];
     int ready;
 } g_fsys;
@@ -78,6 +163,8 @@ static void init_fsys(const PilotApi *api)
     g_fsys.seek = (fsys_seek_fn)dlsym(RTLD_DEFAULT, "Fsys_Seek");
     g_fsys.flush = (fsys_flush_fn)dlsym(RTLD_DEFAULT, "Fsys_Flush");
     g_fsys.close = (fsys_close_fn)dlsym(RTLD_DEFAULT, "Fsys_Close");
+    g_fsys.find_first = (fsys_find_first_fn)dlsym(RTLD_DEFAULT, "Fsys_FindFirst");
+    g_fsys.find_next = (fsys_find_next_fn)dlsym(RTLD_DEFAULT, "Fsys_FindNext");
 
     char dir[128] = "";
     if (api && api->get_module_dir &&
@@ -106,28 +193,43 @@ static int resolve_sd_path(const char *input, char *out, size_t cap)
     return 0;
 }
 
-static int request(const char *command, char *reply, size_t capacity)
+static int has_parent_traversal(const char *p)
 {
-    struct sockaddr_un local = {.sun_family = AF_UNIX};
-    struct sockaddr_un remote = {.sun_family = AF_UNIX, .sun_path = CONTROL};
-    struct timeval timeout = {.tv_sec = 1};
-    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return 0;
-    ssize_t n = -1;
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0 &&
-        bind(fd, (struct sockaddr *)&local, offsetof(struct sockaddr_un, sun_path)) == 0 &&
-        connect(fd, (struct sockaddr *)&remote, sizeof(remote)) == 0 &&
-        send(fd, command, strlen(command), 0) == (ssize_t)strlen(command))
-        n = recv(fd, reply, capacity - 1, MSG_TRUNC);
-    int failure = n < 0 ? errno : n == 0 ? EPROTO : EMSGSIZE;
-    close(fd);
-    if (n < 1 || (size_t)n >= capacity) {
-        errno = failure;
+    if (!p || strchr(p, '\\') != NULL) return 1;
+    const char *cur = p;
+    while (*cur) {
+        while (*cur == '/') ++cur;
+        if (!*cur) break;
+        const char *seg = cur;
+        while (*cur && *cur != '/') ++cur;
+        if ((size_t)(cur - seg) == 2 && seg[0] == '.' && seg[1] == '.')
+            return 1;
+    }
+    return 0;
+}
+
+static int is_path_allowed(const char *raw_path)
+{
+    if (g_fs_all) return 1;
+    if (!raw_path || has_parent_traversal(raw_path)) return 0;
+    const char *rel = NULL;
+    if (strncmp(raw_path, "sd:/", 4) == 0) {
+        rel = raw_path + 4;
+    } else if (isalpha((unsigned char)raw_path[0]) && raw_path[1] == ':' && raw_path[2] == '/') {
+        rel = raw_path + 3;
+    } else {
         return 0;
     }
-    reply[n] = 0;
+    if (strcmp(rel, "pilot") != 0 && strncmp(rel, "pilot/", 6) != 0)
+        return 0;
+    if (strstr(rel, "wifi.conf") != NULL)
+        return 0;
     return 1;
+}
+
+static int request(const char *command, char *reply, size_t capacity)
+{
+    return pilot_wifi_wpa_request(CONTROL, command, reply, capacity);
 }
 
 /* ----------------------------------------------------------------- CP RAM
@@ -405,136 +507,211 @@ static void handle_cpmem(int fd, char *args)
     send_err(fd, "usage: CPMEM READ|WRITE|PATCH <hex-address> ...");
 }
 
+/* ----------------------------------------------------------------- AP RAM
+ *
+ * APMEM BASE/READ/WRITE/PATCH expose PilotApi memory_read/memory_patch over
+ * the same socket for inspecting and patching appFw.so in memory.
+ */
+
+#define AP_CHUNK_MAX 64
+
+static const PilotApi *g_api = NULL;
+
+static unsigned long long ap_module_base(const char *soname)
+{
+    FILE *fp = fopen("/proc/self/maps", "r");
+    char line[512];
+    unsigned long long base = 0;
+    const char *target = (soname && soname[0]) ? soname : "appFw.so";
+    if (!fp) return 0;
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned long long lo = 0, hi = 0, off = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s %llx", &lo, &hi, perms, &off) != 4)
+            continue;
+        if (off == 0 && perms[0] == 'r' && perms[2] == 'x' && strstr(line, target)) {
+            base = lo;
+            break;
+        }
+    }
+    fclose(fp);
+    return base;
+}
+
+static PilotStatus ap_read_bytes(unsigned long long address, void *buffer, size_t length)
+{
+    if (!g_api || !g_api->memory_read) return PILOT_STATUS_UNSUPPORTED;
+    return g_api->memory_read((uintptr_t)address, buffer, length);
+}
+
+static PilotStatus ap_patch_bytes(unsigned long long address,
+                                  const void *expected,
+                                  const void *replacement,
+                                  size_t length)
+{
+    const unsigned char *want = expected;
+    const unsigned char *have = replacement;
+    size_t done = 0;
+    if (!g_api || !g_api->memory_patch) return PILOT_STATUS_UNSUPPORTED;
+    while (done < length) {
+        size_t chunk = length - done;
+        if (chunk > AP_CHUNK_MAX) chunk = AP_CHUNK_MAX;
+        PilotStatus status = g_api->memory_patch((uintptr_t)(address + done),
+                                                 want + done, have + done, chunk);
+        if (status != PILOT_STATUS_OK) return status;
+        done += chunk;
+    }
+    return PILOT_STATUS_OK;
+}
+
+static void handle_apmem_base(int fd, const char *soname)
+{
+    const char *target = (soname && soname[0]) ? soname : "appFw.so";
+    unsigned long long base = ap_module_base(target);
+    char line[64];
+    if (!base) {
+        send_err(fd, "module base not found");
+        return;
+    }
+    snprintf(line, sizeof(line), "OK 0x%llx\n", base);
+    send_all(fd, line, strlen(line));
+}
+
+static void handle_apmem_dump(int fd, char *args)
+{
+    unsigned long long address = 0, length = 0;
+    unsigned char buffer[512];
+    char *sp;
+    PilotStatus status;
+
+    sp = strchr(args, ' ');
+    if (!sp) {
+        send_err(fd, "usage: APMEM READ <hex-address> <length>");
+        return;
+    }
+    *sp = 0;
+    if (!parse_u64(args, &address) || !parse_u64(sp + 1, &length)) {
+        send_err(fd, "usage: APMEM READ <hex-address> <length>");
+        return;
+    }
+    if (length == 0 || length > sizeof(buffer)) {
+        send_err(fd, "length must be 1..512");
+        return;
+    }
+    status = ap_read_bytes(address, buffer, (size_t)length);
+    if (status != PILOT_STATUS_OK) {
+        cp_send_failure(fd, "apmem read", status);
+        return;
+    }
+    char hdr[64];
+    int hn = snprintf(hdr, sizeof(hdr), "OK %llu\n", length);
+    if (hn <= 0 || send_all(fd, hdr, (size_t)hn) != 0) return;
+    send_all(fd, buffer, (size_t)length);
+}
+
+static void handle_apmem_write(int fd, char *args)
+{
+    unsigned long long address = 0, length = 0;
+    unsigned char current[512], replacement[512];
+    char *sp;
+    PilotStatus status;
+
+    sp = strchr(args, ' ');
+    if (!sp) {
+        send_err(fd, "usage: APMEM WRITE <hex-address> <length>");
+        return;
+    }
+    *sp = 0;
+    if (!parse_u64(args, &address) || !parse_u64(sp + 1, &length)) {
+        send_err(fd, "usage: APMEM WRITE <hex-address> <length>");
+        return;
+    }
+    if (length == 0 || length > sizeof(replacement)) {
+        send_err(fd, "length must be 1..512");
+        return;
+    }
+    if (recv_exact(fd, replacement, (size_t)length) != 0) {
+        send_err(fd, "short payload");
+        return;
+    }
+    status = ap_read_bytes(address, current, (size_t)length);
+    if (status != PILOT_STATUS_OK) {
+        cp_send_failure(fd, "apmem write(read)", status);
+        return;
+    }
+    status = ap_patch_bytes(address, current, replacement, (size_t)length);
+    if (status != PILOT_STATUS_OK) {
+        cp_send_failure(fd, "apmem write", status);
+        return;
+    }
+    send_all(fd, "OK\n", 3);
+}
+
+static void handle_apmem_patch(int fd, char *args)
+{
+    unsigned long long address = 0, length = 0;
+    unsigned char expected[512], replacement[512];
+    char *cursor = args;
+    char *sp;
+    PilotStatus status;
+
+    sp = strchr(cursor, ' ');
+    if (!sp) { send_err(fd, "usage: APMEM PATCH <hex-address> <length> <hex> <hex>"); return; }
+    *sp = 0;
+    if (!parse_u64(cursor, &address)) { send_err(fd, "bad address"); return; }
+    cursor = sp + 1;
+    sp = strchr(cursor, ' ');
+    if (!sp) { send_err(fd, "usage: APMEM PATCH <hex-address> <length> <hex> <hex>"); return; }
+    *sp = 0;
+    if (!parse_u64(cursor, &length)) { send_err(fd, "bad length"); return; }
+    if (length == 0 || length > sizeof(expected)) {
+        send_err(fd, "length must be 1..512");
+        return;
+    }
+    cursor = sp + 1;
+    sp = strchr(cursor, ' ');
+    if (!sp) { send_err(fd, "missing replacement bytes (fields are separated by one space)"); return; }
+    *sp = 0;
+    if (!parse_hex_bytes(cursor, expected, (size_t)length) ||
+        !parse_hex_bytes(sp + 1, replacement, (size_t)length)) {
+        send_err(fd, "bad hex payload");
+        return;
+    }
+    status = ap_patch_bytes(address, expected, replacement, (size_t)length);
+    if (status != PILOT_STATUS_OK) { cp_send_failure(fd, "apmem patch", status); return; }
+    send_all(fd, "OK\n", 3);
+}
+
 static void handle_apmem(int fd, char *args)
 {
-    if (strncmp(args, "BASE ", 5) == 0) {
-        const char *soname = args + 5;
-        if (!soname[0]) {
-            send_err(fd, "usage: APMEM BASE <soname>");
-            return;
-        }
-        PilotApProcMaps maps;
-        if (!pilot_ap_load_maps(&maps)) {
-            send_err(fd, "maps load failed");
-            return;
-        }
-        uint64_t base = pm_find_so_base(soname);
-        if (!base) {
-            send_err(fd, "so not found");
-            return;
-        }
-        char out[64];
-        int n = snprintf(out, sizeof(out), "OK 0x%llx\n", (unsigned long long)base);
-        if (n > 0) send_all(fd, out, (size_t)n);
-        return;
-    }
-
-    if (strncmp(args, "READ ", 5) == 0) {
-        char *p = args + 5;
-        char *sp = strchr(p, ' ');
-        unsigned long long address = 0, length = 0;
-        if (!sp) { send_err(fd, "usage: APMEM READ <hex-address> <length>"); return; }
-        *sp = 0;
-        if (!parse_u64(p, &address) || !parse_u64(sp + 1, &length) ||
-            length == 0 || length > 512) {
-            send_err(fd, "usage: APMEM READ <hex-address> <length> (1..512)");
-            return;
-        }
-        PilotApProcMaps maps;
-        if (!pilot_ap_load_maps(&maps) ||
-            pilot_ap_find_region(&maps, (uint64_t)address, (size_t)length) < 0) {
-            send_err(fd, "address not mapped/readable");
-            return;
-        }
-        unsigned char buf[512];
-        memcpy(buf, (const void *)(uintptr_t)address, (size_t)length);
-        char hdr[64];
-        int hn = snprintf(hdr, sizeof(hdr), "OK %llu\n", length);
-        if (hn <= 0 || send_all(fd, hdr, (size_t)hn) != 0) return;
-        send_all(fd, buf, (size_t)length);
-        return;
-    }
-
-    if (strncmp(args, "WRITE ", 6) == 0) {
-        char *p = args + 6;
-        char *sp = strchr(p, ' ');
-        unsigned long long address = 0, length = 0;
-        unsigned char buf[512];
-        if (!sp) { send_err(fd, "usage: APMEM WRITE <hex-address> <length>"); return; }
-        *sp = 0;
-        if (!parse_u64(p, &address) || !parse_u64(sp + 1, &length) ||
-            length == 0 || length > sizeof(buf)) {
-            send_err(fd, "usage: APMEM WRITE <hex-address> <length> (1..512)");
-            return;
-        }
-        if (recv_exact(fd, buf, (size_t)length) != 0) {
-            send_err(fd, "short payload");
-            return;
-        }
-        PilotApProcMaps maps;
-        int idx = pilot_ap_load_maps(&maps)
-            ? pilot_ap_find_region(&maps, (uint64_t)address, (size_t)length)
-            : -1;
-        if (idx < 0) {
-            send_err(fd, "address not mapped");
-            return;
-        }
-        uint64_t p_start = (uint64_t)address & ~(PILOT_AP_PAGE_SIZE - 1ULL);
-        uint64_t p_end = ((uint64_t)address + (uint64_t)length + PILOT_AP_PAGE_SIZE - 1ULL) & ~(PILOT_AP_PAGE_SIZE - 1ULL);
-        size_t p_len = (size_t)(p_end - p_start);
-        uint8_t orig_prot = maps.entries[idx].prot;
-        int orig_posix = ((orig_prot & 1u) ? PROT_READ : 0)
-                       | ((orig_prot & 2u) ? PROT_WRITE : 0)
-                       | ((orig_prot & 4u) ? PROT_EXEC : 0);
-        if (!(orig_prot & 2u)) {
-            if (mprotect((void *)(uintptr_t)p_start, p_len,
-                         orig_posix | PROT_WRITE) != 0) {
-                send_err(fd, "mprotect rw failed");
-                return;
-            }
-        }
-        memcpy((void *)(uintptr_t)address, buf, (size_t)length);
-        if (orig_prot & 4u)
-            pilot_ap_flush_icache((uint64_t)address, (size_t)length);
-        if (!(orig_prot & 2u))
-            (void)mprotect((void *)(uintptr_t)p_start, p_len, orig_posix);
-        send_all(fd, "OK\n", 3);
-        return;
-    }
-
-    send_err(fd, "usage: APMEM BASE|READ|WRITE ...");
+    if (!g_api) { send_err(fd, "ap_mem unavailable"); return; }
+    if (strcmp(args, "BASE") == 0) { handle_apmem_base(fd, NULL); return; }
+    if (strncmp(args, "BASE ", 5) == 0) { handle_apmem_base(fd, args + 5); return; }
+    if (strncmp(args, "READ ", 5) == 0) { handle_apmem_dump(fd, args + 5); return; }
+    if (strncmp(args, "WRITE ", 6) == 0) { handle_apmem_write(fd, args + 6); return; }
+    if (strncmp(args, "PATCH ", 6) == 0) { handle_apmem_patch(fd, args + 6); return; }
+    send_err(fd, "usage: APMEM BASE [soname]|READ|WRITE|PATCH ...");
 }
 
 static void wlan_address(char *text, size_t capacity)
 {
-    struct ifaddrs *interfaces;
-    if (getifaddrs(&interfaces) != 0) {
-        snprintf(text, capacity, "IPv4 query error %d", errno);
-        return;
-    }
-    const char *state = DEVICE " absent";
-    char ip[INET_ADDRSTRLEN];
-    for (struct ifaddrs *i = interfaces; i; i = i->ifa_next) {
-        if (strcmp(i->ifa_name, DEVICE) != 0) continue;
-        state = i->ifa_flags & IFF_UP ? DEVICE " no IPv4" : DEVICE " down";
-        if (!(i->ifa_flags & IFF_UP) || !i->ifa_addr || i->ifa_addr->sa_family != AF_INET)
-            continue;
-        const struct sockaddr_in *addr = (const struct sockaddr_in *)i->ifa_addr;
-        if (addr->sin_addr.s_addr && inet_ntop(AF_INET, &addr->sin_addr, ip, sizeof(ip))) {
-            state = ip;
-            break;
-        }
-    }
-    snprintf(text, capacity, "%s", state);
-    freeifaddrs(interfaces);
+    (void)pilot_wifi_get_ipv4(DEVICE, text, capacity);
 }
 
-static const PilotApi *g_api = NULL;
 static volatile int g_shutting_down = 0;
 static volatile int g_wifi_started = 0;
 static volatile int g_tried_bringup = 0;
-static volatile int g_started_dhcp = 0;
+static volatile int64_t g_last_dhcp_sec = 0;
 static volatile int g_resume_pending = 0;
+static volatile int g_ps_disabled = 0;
+static volatile int64_t g_last_ps_off_sec = 0;
+
+static int64_t sdb_mono_sec(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec;
+}
 static int g_sus_hooked = 0;
 static int g_res_hooked = 0;
 
@@ -547,7 +724,8 @@ static void sdb_logf(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    pm_emit_log(g_api, buf);
+    if (g_api && g_api->log && g_api->log->print)
+        g_api->log->print(buf);
 }
 
 static void sdb_on_suspend(void)
@@ -556,155 +734,115 @@ static void sdb_on_suspend(void)
     __atomic_store_n(&g_shutting_down, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_resume_pending, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_tried_bringup, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_started_dhcp, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_last_dhcp_sec, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ps_disabled, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_last_ps_off_sec, 0, __ATOMIC_RELEASE);
     sdb_logf("SDB_SUSPEND wifi=%d", was_started);
     if (!was_started)
         return;
-    char reply[128];
-    (void)request("TERMINATE", reply, sizeof(reply));
-    if (system("killall -q wpa_supplicant dhcpcd >/dev/null 2>&1; ip link set wlan0 down >/dev/null 2>&1") != 0) {}
+    pilot_wifi_stop_sta(DEVICE, CONTROL);
     __atomic_store_n(&g_wifi_started, 0, __ATOMIC_RELEASE);
 }
 
 static void sdb_on_resume(void)
 {
     __atomic_store_n(&g_tried_bringup, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_started_dhcp, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_last_dhcp_sec, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ps_disabled, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_last_ps_off_sec, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_resume_pending, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_shutting_down, 0, __ATOMIC_RELEASE);
     sdb_logf("SDB_RESUME");
 }
 
-static int install_wlan_hook(void *wlan_handle,
-                             const char *sym_name,
-                             uint32_t exp0,
-                             uint32_t exp1,
-                             uint32_t exp2,
-                             uint64_t ne_target_off,
-                             void (*cb)(void))
-{
-    if (!wlan_handle)
-        return 0;
-    void *sym = dlsym(wlan_handle, sym_name);
-    if (!sym)
-        return 0;
-    uint64_t site_va = (uint64_t)(uintptr_t)sym;
-    uint32_t orig0 = 0u, orig1 = 0u, orig2 = 0u;
-    memcpy(&orig0, (const void *)(uintptr_t)(site_va + 0u), 4u);
-    memcpy(&orig1, (const void *)(uintptr_t)(site_va + 4u), 4u);
-    memcpy(&orig2, (const void *)(uintptr_t)(site_va + 8u), 4u);
-    if (orig0 != exp0 || orig1 != exp1 || orig2 != exp2)
-        return 0;
-
-    PilotApHookHub *hub = pilot_ap_hub_acquire();
-    PilotApProcMaps maps;
-    if (!hub || !pilot_ap_load_maps(&maps))
-        return 0;
-    uint64_t first = (site_va > 0x07000000ULL) ? (site_va - 0x07000000ULL) : 0x10000ULL;
-    uint64_t last  = site_va + 0x07000000ULL;
-    uint64_t tramp = 0u;
-    if (!pilot_ap_pool_alloc(hub, &maps, first, last, 16u * 4u, 16u, NULL, NULL, &tramp, NULL))
-        return 0;
-
-    uint64_t fn = (uint64_t)(uintptr_t)cb;
-    uint32_t code[16];
-    size_t n = 0u;
-    code[n++] = 0xa9bf7bfdu; /* stp x29, x30, [sp, #-16]! */
-    code[n++] = 0x910003fdu; /* mov x29, sp */
-    code[n++] = 0xa9bf07e0u; /* stp x0, x1, [sp, #-16]! */
-    code[n++] = 0xd2800009u | (((uint32_t)((fn >>  0) & 0xffffu)) << 5);
-    code[n++] = 0xf2a00009u | (((uint32_t)((fn >> 16) & 0xffffu)) << 5);
-    code[n++] = 0xf2c00009u | (((uint32_t)((fn >> 32) & 0xffffu)) << 5);
-    code[n++] = 0xf2e00009u | (((uint32_t)((fn >> 48) & 0xffffu)) << 5);
-    code[n++] = 0xd63f0120u; /* blr x9 */
-    code[n++] = 0xa8c107e0u; /* ldp x0, x1, [sp], #16 */
-    code[n++] = 0xa8c17bfdu; /* ldp x29, x30, [sp], #16 */
-    if (ne_target_off != 0u) {
-        code[n++] = orig0;       /* cmp w0, #0x8 */
-        code[n++] = 0x54000040u; /* b.eq +8 */
-        if (!pilot_ap_encode_branch(tramp + n * 4u, site_va + ne_target_off, 0, &code[n]))
-            return 0;
-        ++n;
-        code[n++] = orig2;       /* stp x29, x30, [sp, #-32]! */
-    } else {
-        code[n++] = orig0;
-        code[n++] = orig1;
-        code[n++] = orig2;
-    }
-    if (!pilot_ap_encode_branch(tramp + n * 4u, site_va + 12u, 0, &code[n]))
-        return 0;
-    ++n;
-
-    if (!pilot_ap_pool_write(hub, tramp, code, n * 4u))
-        return 0;
-    uint32_t b_insn = 0u;
-    if (!pilot_ap_encode_branch(site_va, tramp, 0, &b_insn))
-        return 0;
-    uint64_t p_start = site_va & ~(PILOT_AP_PAGE_SIZE - 1ULL);
-    if (mprotect((void *)(uintptr_t)p_start, PILOT_AP_PAGE_SIZE,
-                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
-        return 0;
-    memcpy((void *)(uintptr_t)site_va, &b_insn, sizeof(b_insn));
-    pilot_ap_flush_icache(site_va, sizeof(b_insn));
-    (void)mprotect((void *)(uintptr_t)p_start, PILOT_AP_PAGE_SIZE, PROT_READ | PROT_EXEC);
-    return 1;
-}
-
-static void install_wlan_hooks(void *wlan_handle)
-{
-    if (!g_sus_hooked)
-        g_sus_hooked = install_wlan_hook(wlan_handle, "wlanResource_sus",
-                                         0xa9bc7bfdu, 0x910003fdu, 0xa90153f3u,
-                                         0u, sdb_on_suspend);
-    if (!g_res_hooked)
-        g_res_hooked = install_wlan_hook(wlan_handle, "wlanResource_res",
-                                         0x7100201fu, 0x54000481u, 0xa9be7bfdu,
-                                         0x94u, sdb_on_resume);
-    sdb_logf("SDB_HOOK sus=%d res=%d", g_sus_hooked, g_res_hooked);
-}
-
-static void bring_up_wifi(const PilotApi *api)
+static void bring_up_wifi(void)
 {
     if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) return;
-    if (!load_wifi_conf(api)) return;
-    void *h = dlopen("libWlanResource.so", RTLD_NOLOAD | RTLD_NOW);
-    if (!h) h = dlopen("libWlanResource.so", RTLD_NOW);
+    if (!g_conf_ready || !g_token[0]) return;
+    void *h = pilot_wifi_open_wlan_resource();
     if (!h) return;
 
-    install_wlan_hooks(h);
+    pilot_wifi_install_sus_res_hooks(h, &g_sus_hooked, &g_res_hooked,
+                                     sdb_on_suspend, sdb_on_resume);
+    sdb_logf("SDB_HOOK sus=%d res=%d", g_sus_hooked, g_res_hooked);
 
-    int (*start_wlan)(int, int, int) = dlsym(h, "_Z9startWlanbhh");
-    int sw_ret = start_wlan ? start_wlan(0, 0, 0) : -999;
+    int sw_ret = pilot_wifi_start_hw(h);
     sdb_logf("SDB_WIFI_UP start_wlan=%d", sw_ret);
     if (sw_ret != 0) return;
     __atomic_store_n(&g_wifi_started, 1, __ATOMIC_RELEASE);
 
+    (void)pilot_wifi_set_regdom(g_country);
     if (system("mkdir -p /tmp_network/run") != 0) {}
     FILE *wf = fopen("/tmp_network/sdb_wpa.conf", "w");
     if (wf) {
         fprintf(wf,
                 "ctrl_interface=/tmp_network/run/wpa_supplicant\n"
+                "country=%s\n"
                 "ap_scan=1\n"
                 "network={\n"
                 "    ssid=\"%s\"\n"
                 "    psk=\"%s\"\n"
                 "}\n",
-                g_ssid, g_psk);
+                g_country, g_ssid, g_psk);
         fclose(wf);
     }
     if (system("/usr/bin/wpa_supplicant -Dnl80211 -i wlan0 -c /tmp_network/sdb_wpa.conf -B >/tmp_network/wpa.log 2>&1") != 0) {}
 }
 
-static void describe(char *text, size_t capacity, const PilotApi *api)
+static pthread_mutex_t g_fsys_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_sdb_mem_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_exec_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_cli_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_cli_active = 0;
+
+static void ensure_wifi_awake(int64_t now_s)
 {
-    if (!load_wifi_conf(api)) {
-        snprintf(text, capacity, "Missing wifi.conf (ssid=/psk=)");
+    int64_t last_ps = __atomic_load_n(&g_last_ps_off_sec, __ATOMIC_ACQUIRE);
+    int first = !__atomic_load_n(&g_ps_disabled, __ATOMIC_ACQUIRE);
+    if (!first && (now_s - last_ps) < 30)
+        return;
+
+    __atomic_store_n(&g_last_ps_off_sec, now_s, __ATOMIC_RELEASE);
+    if (pilot_wifi_brcm_available()) {
+        int pm_val = -1, mpc_val = -1, roam_val = -1;
+        int pm_ok = (pilot_wifi_brcm_get_int(DEVICE, "PM", &pm_val) == 0 && pm_val == 0);
+        int mpc_ok = (pilot_wifi_brcm_get_int(DEVICE, "mpc", &mpc_val) == 0 && mpc_val == 0);
+        int roam_ok = (pilot_wifi_brcm_get_int(DEVICE, "roam_off", &roam_val) == 0 && roam_val == 1);
+        int changed = 0;
+        if (!pm_ok) {
+            pm_ok = (pilot_wifi_brcm_set_int(DEVICE, "PM", 0) == 0);
+            changed = 1;
+        }
+        if (!mpc_ok) {
+            mpc_ok = (pilot_wifi_brcm_set_int(DEVICE, "mpc", 0) == 0);
+            changed = 1;
+        }
+        if (!roam_ok) {
+            roam_ok = (pilot_wifi_brcm_set_int(DEVICE, "roam_off", 1) == 0);
+            changed = 1;
+        }
+        int prev_disabled = __atomic_exchange_n(&g_ps_disabled, (pm_ok && mpc_ok && roam_ok) ? 1 : 0, __ATOMIC_ACQ_REL);
+        if (!prev_disabled || changed || !pm_ok || !mpc_ok || !roam_ok) {
+            sdb_logf("SDB_PS_OFF wl pm_ok=%d mpc_ok=%d roam_ok=%d", pm_ok, mpc_ok, roam_ok);
+        }
         return;
     }
+
+    int ps_rc = pilot_wifi_set_power_save(DEVICE, 0);
+    if (!__atomic_exchange_n(&g_ps_disabled, 1, __ATOMIC_ACQ_REL) || ps_rc != 0) {
+        sdb_logf("SDB_PS_OFF rc=%d", ps_rc);
+    }
+}
+
+static void describe(char *text, size_t capacity)
+{
     char status[4096];
     if (!request("STATUS", status, sizeof(status))) {
+        __atomic_store_n(&g_ps_disabled, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_last_ps_off_sec, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_last_dhcp_sec, 0, __ATOMIC_RELEASE);
         if (!__atomic_exchange_n(&g_tried_bringup, 1, __ATOMIC_ACQ_REL)) {
-            bring_up_wifi(api);
+            bring_up_wifi();
         }
         char address[64];
         wlan_address(address, sizeof(address));
@@ -718,22 +856,36 @@ static void describe(char *text, size_t capacity, const PilotApi *api)
         if (strncmp(line, "wpa_state=", 10) == 0) state = line + 10;
     }
     if (!state || strcmp(state, "COMPLETED") != 0) {
+        __atomic_store_n(&g_ps_disabled, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_last_ps_off_sec, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_last_dhcp_sec, 0, __ATOMIC_RELEASE);
         snprintf(text, capacity, "%s | %s", g_ssid, state ? state : "unknown");
         return;
     }
 
+    int64_t now_s = sdb_mono_sec();
+    ensure_wifi_awake(now_s);
+
     char address[64];
     wlan_address(address, sizeof(address));
-    if (!__atomic_exchange_n(&g_started_dhcp, 1, __ATOMIC_ACQ_REL) &&
-        strcmp(address, DEVICE " no IPv4") == 0) {
-        if (system("/usr/sbin/dhcpcd -4 -b wlan0 >/tmp_network/dhcpcd.log 2>&1") != 0) {}
+    if (strcmp(address, DEVICE " no IPv4") == 0) {
+        int64_t last_d = __atomic_load_n(&g_last_dhcp_sec, __ATOMIC_ACQUIRE);
+        if (last_d == 0 || (now_s - last_d) >= 15) {
+            __atomic_store_n(&g_last_dhcp_sec, now_s, __ATOMIC_RELEASE);
+            int drc = system("/usr/sbin/dhcpcd -4 -b wlan0 >/tmp_network/dhcpcd.log 2>&1");
+            sdb_logf("SDB_DHCP_TRY rc=%d", drc);
+        }
+    } else {
+        __atomic_store_n(&g_last_dhcp_sec, now_s, __ATOMIC_RELEASE);
     }
-    snprintf(text, capacity, "%.40s | %.40s:%d", g_ssid, address, SDB_PORT);
+    snprintf(text, capacity, "%.32s | %.32s:%d %s",
+             g_ssid, address, SDB_PORT, "[LOCK]");
 }
 
 static void *monitor(void *arg)
 {
-    const PilotApi *api = arg;
+    (void)arg;
+    if (!g_conf_ready || !g_token[0]) return NULL;
     sleep(5);
     char previous[128] = "", text[128];
     for (;;) {
@@ -746,7 +898,7 @@ static void *monitor(void *arg)
             if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE))
                 continue;
         }
-        describe(text, sizeof(text), api);
+        describe(text, sizeof(text));
         if (strcmp(previous, text) != 0 &&
             pilot_ui_set_module_desc("pilot_sdb.so", text) == PILOT_STATUS_OK) {
             snprintf(previous, sizeof(previous), "%s", text);
@@ -851,14 +1003,18 @@ static void handle_get_fsys(int fd, const char *sd_path)
         g_fsys.close(handle);
         return;
     }
-    char buf[8192];
+    char fallback[8192];
+    char *heap_buf = (char *)malloc(SDB_IO_BUF_SIZE);
+    char *buf = heap_buf ? heap_buf : fallback;
+    size_t buf_sz = heap_buf ? SDB_IO_BUF_SIZE : sizeof(fallback);
     int64_t rem = size;
     while (rem > 0) {
-        size_t want = rem > (int64_t)sizeof(buf) ? sizeof(buf) : (size_t)rem;
+        size_t want = rem > (int64_t)buf_sz ? buf_sz : (size_t)rem;
         int n = g_fsys.read(handle, buf, want);
         if (n <= 0 || send_all(fd, buf, (size_t)n) != 0) break;
         rem -= n;
     }
+    free(heap_buf);
     g_fsys.close(handle);
 }
 
@@ -870,11 +1026,14 @@ static void handle_put_fsys(int fd, const char *sd_path, long long size)
         send_err(fd, "fsys create failed");
         return;
     }
-    char buf[8192];
+    char fallback[8192];
+    char *heap_buf = (char *)malloc(SDB_IO_BUF_SIZE);
+    char *buf = heap_buf ? heap_buf : fallback;
+    size_t buf_sz = heap_buf ? SDB_IO_BUF_SIZE : sizeof(fallback);
     long long rem = size;
     int ok_flag = 1;
     while (rem > 0) {
-        size_t want = rem > (long long)sizeof(buf) ? sizeof(buf) : (size_t)rem;
+        size_t want = rem > (long long)buf_sz ? buf_sz : (size_t)rem;
         ssize_t n = recv(fd, buf, want, 0);
         if (n <= 0) { ok_flag = 0; break; }
         size_t off = 0;
@@ -886,18 +1045,720 @@ static void handle_put_fsys(int fd, const char *sd_path, long long size)
         if (!ok_flag) break;
         rem -= n;
     }
+    free(heap_buf);
     if (ok_flag && g_fsys.flush(handle) != 0) ok_flag = 0;
     if (g_fsys.close(handle) != 0) ok_flag = 0;
     if (!ok_flag) { send_err(fd, "fsys write failed"); return; }
     send_all(fd, "OK\n", 3);
 }
 
+static void handle_ls_fsys(int fd, const char *sd_dir)
+{
+    if (!g_fsys.ready || !g_fsys.find_first || !g_fsys.find_next) {
+        send_err(fd, "fsys dir unavailable");
+        return;
+    }
+    uint8_t *fi = (uint8_t *)malloc(FSYS_FIND_SIZE);
+    if (!fi) { send_err(fd, "oom"); return; }
+
+    char pat[1080];
+    size_t dlen = strlen(sd_dir);
+    while (dlen > 0 && sd_dir[dlen - 1] == '/') --dlen;
+    snprintf(pat, sizeof(pat), "%.*s/*", (int)dlen, sd_dir);
+
+    size_t cap = 4096, len = 0;
+    char *out = malloc(cap);
+    if (!out) { free(fi); send_err(fd, "oom"); return; }
+
+    if (g_fsys.find_first(pat, 0x37u, fi) == 0) {
+        do {
+            const char *name = NULL;
+            memcpy(&name, fi + 0, sizeof(name));
+            if (!name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            uint64_t sz = 0;
+            memcpy(&sz, fi + 8, sizeof(sz));
+            uint8_t attr = fi[38];
+            char type_ch = (attr & 0x10u) ? 'D' : 'F';
+
+            char row[320];
+            int rn = snprintf(row, sizeof(row), "%c %llu %s\n",
+                              type_ch, (unsigned long long)((attr & 0x10u) ? 0ULL : sz), name);
+            if (rn <= 0) continue;
+            if (len + (size_t)rn > cap) {
+                if (cap >= 1024 * 1024) break;
+                cap *= 2;
+                char *tmp = realloc(out, cap);
+                if (!tmp) break;
+                out = tmp;
+            }
+            memcpy(out + len, row, (size_t)rn);
+            len += (size_t)rn;
+        } while (g_fsys.find_next(fi) == 0);
+    }
+    free(fi);
+
+    char hdr[64];
+    int hn = snprintf(hdr, sizeof(hdr), "OK %zu\n", len);
+    if (hn > 0 && send_all(fd, hdr, (size_t)hn) == 0 && len > 0)
+        send_all(fd, out, len);
+    free(out);
+}
+
+static int random_nonce_hex(char out[33])
+{
+    uint8_t rnd[16];
+    int ufd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    ssize_t got = (ufd >= 0) ? read(ufd, rnd, sizeof(rnd)) : -1;
+    if (ufd >= 0) close(ufd);
+    if (got != (ssize_t)sizeof(rnd)) {
+        static uint64_t ctr = 0;
+        uint64_t seed = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 16) ^ (++ctr);
+        for (size_t i = 0; i < sizeof(rnd); ++i) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            rnd[i] = (uint8_t)(seed >> 56);
+        }
+    }
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(rnd); ++i) {
+        out[i * 2] = hex[(rnd[i] >> 4) & 0xF];
+        out[i * 2 + 1] = hex[rnd[i] & 0xF];
+    }
+    out[32] = 0;
+    return 1;
+}
+
+static int authenticate_client(int fd)
+{
+    if (!g_conf_ready || !g_token[0]) return 0;
+    char nonce[33];
+    random_nonce_hex(nonce);
+    char prompt[64];
+    int pn = snprintf(prompt, sizeof(prompt), "AUTH %s\n", nonce);
+    if (pn <= 0 || send_all(fd, prompt, (size_t)pn) != 0) return 0;
+
+    char resp[256];
+    if (recv_line(fd, resp, sizeof(resp)) < 0) return 0;
+    if (strncmp(resp, "AUTH ", 5) != 0 || strlen(resp + 5) != 64) {
+        send_err(fd, "auth required");
+        usleep(300000);
+        return 0;
+    }
+
+    char material[200];
+    int mn = snprintf(material, sizeof(material), "%s:%s", g_token, nonce);
+    if (mn <= 0 || (size_t)mn >= sizeof(material)) return 0;
+    uint8_t digest[32];
+    pilot_sha256_bytes(material, (size_t)mn, digest);
+    static const char hex[] = "0123456789abcdef";
+    char expected[65];
+    for (size_t i = 0; i < 32; ++i) {
+        expected[i * 2] = hex[(digest[i] >> 4) & 0xF];
+        expected[i * 2 + 1] = hex[digest[i] & 0xF];
+    }
+    expected[64] = 0;
+
+    unsigned char diff = 0;
+    for (size_t i = 0; i < 64; ++i) {
+        diff |= (unsigned char)tolower((unsigned char)resp[5 + i]) ^ (unsigned char)expected[i];
+    }
+    if (diff != 0) {
+        send_err(fd, "auth failed");
+        usleep(300000);
+        return 0;
+    }
+    return send_all(fd, "OK\n", 3) == 0;
+}
+
+/* ------------------------------------------------- Debug modules & reboot */
+
+struct sdb_mod_slot {
+    int in_use;
+    uint32_t gen;
+    char name[49];
+    char path[256];
+    void *handle;
+    SdbModInitFn init_fn;
+    SdbModCallFn call_fn;
+    SdbModDeinitFn deinit_fn;
+};
+
+static pthread_mutex_t g_mod_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct sdb_mod_slot g_mod_slots[SDB_DEBUG_MAX_SLOTS];
+static uint32_t g_mod_gen = 0;
+
+static void sanitize_single_line(char *dst, size_t dst_cap, const char *src)
+{
+    if (!dst || dst_cap == 0) return;
+    size_t i = 0;
+    if (src) {
+        while (*src && i + 1 < dst_cap) {
+            char c = *src++;
+            if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+            dst[i++] = c;
+        }
+    }
+    while (i > 0 && dst[i - 1] == ' ') --i;
+    dst[i] = '\0';
+}
+
+static void send_err_rc(int fd, const char *prefix, int rc, const char *detail)
+{
+    char clean[220];
+    char line[320];
+    sanitize_single_line(clean, sizeof(clean), detail);
+    int n;
+    if (clean[0])
+        n = snprintf(line, sizeof(line), "ERR %s rc=%d %s\n", prefix, rc, clean);
+    else
+        n = snprintf(line, sizeof(line), "ERR %s rc=%d\n", prefix, rc);
+    if (n > 0) {
+        size_t len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+        send_all(fd, line, len);
+    }
+}
+
+static void send_ok_body(int fd, const char *body, size_t len)
+{
+    char hdr[64];
+    int hn = snprintf(hdr, sizeof(hdr), "OK %zu\n", len);
+    if (hn > 0 && send_all(fd, hdr, (size_t)hn) == 0 && len > 0)
+        send_all(fd, body, len);
+}
+
+static int valid_mod_name(const char *name)
+{
+    if (!name || !*name || name[0] == '.' || strstr(name, "..") != NULL)
+        return 0;
+    size_t len = strlen(name);
+    if (len == 0 || len > 48)
+        return 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+            return 0;
+    }
+    return 1;
+}
+
+static int ensure_dir_recursive(const char *dir)
+{
+    char tmp[256];
+    int n = snprintf(tmp, sizeof(tmp), "%s", dir);
+    if (n <= 0 || (size_t)n >= sizeof(tmp))
+        return 0;
+    size_t len = (size_t)n;
+    while (len > 1 && tmp[len - 1] == '/')
+        tmp[--len] = '\0';
+
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+                return 0;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+        return 0;
+    int dfd = open(tmp, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0)
+        return 0;
+    if (close(dfd) != 0)
+        return 0;
+    return 1;
+}
+
+static int write_payload_to_file(int fd, long long size, const char *path)
+{
+    int out_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+    if (out_fd < 0)
+        return -1;
+
+    char fallback[8192];
+    char *heap_buf = (char *)malloc(SDB_IO_BUF_SIZE);
+    char *buf = heap_buf ? heap_buf : fallback;
+    size_t buf_sz = heap_buf ? SDB_IO_BUF_SIZE : sizeof(fallback);
+    long long rem = size;
+    int ok = 1;
+    while (rem > 0) {
+        size_t want = rem > (long long)buf_sz ? buf_sz : (size_t)rem;
+        ssize_t n = recv(fd, buf, want, 0);
+        if (n <= 0) { ok = 0; break; }
+        size_t off = 0;
+        while (off < (size_t)n) {
+            ssize_t w = write(out_fd, buf + off, (size_t)n - off);
+            if (w <= 0) {
+                if (w < 0 && errno == EINTR) continue;
+                ok = 0;
+                break;
+            }
+            off += (size_t)w;
+        }
+        if (!ok) break;
+        rem -= n;
+    }
+    free(heap_buf);
+    if (ok && fsync(out_fd) != 0 && errno != EINVAL)
+        ok = 0;
+    if (close(out_fd) != 0)
+        ok = 0;
+    if (ok)
+        (void)chmod(path, 0755);
+    return ok ? 0 : -1;
+}
+
+static struct sdb_mod_slot *find_slot_locked(const char *name)
+{
+    for (int i = 0; i < SDB_DEBUG_MAX_SLOTS; ++i) {
+        if (g_mod_slots[i].in_use && strcmp(g_mod_slots[i].name, name) == 0)
+            return &g_mod_slots[i];
+    }
+    return NULL;
+}
+
+static struct sdb_mod_slot *find_free_slot_locked(void)
+{
+    for (int i = 0; i < SDB_DEBUG_MAX_SLOTS; ++i) {
+        if (!g_mod_slots[i].in_use)
+            return &g_mod_slots[i];
+    }
+    return NULL;
+}
+
+static int unload_slot_locked(struct sdb_mod_slot *slot, char *out, size_t out_cap)
+{
+    int rc = 0;
+    if (out && out_cap > 0)
+        out[0] = '\0';
+    if (!slot || !slot->in_use)
+        return 0;
+    if (slot->deinit_fn)
+        rc = slot->deinit_fn(g_api, out, out_cap);
+    if (slot->handle)
+        (void)dlclose(slot->handle);
+    /* Intentionally keep staged .so in tmpfs (monotonic gen prevents reuse collisions). */
+    sdb_logf("SDB_MOD_UNLOAD name=%s gen=%u rc=%d", slot->name, (unsigned)slot->gen, rc);
+    memset(slot, 0, sizeof(*slot));
+    return rc;
+}
+
+static void unload_all_mods(void)
+{
+    pthread_mutex_lock(&g_mod_lock);
+    for (int i = 0; i < SDB_DEBUG_MAX_SLOTS; ++i) {
+        if (g_mod_slots[i].in_use) {
+            char dummy[256];
+            (void)unload_slot_locked(&g_mod_slots[i], dummy, sizeof(dummy));
+        }
+    }
+    pthread_mutex_unlock(&g_mod_lock);
+}
+
+static void handle_mod_list(int fd)
+{
+    char out[4096];
+    size_t pos = 0;
+    pthread_mutex_lock(&g_mod_lock);
+    for (int i = 0; i < SDB_DEBUG_MAX_SLOTS; ++i) {
+        const struct sdb_mod_slot *s = &g_mod_slots[i];
+        if (!s->in_use) continue;
+        int n = snprintf(out + pos, sizeof(out) - pos,
+                         "%s gen=%u init=%d call=%d deinit=%d path=%s\n",
+                         s->name, (unsigned)s->gen,
+                         s->init_fn ? 1 : 0,
+                         s->call_fn ? 1 : 0,
+                         s->deinit_fn ? 1 : 0,
+                         s->path);
+        if (n <= 0) break;
+        if ((size_t)n >= sizeof(out) - pos) {
+            pos = sizeof(out) - 1;
+            break;
+        }
+        pos += (size_t)n;
+    }
+    pthread_mutex_unlock(&g_mod_lock);
+    send_ok_body(fd, out, pos);
+}
+
+static void handle_mod_load(int fd, char *args)
+{
+    char *sp1 = strchr(args, ' ');
+    if (!sp1) { send_err(fd, "usage: MOD LOAD <name> <size> [arg]"); return; }
+    *sp1 = '\0';
+    const char *name = args;
+    if (!valid_mod_name(name)) { send_err(fd, "bad module name"); return; }
+
+    char *size_str = sp1 + 1;
+    char *sp2 = strchr(size_str, ' ');
+    const char *mod_arg = "";
+    if (sp2) {
+        *sp2 = '\0';
+        mod_arg = sp2 + 1;
+    }
+    unsigned long long size = 0;
+    if (!parse_u64(size_str, &size) || size == 0 || size > SDB_DEBUG_MAX_SO_BYTES) {
+        send_err(fd, "bad module size");
+        return;
+    }
+
+    if (!ensure_dir_recursive(SDB_DEBUG_DIR)) {
+        send_err(fd, "debug dir unavailable");
+        return;
+    }
+
+    pthread_mutex_lock(&g_mod_lock);
+    struct sdb_mod_slot *existing = find_slot_locked(name);
+    struct sdb_mod_slot *free_slot = existing ? existing : find_free_slot_locked();
+    if (!free_slot) {
+        pthread_mutex_unlock(&g_mod_lock);
+        send_err(fd, "no free module slot");
+        return;
+    }
+    uint32_t gen = ++g_mod_gen;
+    pthread_mutex_unlock(&g_mod_lock);
+
+    char path[256];
+    int pn = snprintf(path, sizeof(path), "%s/%s_%u.so", SDB_DEBUG_DIR, name, (unsigned)gen);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+        send_err(fd, "path too long");
+        return;
+    }
+    if (write_payload_to_file(fd, (long long)size, path) != 0) {
+        send_err(fd, "stage write failed");
+        return;
+    }
+
+    char *out = (char *)calloc(1, SDB_DEBUG_OUT_CAP);
+    char *deinit_out = (char *)calloc(1, 4096);
+    if (!out || !deinit_out) {
+        free(out);
+        free(deinit_out);
+        send_err(fd, "oom");
+        return;
+    }
+
+    pthread_mutex_lock(&g_mod_lock);
+    existing = find_slot_locked(name);
+    int reloaded = 0;
+    if (existing) {
+        (void)unload_slot_locked(existing, deinit_out, 4096);
+        reloaded = 1;
+    }
+    struct sdb_mod_slot *slot = existing ? existing : find_free_slot_locked();
+    if (!slot) {
+        pthread_mutex_unlock(&g_mod_lock);
+        free(out);
+        free(deinit_out);
+        send_err(fd, "no free module slot");
+        return;
+    }
+
+    (void)dlerror();
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        const char *err = dlerror();
+        pthread_mutex_unlock(&g_mod_lock);
+        send_err_rc(fd, "dlopen", -1, err ? err : "failed");
+        free(out);
+        free(deinit_out);
+        return;
+    }
+
+    SdbModInitFn init_fn = (SdbModInitFn)dlsym(handle, SDB_MOD_INIT_SYMBOL);
+    SdbModCallFn call_fn = (SdbModCallFn)dlsym(handle, SDB_MOD_CALL_SYMBOL);
+    SdbModDeinitFn deinit_fn = (SdbModDeinitFn)dlsym(handle, SDB_MOD_DEINIT_SYMBOL);
+    if (!init_fn && !call_fn) {
+        SdbProbeMainFn probe_fn = (SdbProbeMainFn)dlsym(handle, SDB_PROBE_MAIN_SYMBOL);
+        if (probe_fn)
+            call_fn = (SdbModCallFn)probe_fn;
+    }
+    if (!init_fn && !call_fn) {
+        (void)dlclose(handle);
+        pthread_mutex_unlock(&g_mod_lock);
+        send_err(fd, "no exported entry (sdb_mod_init/sdb_mod_call/sdb_probe_main)");
+        free(out);
+        free(deinit_out);
+        return;
+    }
+
+    int rc = 0;
+    if (init_fn)
+        rc = init_fn(g_api, mod_arg, out, SDB_DEBUG_OUT_CAP);
+    if (rc != 0) {
+        char rollback_out[256];
+        if (deinit_fn)
+            (void)deinit_fn(g_api, rollback_out, sizeof(rollback_out));
+        (void)dlclose(handle);
+        pthread_mutex_unlock(&g_mod_lock);
+        send_err_rc(fd, "init", rc, out);
+        free(out);
+        free(deinit_out);
+        return;
+    }
+
+    memset(slot, 0, sizeof(*slot));
+    slot->in_use = 1;
+    slot->gen = gen;
+    snprintf(slot->name, sizeof(slot->name), "%.48s", name);
+    snprintf(slot->path, sizeof(slot->path), "%.255s", path);
+    slot->handle = handle;
+    slot->init_fn = init_fn;
+    slot->call_fn = call_fn;
+    slot->deinit_fn = deinit_fn;
+    pthread_mutex_unlock(&g_mod_lock);
+
+    sdb_logf("SDB_MOD_LOAD name=%s gen=%u path=%s", name, (unsigned)gen, path);
+
+    out[SDB_DEBUG_OUT_CAP - 1] = '\0';
+    size_t out_len = strlen(out);
+    if (reloaded && deinit_out[0]) {
+        char clean[256];
+        sanitize_single_line(clean, sizeof(clean), deinit_out);
+        char prefix[300];
+        int plen = snprintf(prefix, sizeof(prefix), "[reloaded: %s]\n", clean);
+        if (plen > 0) {
+            size_t pl = (size_t)plen < sizeof(prefix) ? (size_t)plen : sizeof(prefix) - 1;
+            char *combined = (char *)malloc(pl + out_len + 1);
+            if (combined) {
+                memcpy(combined, prefix, pl);
+                memcpy(combined + pl, out, out_len);
+                send_ok_body(fd, combined, pl + out_len);
+                free(combined);
+                free(out);
+                free(deinit_out);
+                return;
+            }
+        }
+    }
+    send_ok_body(fd, out, out_len);
+    free(out);
+    free(deinit_out);
+}
+
+static void handle_mod_call(int fd, char *args)
+{
+    char *sp = strchr(args, ' ');
+    const char *mod_arg = "";
+    if (sp) {
+        *sp = '\0';
+        mod_arg = sp + 1;
+    }
+    const char *name = args;
+    if (!valid_mod_name(name)) { send_err(fd, "bad module name"); return; }
+
+    char *out = (char *)calloc(1, SDB_DEBUG_OUT_CAP);
+    if (!out) { send_err(fd, "oom"); return; }
+
+    pthread_mutex_lock(&g_mod_lock);
+    struct sdb_mod_slot *slot = find_slot_locked(name);
+    if (!slot) {
+        pthread_mutex_unlock(&g_mod_lock);
+        free(out);
+        send_err(fd, "module not loaded");
+        return;
+    }
+    if (!slot->call_fn) {
+        pthread_mutex_unlock(&g_mod_lock);
+        free(out);
+        send_err(fd, "module has no sdb_mod_call");
+        return;
+    }
+    int rc = slot->call_fn(g_api, mod_arg, out, SDB_DEBUG_OUT_CAP);
+    pthread_mutex_unlock(&g_mod_lock);
+
+    out[SDB_DEBUG_OUT_CAP - 1] = '\0';
+    if (rc != 0)
+        send_err_rc(fd, "call", rc, out);
+    else
+        send_ok_body(fd, out, strlen(out));
+    free(out);
+}
+
+static void handle_mod_unload(int fd, const char *name)
+{
+    if (strcmp(name, "ALL") == 0) {
+        char *out = (char *)calloc(1, 8192);
+        if (!out) { send_err(fd, "oom"); return; }
+        size_t pos = 0;
+        pthread_mutex_lock(&g_mod_lock);
+        for (int i = 0; i < SDB_DEBUG_MAX_SLOTS; ++i) {
+            if (!g_mod_slots[i].in_use) continue;
+            char sname[49];
+            snprintf(sname, sizeof(sname), "%s", g_mod_slots[i].name);
+            char dout[512];
+            int rc = unload_slot_locked(&g_mod_slots[i], dout, sizeof(dout));
+            char clean[256];
+            sanitize_single_line(clean, sizeof(clean), dout);
+            int n = snprintf(out + pos, 8192 - pos, "%s rc=%d%s%s\n",
+                             sname, rc, clean[0] ? " " : "", clean);
+            if (n > 0) {
+                pos += (size_t)n < 8192 - pos ? (size_t)n : (8192 - pos - 1);
+            }
+        }
+        pthread_mutex_unlock(&g_mod_lock);
+        send_ok_body(fd, out, pos);
+        free(out);
+        return;
+    }
+
+    if (!valid_mod_name(name)) { send_err(fd, "bad module name"); return; }
+
+    char *out = (char *)calloc(1, SDB_DEBUG_OUT_CAP);
+    if (!out) { send_err(fd, "oom"); return; }
+
+    pthread_mutex_lock(&g_mod_lock);
+    struct sdb_mod_slot *slot = find_slot_locked(name);
+    if (!slot) {
+        pthread_mutex_unlock(&g_mod_lock);
+        free(out);
+        send_err(fd, "module not loaded");
+        return;
+    }
+    int rc = unload_slot_locked(slot, out, SDB_DEBUG_OUT_CAP);
+    pthread_mutex_unlock(&g_mod_lock);
+
+    out[SDB_DEBUG_OUT_CAP - 1] = '\0';
+    if (rc != 0)
+        send_err_rc(fd, "deinit", rc, out);
+    else
+        send_ok_body(fd, out, strlen(out));
+    free(out);
+}
+
+static void handle_mod(int fd, char *args)
+{
+    if (!g_allow_exec) {
+        send_err(fd, "exec disabled (set allow_exec=1 in wifi.conf)");
+        return;
+    }
+    if (strcmp(args, "LIST") == 0) { handle_mod_list(fd); return; }
+    if (strncmp(args, "LOAD ", 5) == 0) { handle_mod_load(fd, args + 5); return; }
+    if (strncmp(args, "CALL ", 5) == 0) { handle_mod_call(fd, args + 5); return; }
+    if (strncmp(args, "UNLOAD ", 7) == 0) { handle_mod_unload(fd, args + 7); return; }
+    send_err(fd, "usage: MOD LIST|LOAD|CALL|UNLOAD ...");
+}
+
+static void handle_runso(int fd, char *args)
+{
+    if (!g_allow_exec) {
+        send_err(fd, "exec disabled (set allow_exec=1 in wifi.conf)");
+        return;
+    }
+    char *sp = strchr(args, ' ');
+    const char *probe_arg = "";
+    if (sp) {
+        *sp = '\0';
+        probe_arg = sp + 1;
+    }
+    unsigned long long size = 0;
+    if (!parse_u64(args, &size) || size == 0 || size > SDB_DEBUG_MAX_SO_BYTES) {
+        send_err(fd, "bad module size");
+        return;
+    }
+    if (!ensure_dir_recursive(SDB_DEBUG_DIR)) {
+        send_err(fd, "debug dir unavailable");
+        return;
+    }
+
+    pthread_mutex_lock(&g_mod_lock);
+    uint32_t gen = ++g_mod_gen;
+    pthread_mutex_unlock(&g_mod_lock);
+
+    char path[256];
+    int pn = snprintf(path, sizeof(path), "%s/oneshot_%u.so", SDB_DEBUG_DIR, (unsigned)gen);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+        send_err(fd, "path too long");
+        return;
+    }
+    if (write_payload_to_file(fd, (long long)size, path) != 0) {
+        send_err(fd, "stage write failed");
+        return;
+    }
+
+    char *out = (char *)calloc(1, SDB_DEBUG_OUT_CAP);
+    if (!out) { send_err(fd, "oom"); return; }
+
+    (void)dlerror();
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        const char *err = dlerror();
+        send_err_rc(fd, "dlopen", -1, err ? err : "failed");
+        free(out);
+        return;
+    }
+
+    SdbProbeMainFn fn = (SdbProbeMainFn)dlsym(handle, SDB_PROBE_MAIN_SYMBOL);
+    if (!fn) fn = (SdbProbeMainFn)dlsym(handle, SDB_MOD_CALL_SYMBOL);
+    if (!fn) fn = (SdbProbeMainFn)dlsym(handle, SDB_MOD_INIT_SYMBOL);
+    if (!fn) {
+        (void)dlclose(handle);
+        send_err(fd, "no exported entry (sdb_probe_main/sdb_mod_call/sdb_mod_init)");
+        free(out);
+        return;
+    }
+
+    int rc = fn(g_api, probe_arg, out, SDB_DEBUG_OUT_CAP);
+    (void)dlclose(handle);
+    /* Intentionally keep staged .so in tmpfs until power-off. */
+    sdb_logf("SDB_RUNSO gen=%u rc=%d path=%s", (unsigned)gen, rc, path);
+
+    out[SDB_DEBUG_OUT_CAP - 1] = '\0';
+    if (rc != 0)
+        send_err_rc(fd, "runso", rc, out);
+    else
+        send_ok_body(fd, out, strlen(out));
+    free(out);
+}
+
+#ifdef SDB_HOST_TEST
+extern void sdb_host_test_on_reboot(void);
+static void sdb_do_reboot(void)
+{
+    sdb_host_test_on_reboot();
+}
+#else
+static void sdb_do_reboot(void)
+{
+    (void)reboot(RB_AUTOBOOT);
+}
+#endif
+
+static void handle_reboot(int fd)
+{
+    if (!g_allow_reboot) {
+        send_err(fd, "reboot disabled (set allow_reboot=1 or allow_exec=1 in wifi.conf)");
+        return;
+    }
+    unload_all_mods();
+    sdb_logf("SDB_REBOOT");
+    (void)send_all(fd, "OK rebooting\n", 13);
+    (void)shutdown(fd, SHUT_WR);
+    usleep(150000);
+    sync();
+    usleep(100000);
+    sdb_do_reboot();
+}
+
+static void set_socket_timeouts(int fd, int sec)
+{
+    struct timeval tv = {.tv_sec = sec, .tv_usec = 0};
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
 static void handle_sdb_client(int fd)
 {
+    set_socket_timeouts(fd, SDB_AUTH_TIMEOUT_SEC);
+
+    if (!authenticate_client(fd)) return;
+
     /* CPMEM PATCH carries two 1024-char hex strings for a 512-byte patch, so
      * the request line has to hold well over 2 KiB. */
     char line[4096];
     if (recv_line(fd, line, sizeof(line)) < 0) return;
+
+    set_socket_timeouts(fd, SDB_IO_TIMEOUT_SEC);
 
     if (strcmp(line, "PING") == 0) {
         send_all(fd, "OK\n", 3);
@@ -905,6 +1766,10 @@ static void handle_sdb_client(int fd)
     }
 
     if (strncmp(line, "SHELL ", 6) == 0) {
+        if (!g_allow_shell) {
+            send_err(fd, "shell disabled (set allow_shell=1 in wifi.conf)");
+            return;
+        }
         if (is_dangerous_cmd(line + 6)) {
             send_err(fd, "dangerous command blocked");
             return;
@@ -937,10 +1802,32 @@ static void handle_sdb_client(int fd)
         return;
     }
 
+    if (strncmp(line, "LS ", 3) == 0) {
+        if (!is_path_allowed(line + 3)) {
+            send_err(fd, "path outside pilot sandbox");
+            return;
+        }
+        char sd_path[1024];
+        if (!resolve_sd_path(line + 3, sd_path, sizeof(sd_path))) {
+            send_err(fd, "sd:/ path required");
+            return;
+        }
+        pthread_mutex_lock(&g_fsys_lock);
+        handle_ls_fsys(fd, sd_path);
+        pthread_mutex_unlock(&g_fsys_lock);
+        return;
+    }
+
     if (strncmp(line, "GET ", 4) == 0) {
+        if (!is_path_allowed(line + 4)) {
+            send_err(fd, "path outside pilot sandbox");
+            return;
+        }
         char sd_path[1024];
         if (resolve_sd_path(line + 4, sd_path, sizeof(sd_path))) {
+            pthread_mutex_lock(&g_fsys_lock);
             handle_get_fsys(fd, sd_path);
+            pthread_mutex_unlock(&g_fsys_lock);
             return;
         }
         FILE *fp = fopen(line + 4, "rb");
@@ -951,11 +1838,15 @@ static void handle_sdb_client(int fd)
         char hdr[64];
         int hn = snprintf(hdr, sizeof(hdr), "OK %ld\n", sz);
         if (hn <= 0 || send_all(fd, hdr, (size_t)hn) != 0) { fclose(fp); return; }
-        char buf[8192];
+        char fallback[8192];
+        char *heap_buf = (char *)malloc(SDB_IO_BUF_SIZE);
+        char *buf = heap_buf ? heap_buf : fallback;
+        size_t buf_sz = heap_buf ? SDB_IO_BUF_SIZE : sizeof(fallback);
         size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        while ((n = fread(buf, 1, buf_sz, fp)) > 0) {
             if (send_all(fd, buf, n) != 0) break;
         }
+        free(heap_buf);
         fclose(fp);
         return;
     }
@@ -967,10 +1858,16 @@ static void handle_sdb_client(int fd)
         const char *path = line + 4;
         long long size = strtoll(sp + 1, NULL, 10);
         if (size < 0) { send_err(fd, "bad size"); return; }
+        if (!is_path_allowed(path)) {
+            send_err(fd, "path outside pilot sandbox");
+            return;
+        }
 
         char sd_path[1024];
         if (resolve_sd_path(path, sd_path, sizeof(sd_path))) {
+            pthread_mutex_lock(&g_fsys_lock);
             handle_put_fsys(fd, sd_path, size);
+            pthread_mutex_unlock(&g_fsys_lock);
             return;
         }
 
@@ -979,11 +1876,14 @@ static void handle_sdb_client(int fd)
         FILE *fp = fopen(tmp_path, "wb");
         if (!fp) { send_err(fd, strerror(errno)); return; }
 
-        char buf[8192];
+        char fallback[8192];
+        char *heap_buf = (char *)malloc(SDB_IO_BUF_SIZE);
+        char *buf = heap_buf ? heap_buf : fallback;
+        size_t buf_sz = heap_buf ? SDB_IO_BUF_SIZE : sizeof(fallback);
         long long rem = size;
         int ok_flag = 1;
         while (rem > 0) {
-            size_t want = rem > (long long)sizeof(buf) ? sizeof(buf) : (size_t)rem;
+            size_t want = rem > (long long)buf_sz ? buf_sz : (size_t)rem;
             ssize_t n = recv(fd, buf, want, 0);
             if (n <= 0 || fwrite(buf, 1, (size_t)n, fp) != (size_t)n) {
                 ok_flag = 0;
@@ -991,6 +1891,7 @@ static void handle_sdb_client(int fd)
             }
             rem -= n;
         }
+        free(heap_buf);
         fflush(fp);
         fsync(fileno(fp));
         fclose(fp);
@@ -1011,20 +1912,115 @@ static void handle_sdb_client(int fd)
     }
 
     if (strncmp(line, "CPMEM ", 6) == 0) {
+        pthread_mutex_lock(&g_sdb_mem_lock);
         handle_cpmem(fd, line + 6);
+        pthread_mutex_unlock(&g_sdb_mem_lock);
         return;
     }
 
     if (strncmp(line, "APMEM ", 6) == 0) {
+        pthread_mutex_lock(&g_sdb_mem_lock);
         handle_apmem(fd, line + 6);
+        pthread_mutex_unlock(&g_sdb_mem_lock);
+        return;
+    }
+
+    if (strncmp(line, "MOD ", 4) == 0) {
+        pthread_mutex_lock(&g_exec_lock);
+        handle_mod(fd, line + 4);
+        pthread_mutex_unlock(&g_exec_lock);
+        return;
+    }
+
+    if (strncmp(line, "RUNSO ", 6) == 0) {
+        pthread_mutex_lock(&g_exec_lock);
+        handle_runso(fd, line + 6);
+        pthread_mutex_unlock(&g_exec_lock);
+        return;
+    }
+
+    if (strcmp(line, "REBOOT") == 0) {
+        handle_reboot(fd);
         return;
     }
 
     send_err(fd, "unknown cmd");
 }
 
+static void *sdb_discover_server(void *arg)
+{
+    (void)arg;
+    if (!g_conf_ready || !g_token[0]) return NULL;
+    int srv = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (srv < 0) return NULL;
+    int yes = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(srv, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_port = htons(SDB_DISCOVER_PORT),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(srv);
+        return NULL;
+    }
+
+    char buf[256];
+    for (;;) {
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof(peer);
+        ssize_t n = recvfrom(srv, buf, sizeof(buf) - 1, 0,
+                             (struct sockaddr *)&peer, &plen);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            sleep(1);
+            continue;
+        }
+        buf[n] = 0;
+        if (strncmp(buf, "SDB_DISCOVER", 12) != 0) continue;
+
+        char ip[64];
+        wlan_address(ip, sizeof(ip));
+        char reply[512];
+        int rn = snprintf(reply, sizeof(reply),
+                          "{\"proto\":1,\"port\":%d,\"ip\":\"%s\",\"ssid\":\"%s\","
+                          "\"auth\":%d,\"shell\":%d,\"exec\":%d,\"reboot\":%d,"
+                          "\"scope\":\"%s\",\"model\":\"ILCE-6700\"}\n",
+                          SDB_PORT, ip, g_ssid, 1,
+                          g_allow_shell ? 1 : 0, g_allow_exec ? 1 : 0,
+                          g_allow_reboot ? 1 : 0, g_fs_all ? "all" : "pilot");
+        if (rn > 0) {
+            sendto(srv, reply, (size_t)rn, 0, (struct sockaddr *)&peer, plen);
+        }
+    }
+    return NULL;
+}
+
+struct sdb_client_ctx {
+    int fd;
+};
+
+static void *sdb_client_thread(void *arg)
+{
+    struct sdb_client_ctx *ctx = (struct sdb_client_ctx *)arg;
+    int cli = ctx->fd;
+    free(ctx);
+
+    handle_sdb_client(cli);
+    close(cli);
+
+    pthread_mutex_lock(&g_cli_lock);
+    if (g_cli_active > 0)
+        --g_cli_active;
+    pthread_mutex_unlock(&g_cli_lock);
+    return NULL;
+}
+
 static void *sdb_server(void *arg)
 {
+    if (!g_conf_ready || !g_token[0]) return NULL;
     init_fsys((const PilotApi *)arg);
     int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (srv < 0) return NULL;
@@ -1036,7 +2032,7 @@ static void *sdb_server(void *arg)
         .sin_port = htons(SDB_PORT),
         .sin_addr.s_addr = htonl(INADDR_ANY),
     };
-    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(srv, 4) != 0) {
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(srv, 8) != 0) {
         close(srv);
         return NULL;
     }
@@ -1047,11 +2043,39 @@ static void *sdb_server(void *arg)
             sleep(1);
             continue;
         }
-        struct timeval io_tv = { .tv_sec = 15, .tv_usec = 0 };
-        setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
-        setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
-        handle_sdb_client(cli);
-        close(cli);
+        pilot_wifi_tune_tcp_socket(cli, SDB_TCP_BUF_SIZE, 1);
+        pilot_wifi_set_tcp_keepalive(cli, 10, 3, 3);
+
+        pthread_mutex_lock(&g_cli_lock);
+        if (g_cli_active >= SDB_MAX_CLIENTS) {
+            pthread_mutex_unlock(&g_cli_lock);
+            set_socket_timeouts(cli, 1);
+            send_err(cli, "busy");
+            close(cli);
+            continue;
+        }
+        ++g_cli_active;
+        pthread_mutex_unlock(&g_cli_lock);
+
+        struct sdb_client_ctx *ctx = (struct sdb_client_ctx *)malloc(sizeof(*ctx));
+        if (!ctx) {
+            pthread_mutex_lock(&g_cli_lock);
+            if (g_cli_active > 0) --g_cli_active;
+            pthread_mutex_unlock(&g_cli_lock);
+            close(cli);
+            continue;
+        }
+        ctx->fd = cli;
+        pthread_t th;
+        if (pthread_create(&th, NULL, sdb_client_thread, ctx) == 0) {
+            pthread_detach(th);
+        } else {
+            free(ctx);
+            pthread_mutex_lock(&g_cli_lock);
+            if (g_cli_active > 0) --g_cli_active;
+            pthread_mutex_unlock(&g_cli_lock);
+            close(cli);
+        }
     }
     return NULL;
 }
@@ -1062,17 +2086,30 @@ PilotStatus pilot_module_init(const PilotApi *api)
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static int started;
     const PilotFileApi *file = pm_file_api(api);
-    if (!PM_FILE_HAS(file, read)) return PILOT_STATUS_UNSUPPORTED;
+    if (!file) return PILOT_STATUS_UNSUPPORTED;
+    pthread_mutex_lock(&lock);
+    if (!load_wifi_conf(file)) {
+        pthread_mutex_unlock(&lock);
+        const char *message = "SDB_DISABLED: wifi.conf needs valid ssid, psk and token";
+        if (pm_api_compatible(api, offsetof(PilotApi, mlog) + sizeof(api->mlog))) {
+            pm_emit_log(api, message);
+        } else if (pm_api_compatible(api, offsetof(PilotApi, log) + sizeof(api->log)) &&
+                   api->log && api->log->print) {
+            (void)api->log->print(message);
+        }
+        (void)pilot_ui_set_module_desc("pilot_sdb.so", "SDB disabled: check wifi.conf");
+        /* Intentionally inactive, not a loader failure for other modules. */
+        return PILOT_STATUS_OK;
+    }
     if (pm_api_compatible(api, offsetof(PilotApi, cp_mem) + sizeof(api->cp_mem)) &&
         PM_CP_HAS(api->cp_mem, read)) {
         pthread_mutex_lock(&g_cp_lock);
         g_cp_mem = api->cp_mem;
         pthread_mutex_unlock(&g_cp_lock);
     }
-    g_api = api;
-    pthread_mutex_lock(&lock);
     if (!started) {
-        pthread_t thread, sdb_thread;
+        g_api = api;
+        pthread_t thread, sdb_thread, disc_thread;
         if (pthread_create(&thread, NULL, monitor, (void *)api) == 0) {
             pthread_detach(thread);
             started = 1;
@@ -1080,8 +2117,65 @@ PilotStatus pilot_module_init(const PilotApi *api)
         if (pthread_create(&sdb_thread, NULL, sdb_server, (void *)api) == 0) {
             pthread_detach(sdb_thread);
         }
+        if (pthread_create(&disc_thread, NULL, sdb_discover_server, (void *)api) == 0) {
+            pthread_detach(disc_thread);
+        }
     }
     PilotStatus result = started ? PILOT_STATUS_OK : PILOT_STATUS_SYSTEM;
     pthread_mutex_unlock(&lock);
     return result;
 }
+
+#ifdef SDB_HOST_TEST
+void sdb_host_test_set_conf(int allow_exec, int allow_reboot)
+{
+    g_allow_exec = allow_exec;
+    g_allow_reboot = allow_reboot;
+    g_reboot_explicit = 1;
+    snprintf(g_token, sizeof(g_token), "%s", "sdb-host-test-token");
+    g_conf_loaded = 1;
+    g_conf_ready = 1;
+}
+
+void sdb_host_test_set_api(const PilotApi *api)
+{
+    g_api = api;
+    pthread_mutex_lock(&g_cp_lock);
+    g_cp_mem = api ? api->cp_mem : NULL;
+    pthread_mutex_unlock(&g_cp_lock);
+}
+
+int sdb_host_test_run_server(uint16_t port, const PilotApi *api,
+                             int allow_exec, int allow_reboot,
+                             volatile int *stop_flag)
+{
+    sdb_host_test_set_api(api);
+    sdb_host_test_set_conf(allow_exec, allow_reboot);
+    int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (srv < 0) return -1;
+    int yes = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(srv, 4) != 0) {
+        close(srv);
+        return -1;
+    }
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 100000};
+    setsockopt(srv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    while (!stop_flag || !*stop_flag) {
+        int cli = accept(srv, NULL, NULL);
+        if (cli < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            break;
+        }
+        handle_sdb_client(cli);
+        close(cli);
+    }
+    close(srv);
+    return 0;
+}
+#endif

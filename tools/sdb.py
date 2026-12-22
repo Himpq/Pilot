@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+# SPDX-License-Identifier: MIT
+# Pilot: https://github.com/Himpq/Pilot
 """Sony Debug Bridge (SDB) client for Pilot."""
 
 import argparse
+import hashlib
+import json
 import os
 import socket
 import sys
@@ -65,8 +70,56 @@ def recv_exact(sock: socket.socket, n: int, progress=None) -> bytes:
     return bytes(out)
 
 
-def connect(host: str, port: int) -> socket.socket:
-    return socket.create_connection((host, port), timeout=15)
+def connect(host: str, port: int, token: str = "") -> socket.socket:
+    s = socket.create_connection((host, port), timeout=15)
+    s.settimeout(2.0)
+    try:
+        peek = s.recv(5, socket.MSG_PEEK)
+    except socket.timeout:
+        peek = b""
+    s.settimeout(15)
+    if peek.startswith(b"AUTH "):
+        banner = recv_line(s)
+        nonce = banner[5:].strip()
+        if not token:
+            s.close()
+            raise PermissionError("Camera requires SDB token (--token or SDB_TOKEN)")
+        digest = hashlib.sha256(f"{token}:{nonce}".encode("utf-8")).hexdigest()
+        s.sendall(f"AUTH {digest}\n".encode("utf-8"))
+        resp = recv_line(s)
+        if resp != "OK":
+            s.close()
+            raise PermissionError(f"SDB authentication failed: {resp}")
+    return s
+
+
+def cmd_discover(timeout: float = 1.2):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(timeout)
+    sock.sendto(b"SDB_DISCOVER\n", ("255.255.255.255", 5556))
+    seen = set()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            data, addr = sock.recvfrom(1024)
+        except socket.timeout:
+            break
+        text = data.decode("utf-8", errors="replace").strip()
+        key = (addr[0], text)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            info = json.loads(text)
+            print(f"{info.get('ip', addr[0])}:{info.get('port', 5555)}  "
+                  f"model={info.get('model', '?')}  ssid={info.get('ssid', '?')}  "
+                  f"auth={bool(info.get('auth'))}  shell={bool(info.get('shell'))}  "
+                  f"exec={bool(info.get('exec'))}  reboot={bool(info.get('reboot'))}  "
+                  f"scope={info.get('scope', '?')}")
+        except json.JSONDecodeError:
+            print(f"{addr[0]}: {text}")
+    sock.close()
 
 
 def print_reply(s):
@@ -80,14 +133,26 @@ def print_reply(s):
 
 
 def cmd_ping(args):
-    with connect(args.host, args.port) as s:
+    with connect(args.host, args.port, args.token) as s:
         s.sendall(b"PING\n")
         print_reply(s)
 
 
+def cmd_ls(args):
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(f"LS {args.remote}\n".encode("utf-8"))
+        hdr = recv_line(s)
+        if not hdr.startswith("OK "):
+            print(hdr, file=sys.stderr)
+            sys.exit(1)
+        size = int(hdr[3:])
+        data = recv_exact(s, size) if size > 0 else b""
+        sys.stdout.buffer.write(data)
+
+
 def cmd_shell(args):
     command = " ".join(args.cmd)
-    with connect(args.host, args.port) as s:
+    with connect(args.host, args.port, args.token) as s:
         s.sendall(f"SHELL {command}\n".encode("utf-8"))
         hdr = recv_line(s)
         if not hdr.startswith("OK "):
@@ -99,7 +164,7 @@ def cmd_shell(args):
 
 
 def cmd_pull(args):
-    with connect(args.host, args.port) as s:
+    with connect(args.host, args.port, args.token) as s:
         s.sendall(f"GET {args.remote}\n".encode("utf-8"))
         hdr = recv_line(s)
         if not hdr.startswith("OK "):
@@ -121,7 +186,7 @@ def cmd_push(args):
         print(f"Local file not found: {args.local}", file=sys.stderr)
         sys.exit(1)
     size = os.path.getsize(args.local)
-    with connect(args.host, args.port) as s:
+    with connect(args.host, args.port, args.token) as s:
         s.sendall(f"PUT {args.remote} {size}\n".encode("utf-8"))
         with open(args.local, "rb") as f, make_progress(size, f"push {os.path.basename(args.local)}") as bar:
             while True:
@@ -141,7 +206,7 @@ def cmd_cpmem_read(args):
     if not 1 <= args.length <= 512:
         print("length must be 1..512", file=sys.stderr)
         sys.exit(1)
-    with connect(args.host, args.port) as s:
+    with connect(args.host, args.port, args.token) as s:
         s.sendall(f"CPMEM READ {args.address} {args.length}\n".encode("utf-8"))
         hdr = recv_line(s)
         if not hdr.startswith("OK "):
@@ -168,7 +233,7 @@ def cmd_cpmem_write(args):
     if len(data) > 512:
         print("payload must be at most 512 bytes", file=sys.stderr)
         sys.exit(1)
-    with connect(args.host, args.port) as s:
+    with connect(args.host, args.port, args.token) as s:
         s.sendall(f"CPMEM WRITE {args.address} {len(data)}\n".encode("utf-8"))
         s.sendall(data)
         print_reply(s)
@@ -187,7 +252,7 @@ def cmd_cpmem_patch(args):
     if len(expected) > 512:
         print("patch payload must be at most 512 bytes", file=sys.stderr)
         sys.exit(1)
-    with connect(args.host, args.port) as s:
+    with connect(args.host, args.port, args.token) as s:
         s.sendall(
             f"CPMEM PATCH {args.address} {len(expected)} "
             f"{expected.hex()} {replacement.hex()}\n".encode("utf-8")
@@ -195,14 +260,163 @@ def cmd_cpmem_patch(args):
         print_reply(s)
 
 
+def cmd_apmem_base(args):
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(b"APMEM BASE\n")
+        print_reply(s)
+
+
+def cmd_apmem_read(args):
+    if not 1 <= args.length <= 512:
+        print("length must be 1..512", file=sys.stderr)
+        sys.exit(1)
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(f"APMEM READ {args.address} {args.length}\n".encode("utf-8"))
+        hdr = recv_line(s)
+        if not hdr.startswith("OK "):
+            print(hdr, file=sys.stderr)
+            sys.exit(1)
+        size = int(hdr[3:])
+        data = recv_exact(s, size) if size > 0 else b""
+    for off in range(0, len(data), 16):
+        chunk = data[off : off + 16]
+        hexed = " ".join(f"{b:02x}" for b in chunk)
+        printable = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        print(f"+{off:03x}: {hexed:<47}  {printable}")
+
+
+def cmd_apmem_write(args):
+    try:
+        data = bytes.fromhex(args.hex.replace(",", " "))
+    except ValueError:
+        print("hex payload must be an even number of hex digits", file=sys.stderr)
+        sys.exit(1)
+    if not data:
+        print("empty payload", file=sys.stderr)
+        sys.exit(1)
+    if len(data) > 512:
+        print("payload must be at most 512 bytes", file=sys.stderr)
+        sys.exit(1)
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(f"APMEM WRITE {args.address} {len(data)}\n".encode("utf-8"))
+        s.sendall(data)
+        print_reply(s)
+
+
+def cmd_apmem_patch(args):
+    try:
+        expected = bytes.fromhex(args.expected.replace(",", " ").replace(" ", ""))
+        replacement = bytes.fromhex(args.replacement.replace(",", " ").replace(" ", ""))
+    except ValueError:
+        print("hex payload must be an even number of hex digits", file=sys.stderr)
+        sys.exit(1)
+    if not expected or len(expected) != len(replacement):
+        print("expected and replacement must be the same non-zero length", file=sys.stderr)
+        sys.exit(1)
+    if len(expected) > 512:
+        print("patch payload must be at most 512 bytes", file=sys.stderr)
+        sys.exit(1)
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(
+            f"APMEM PATCH {args.address} {len(expected)} "
+            f"{expected.hex()} {replacement.hex()}\n".encode("utf-8")
+        )
+        print_reply(s)
+
+
+def _recv_ok_body(s):
+    hdr = recv_line(s)
+    if not hdr.startswith("OK "):
+        print(hdr, file=sys.stderr)
+        sys.exit(1)
+    size = int(hdr[3:])
+    data = recv_exact(s, size) if size > 0 else b""
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def _send_so_payload(s, local_path: str, header_line: str):
+    with open(local_path, "rb") as f:
+        payload = f.read()
+    s.sendall(header_line.encode("utf-8"))
+    try:
+        offset = 0
+        while offset < len(payload):
+            sent = s.send(payload[offset : offset + 65536])
+            if sent <= 0:
+                break
+            offset += sent
+    except (BrokenPipeError, ConnectionResetError):
+        # Server may have rejected header (e.g. exec disabled) and closed after ERR.
+        pass
+    _recv_ok_body(s)
+
+
+def cmd_mod_list(args):
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(b"MOD LIST\n")
+        _recv_ok_body(s)
+
+
+def cmd_mod_load(args):
+    if not os.path.isfile(args.local):
+        print(f"Local file not found: {args.local}", file=sys.stderr)
+        sys.exit(1)
+    size = os.path.getsize(args.local)
+    arg_str = " ".join(args.arg).strip()
+    hdr = f"MOD LOAD {args.name} {size}" + (f" {arg_str}" if arg_str else "") + "\n"
+    with connect(args.host, args.port, args.token) as s:
+        _send_so_payload(s, args.local, hdr)
+
+
+def cmd_mod_call(args):
+    arg_str = " ".join(args.arg).strip()
+    line = f"MOD CALL {args.name}" + (f" {arg_str}" if arg_str else "") + "\n"
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(line.encode("utf-8"))
+        _recv_ok_body(s)
+
+
+def cmd_mod_unload(args):
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(f"MOD UNLOAD {args.name}\n".encode("utf-8"))
+        _recv_ok_body(s)
+
+
+def cmd_runso(args):
+    if not os.path.isfile(args.local):
+        print(f"Local file not found: {args.local}", file=sys.stderr)
+        sys.exit(1)
+    size = os.path.getsize(args.local)
+    arg_str = " ".join(args.arg).strip()
+    hdr = f"RUNSO {size}" + (f" {arg_str}" if arg_str else "") + "\n"
+    with connect(args.host, args.port, args.token) as s:
+        _send_so_payload(s, args.local, hdr)
+
+
+def cmd_reboot(args):
+    with connect(args.host, args.port, args.token) as s:
+        s.sendall(b"REBOOT\n")
+        print_reply(s)
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "discover":
+        cmd_discover()
+        return
+
     p = argparse.ArgumentParser(description="Sony Debug Bridge (SDB) client")
     p.add_argument("host", help="Camera IP address (e.g. 192.168.1.108)")
     p.add_argument("-p", "--port", type=int, default=5555, help="SDB port (default 5555)")
+    p.add_argument("-t", "--token", default=os.environ.get("SDB_TOKEN", ""), help="SDB auth token (or SDB_TOKEN env)")
     sub = p.add_subparsers(dest="action", required=True)
 
     sp_ping = sub.add_parser("ping")
     sp_ping.set_defaults(func=cmd_ping)
+
+    sp_ls = sub.add_parser("ls")
+    sp_ls.add_argument("remote", help="SD directory (e.g. sd:/pilot)")
+    sp_ls.set_defaults(func=cmd_ls)
 
     sp_shell = sub.add_parser("shell")
     sp_shell.add_argument("cmd", nargs=argparse.REMAINDER)
@@ -236,6 +450,57 @@ def main():
     cp_patch.add_argument("expected", help="hex bytes that must be there now")
     cp_patch.add_argument("replacement", help="hex bytes to write")
     cp_patch.set_defaults(func=cmd_cpmem_patch)
+
+    sp_ap = sub.add_parser("apmem", help="AP (appFw.so) memory access")
+    ap_sub = sp_ap.add_subparsers(dest="ap_action", required=True)
+
+    ap_base = ap_sub.add_parser("base", help="print live appFw.so load base")
+    ap_base.set_defaults(func=cmd_apmem_base)
+
+    ap_read = ap_sub.add_parser("read", help="dump AP appFw.so memory (1..512 bytes)")
+    ap_read.add_argument("address", help="hex AP virtual address")
+    ap_read.add_argument("length", type=int, help="byte count, 1..512")
+    ap_read.set_defaults(func=cmd_apmem_read)
+
+    ap_write = ap_sub.add_parser("write", help="write AP appFw.so memory (1..512 bytes)")
+    ap_write.add_argument("address", help="hex AP virtual address")
+    ap_write.add_argument("hex", help="hex bytes, e.g. 'de ad be ef'")
+    ap_write.set_defaults(func=cmd_apmem_write)
+
+    ap_patch = ap_sub.add_parser("patch", help="write only if the current bytes match")
+    ap_patch.add_argument("address", help="hex AP virtual address")
+    ap_patch.add_argument("expected", help="hex bytes that must be there now")
+    ap_patch.add_argument("replacement", help="hex bytes to write")
+    ap_patch.set_defaults(func=cmd_apmem_patch)
+
+    sp_mod = sub.add_parser("mod", help="AP debug module lifecycle")
+    mod_sub = sp_mod.add_subparsers(dest="mod_action", required=True)
+
+    mod_list = mod_sub.add_parser("list", help="list loaded debug modules")
+    mod_list.set_defaults(func=cmd_mod_list)
+
+    mod_load = mod_sub.add_parser("load", help="stage and load/hot-reload a debug .so")
+    mod_load.add_argument("name", help="module slot name")
+    mod_load.add_argument("local", help="local .so file path")
+    mod_load.add_argument("arg", nargs=argparse.REMAINDER, help="optional init argument")
+    mod_load.set_defaults(func=cmd_mod_load)
+
+    mod_call = mod_sub.add_parser("call", help="call sdb_mod_call on a loaded module")
+    mod_call.add_argument("name", help="module slot name")
+    mod_call.add_argument("arg", nargs=argparse.REMAINDER, help="optional call argument")
+    mod_call.set_defaults(func=cmd_mod_call)
+
+    mod_unload = mod_sub.add_parser("unload", help="deinit and dlclose a module (or ALL)")
+    mod_unload.add_argument("name", help="module slot name or ALL")
+    mod_unload.set_defaults(func=cmd_mod_unload)
+
+    sp_runso = sub.add_parser("runso", help="one-shot upload, execute sdb_probe_main, and dlclose")
+    sp_runso.add_argument("local", help="local .so file path")
+    sp_runso.add_argument("arg", nargs=argparse.REMAINDER, help="optional probe argument")
+    sp_runso.set_defaults(func=cmd_runso)
+
+    sp_reboot = sub.add_parser("reboot", help="unload debug modules, sync, and reboot camera")
+    sp_reboot.set_defaults(func=cmd_reboot)
 
     args = p.parse_args()
     args.func(args)

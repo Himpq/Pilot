@@ -1,7 +1,7 @@
 {
   "name": "sdb",
-  "description": "Sony Debug Bridge: silent Wi-Fi bring-up, remote non-destructive shell, and direct SD card (Fsys) file transfer over TCP port 5555",
-  "version": "0.1.0",
+  "description": "Sony Debug Bridge: silent Wi-Fi bring-up, remote non-destructive shell, direct SD card (Fsys) file transfer, AP debug module lifecycle, and remote reboot over TCP port 5555",
+  "version": "0.2.1",
   "abi": 2,
   "devices": ["a6700"],
   "modules": ["pilot_sdb.so"],

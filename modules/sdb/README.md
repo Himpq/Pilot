@@ -1,70 +1,61 @@
 # pilot_sdb (Sony Debug Bridge)
 
-English · [中文](README.zh-CN.md)
-
-A Pilot module that brings up Wi-Fi (`wlan0`) silently at boot and runs a lightweight TCP debug server on port `5555`.
+A Pilot module for Sony A6700 that brings up Wi-Fi (`wlan0`) silently at boot and runs a lightweight TCP debug server on port `5555`.
 
 ![Pilot SDB Example](Pilot_SDB_ample.png)
 
 > [!WARNING]
-> **Security Notice**: Port `5555` exposes an **unauthenticated plaintext TCP** debug server with remote shell execution, SD card read/write, and AP/CP memory access. **Use only on a trusted private LAN or dedicated debugging hotspot.** Do not enable `pilot_sdb.so` on public or untrusted Wi-Fi networks, and remove it from `/pilot/modules.json` when you finish debugging.
+> **Security Notice**: SDB requires a token but its debug traffic is not encrypted. It can expose sensitive debug operations to authenticated clients. **Use only on a trusted private LAN or dedicated debugging hotspot.** Do not enable this module on public or untrusted Wi-Fi networks.
 
 ## Features
-- **Auto Wi-Fi Bring-up**: Invokes `libWlanResource.so` (`startWlan(0, 0, 0)`), starts `wpa_supplicant`, and runs `dhcpcd` without camera menu / WPS prompts.
-- **Sleep / Wake Lifecycle Hooks**: Hooks `wlanResource_sus` and `wlanResource_res` via `pilot_ap_hook.h` to cleanly tear down `wpa_supplicant` / `dhcpcd` on sleep and re-bring up Wi-Fi after resume.
-- **UI Status**: Displays `<SSID> | <IP>:5555` in the Pilot module detail description (`Pilot -> pilot_sdb.so`).
-- **Remote Shell**: Executes non-destructive shell commands (`SHELL <cmd>`), blocking destructive commands (`rm`, `rmdir`, `unlink`, `dd`, `mkfs`, `fdisk`, `parted`, `format`, `halt`, `poweroff`).
-- **Direct SD Card I/O (`Fsys`)**: `GET` / `PUT` with `sd:/...` paths read and write directly to the SD card via `Fsys_Open` / `Fsys_Read` / `Fsys_Write` / `Fsys_Flush` / `Fsys_Close` (plain Linux paths are also supported for `/tmp_wbshd/...` runtime logs).
-- **CP Memory Access (`CPMEM`)**: `READ` / `WRITE` / `PATCH` against the camera processor through `PilotCpMemApi`. `PATCH` checks expected bytes before writing, making probes safe and idempotent.
-- **AP Memory Access (`APMEM`)**: Wire-level `APMEM BASE <soname>`, `APMEM READ <addr> <len>`, and `APMEM WRITE <addr> <len>` (1..512 bytes) inside mapped regions of `appFw.so` / `im.elf`, automatically handling `mprotect` and I-cache flushing on executable pages.
+- **Auto Wi-Fi Bring-up**: Invokes `libWlanResource.so` (`startWlan(0, 0, 0)`), starts `wpa_supplicant`, and runs `dhcpcd` without needing camera menu / WPS prompts.
+- **UI Status**: Displays `<SSID> | <IP>:5555` in the Pilot module description.
+- **Remote Shell**: Execute non-destructive shell commands (`SHELL <cmd>`), blocking dangerous commands (`rm`, `rmdir`, `unlink`, `dd`, `mkfs`, etc.).
+- **Direct SD Card I/O (`Fsys`)**: `GET` / `PUT` with `sd:/...` paths read and write directly to the SD card via `Fsys_Open` / `Fsys_Read` / `Fsys_Write` / `Fsys_Flush` / `Fsys_Close`.
+- **CP memory access (`CPMEM`)**: `READ` / `WRITE` / `PATCH` against the camera processor through `PilotCpMemApi`, so a remote session can inspect or patch CP memory the same way an on-camera module does. `PATCH` verifies the expected bytes before writing, which makes repeated probes idempotent and safe to re-run.
+- **AP debug module lifecycle (`MOD` / `RUNSO`)**: Stage `.so` probes into `/tmp_wbshd/pilot/sdb_debug/<name>_<gen>.so` (RAM tmpfs, kept until power-off with monotonic generations to avoid `SIGBUS` / `dlopen` cache collisions), call `sdb_mod_init` / `sdb_mod_call` / `sdb_mod_deinit` for hot-reload and rollback, or run one-shot `sdb_probe_main` probes via `RUNSO`.
+- **Remote hardware reboot (`REBOOT`)**: Gracefully unloads active debug modules, flushes filesystem buffers with `sync()`, and invokes `reboot(RB_AUTOBOOT)` (CXD90057 `XRESET_REQ` full AP+CP cold reset).
 
 ## Configuration
-Create `pilot/modules/pilot_sdb/wifi.conf` on the SD card:
+Create `wifi.conf` inside `pilot/modules/pilot_sdb/` on the SD card (or generate it from `Pilot/GUI`):
 ```ini
 ssid=YOUR_WIFI_SSID
 psk=YOUR_WIFI_PASSWORD
+token=YOUR_RANDOM_TOKEN
+allow_shell=0
+allow_exec=0
+allow_reboot=0
+fs_scope=pilot
 ```
-Add `pilot_menu_ui.so` before `pilot_sdb.so` in `/pilot/modules.json` and cold-boot the camera.
+- `token`: Required for challenge-response authentication (`[LOCK]` in UI). Use one strong random token (1–127 bytes, not whitespace-only, no control characters). Without a valid `wifi.conf` and token, SDB does not start Wi-Fi, the TCP service or UDP discovery. Open mode is no longer available. Changes take effect the next time the module is loaded. The Pilot port must provide the bounded `PilotFileApi.read_bytes` reader; otherwise SDB stays inactive.
+- `allow_shell`: Set `1` to enable `SHELL <cmd>` (default `0`, disabled).
+- `allow_exec`: Set `1` to enable `MOD` and `RUNSO` (default `0`, disabled).
+- `allow_reboot`: Set `1` to enable `REBOOT` (defaults to `allow_exec` if omitted; explicit `0`/`1` overrides).
+- `fs_scope`: `pilot` (default) restricts `LS` / `GET` / `PUT` to `sd:/pilot/...` (excluding `wifi.conf`); `all` allows full filesystem access.
 
 ## Client Usage (`tools/sdb.py`)
-```sh
-python tools/sdb.py <camera_ip> ping
-python tools/sdb.py <camera_ip> shell "df -h"
-python tools/sdb.py <camera_ip> pull sd:/pilot/log.txt log.txt
-python tools/sdb.py <camera_ip> pull /tmp_wbshd/pilot/pilot-runtime.log pilot-runtime.log
-python tools/sdb.py <camera_ip> push build/pilot_sample.so sd:/pilot/pilot_sample.so
-python tools/sdb.py <camera_ip> cpmem read 0x011C6964 64
-python tools/sdb.py <camera_ip> cpmem write 0x011C6964 deadbeef
-python tools/sdb.py <camera_ip> cpmem patch 0x011C6964 deadbeef cafebabe
+```bash
+python tools/sdb.py discover
+python tools/sdb.py -t <token> <camera_ip> ping
+python tools/sdb.py -t <token> <camera_ip> ls sd:/pilot
+python tools/sdb.py -t <token> <camera_ip> shell "df -h"
+python tools/sdb.py -t <token> <camera_ip> pull sd:/pilot/log.txt log.txt
+python tools/sdb.py -t <token> <camera_ip> push local.so sd:/pilot/local.so
+python tools/sdb.py -t <token> <camera_ip> cpmem read 0x011C6964 64
+python tools/sdb.py -t <token> <camera_ip> cpmem write 0x011C6964 deadbeef
+python tools/sdb.py -t <token> <camera_ip> cpmem patch 0x011C6964 deadbeef cafebabe
+python tools/sdb.py -t <token> <camera_ip> mod list
+python tools/sdb.py -t <token> <camera_ip> mod load probe my_probe.so
+python tools/sdb.py -t <token> <camera_ip> mod call probe status
+python tools/sdb.py -t <token> <camera_ip> mod unload probe
+python tools/sdb.py -t <token> <camera_ip> runso my_probe.so
+python tools/sdb.py -t <token> <camera_ip> reboot
 ```
 
-### Recommended Module Development Loop
-1. Keep `pilot_sdb.so` enabled in `/pilot/modules.json` while developing on a private debugging hotspot.
-2. Cross-compile your updated `.so` (for example `build/pilot_sample.so`) on your workstation.
-3. Push the binary directly to the card over Wi-Fi:
-   ```sh
-   python tools/sdb.py <camera_ip> push build/pilot_sample.so sd:/pilot/pilot_sample.so
-   ```
-4. Power-cycle the camera (remove battery >= 5s so `pilot.so` reloads the updated `.so` at boot).
-5. Once Wi-Fi reconnects, pull `/pilot/log.txt` and `/pilot/modules/pilot_sample/module.log` over Wi-Fi without touching the SD card slot.
+## CP Memory Protocol
+`CPMEM READ <address> <length>`, `CPMEM WRITE <address> <length>` (followed by `length` raw bytes), and `CPMEM PATCH <address> <length> <expected-hex> <replacement-hex>`. Addresses accept `0x` hex or decimal, `length` is 1..512, and requests are split into framework-sized chunks internally.
 
-## TCP Wire Protocol Reference
+`CPMEM` needs the CP v4 route, which comes from the CP patch (`pilot.py flash cp-install`, or `--cp-install` on the branch scripts). Without it every call returns `status=-7` (`PILOT_STATUS_UNSUPPORTED`) with a hint in the error text.
 
-| Command | Arguments / Payload | Response |
-|---|---|---|
-| `PING` | — | `OK` |
-| `SHELL <cmd>` | Shell command string | `OK <len>\n` + `<len>` bytes output |
-| `GET <path>` | `sd:/...` (Fsys) or Linux path | `OK <len>\n` + `<len>` raw bytes |
-| `PUT <path> <size>` | Followed by `<size>` raw bytes | `OK` |
-| `CPMEM READ <addr> <len>` | `addr` (`0x` hex or dec), `len` (`1..512`) | `OK <len>\n` + `<len>` raw bytes |
-| `CPMEM WRITE <addr> <len>` | Followed by `<len>` raw bytes | `OK` |
-| `CPMEM PATCH <addr> <len> <exp-hex> <rep-hex>` | Two `<len>*2` hex strings | `OK` |
-| `APMEM BASE <soname>` | e.g. `lib_appFw.so` | `OK 0x<hex>` |
-| `APMEM READ <addr> <len>` | Mapped AP address, `len` (`1..512`) | `OK <len>\n` + `<len>` raw bytes |
-| `APMEM WRITE <addr> <len>` | Followed by `<len>` raw bytes | `OK` |
-
-`CPMEM` requires the CP UIPC v4 route (`pilot.py flash cp-install`). Without it, `CPMEM` calls return `ERR ... status=-7` (`PILOT_STATUS_UNSUPPORTED`).
-
-## Known Caveats
-- **Power-off behavior**: Disable `pilot_sdb.so` in `modules.json` when not actively debugging so the camera does not spend power bringing up Wi-Fi in the field; if you encounter an unexpected reboot after switching off on older builds, verify you are running a build with `wlanResource_sus`/`wlanResource_res` hooks (`commit 06c8e02` or later).
-- **`tools/sdb.py` CLI coverage**: `tools/sdb.py` wraps `ping`, `shell`, `pull`, `push`, and `cpmem`; `APMEM` commands can be sent over a plain TCP socket to port `5555` using the table above.
+## Known Issues
+- **Crash-reboot after power-off**: When `pilot_sdb.so` is enabled, flipping the power switch to OFF will cause the camera to crash-reboot once ~10–15 seconds later (and then power off again upon detecting the OFF switch). This happens because `pilot_sdb` brings up `wlan0` (`startWlan`) along with standalone `wpa_supplicant` / `dhcpcd` processes outside the stock shutdown lifecycle. Disable `pilot_sdb.so` in `modules.json` when not actively debugging.
