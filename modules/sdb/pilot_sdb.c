@@ -31,6 +31,14 @@
 #include <unistd.h>
 
 PILOT_MODULE_META("pilot_sdb", "0.2.1", "cpmem=1,apmem=1,mod=1,runso=1,reboot=1");
+/* The A7 C II loader rejects a module whose exported model tag differs. */
+PILOT_DECLARE_MODULE_MODEL();
+
+#if defined(PILOT_MODEL_A7C2)
+#define SDB_MODEL_ID "ILCE-7CM2"
+#else
+#define SDB_MODEL_ID "ILCE-6700"
+#endif
 
 #define DEVICE PILOT_WIFI_DEFAULT_IFACE
 #define CONTROL PILOT_WIFI_DEFAULT_CTRL_PATH
@@ -61,6 +69,28 @@ static int g_reboot_explicit = 0;
 static int g_fs_all = 0;
 static int g_conf_loaded = 0;
 static int g_conf_ready = 0;
+
+/* Follow the loaded DSO filename so model-suffixed artifacts keep their own
+ * module data directory and UI description name. */
+static char g_module_filename[96] = "pilot_sdb.so";
+static char g_module_stem[96] = "pilot_sdb";
+
+static void sdb_resolve_module_names(void)
+{
+    Dl_info info;
+    if (dladdr((const void *)(uintptr_t)&sdb_resolve_module_names, &info) == 0 ||
+        !info.dli_fname || !info.dli_fname[0])
+        return;
+    const char *base = strrchr(info.dli_fname, '/');
+    base = base ? base + 1 : info.dli_fname;
+    if (strncmp(base, "pilot_sdb", 9) != 0 || strlen(base) >= sizeof(g_module_filename))
+        return;
+    snprintf(g_module_filename, sizeof(g_module_filename), "%s", base);
+    snprintf(g_module_stem, sizeof(g_module_stem), "%s", base);
+    char *dot = strrchr(g_module_stem, '.');
+    if (dot && strcmp(dot, ".so") == 0)
+        *dot = '\0';
+}
 
 static int parse_bool_val(const char *s)
 {
@@ -103,7 +133,7 @@ static int load_wifi_conf(const PilotFileApi *file)
             if (token || !valid_sdb_token(line + 6)) return 0;
             token = line + 6;
         } else if (strncmp(line, "country=", 8) == 0 &&
-                   pilot_wifi_is_safe_token(line + 8, 4)) {
+                   pilot_wifi_is_country_code(line + 8)) {
             snprintf(g_country, sizeof(g_country), "%s", line + 8);
         } else if (strncmp(line, "allow_shell=", 12) == 0) {
             g_allow_shell = parse_bool_val(line + 12);
@@ -168,7 +198,7 @@ static void init_fsys(const PilotApi *api)
 
     char dir[128] = "";
     if (api && api->get_module_dir &&
-        api->get_module_dir("pilot_sdb", dir, sizeof(dir)) == PILOT_STATUS_OK &&
+        api->get_module_dir(g_module_stem, dir, sizeof(dir)) == PILOT_STATUS_OK &&
         isalpha((unsigned char)dir[0]) && dir[1] == ':') {
         g_fsys.drive[0] = dir[0];
         g_fsys.drive[1] = ':';
@@ -208,6 +238,22 @@ static int has_parent_traversal(const char *p)
     return 0;
 }
 
+/* vfat/Fsys is case-insensitive, so a case-sensitive strstr() can be bypassed
+ * as WIFI.CONF.  Keep the wifi.conf exclusion independent of path spelling. */
+static int ascii_contains_ci(const char *text, const char *needle)
+{
+    if (!text || !needle || !*needle) return 0;
+    size_t needle_len = strlen(needle);
+    for (const char *p = text; *p; ++p) {
+        size_t i = 0;
+        while (i < needle_len && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+            ++i;
+        if (i == needle_len) return 1;
+    }
+    return 0;
+}
+
 static int is_path_allowed(const char *raw_path)
 {
     if (g_fs_all) return 1;
@@ -222,7 +268,7 @@ static int is_path_allowed(const char *raw_path)
     }
     if (strcmp(rel, "pilot") != 0 && strncmp(rel, "pilot/", 6) != 0)
         return 0;
-    if (strstr(rel, "wifi.conf") != NULL)
+    if (ascii_contains_ci(rel, "wifi.conf"))
         return 0;
     return 1;
 }
@@ -740,7 +786,8 @@ static void sdb_on_suspend(void)
     sdb_logf("SDB_SUSPEND wifi=%d", was_started);
     if (!was_started)
         return;
-    pilot_wifi_stop_sta(DEVICE, CONTROL);
+    int stop_rc = pilot_wifi_stop_sta(DEVICE, CONTROL);
+    sdb_logf("SDB_STOP rc=%d", stop_rc);
     __atomic_store_n(&g_wifi_started, 0, __ATOMIC_RELEASE);
 }
 
@@ -785,6 +832,7 @@ static void bring_up_wifi(void)
                 "}\n",
                 g_country, g_ssid, g_psk);
         fclose(wf);
+        (void)chmod("/tmp_network/sdb_wpa.conf", 0600);
     }
     if (system("/usr/bin/wpa_supplicant -Dnl80211 -i wlan0 -c /tmp_network/sdb_wpa.conf -B >/tmp_network/wpa.log 2>&1") != 0) {}
 }
@@ -900,7 +948,7 @@ static void *monitor(void *arg)
         }
         describe(text, sizeof(text));
         if (strcmp(previous, text) != 0 &&
-            pilot_ui_set_module_desc("pilot_sdb.so", text) == PILOT_STATUS_OK) {
+            pilot_ui_set_module_desc(g_module_filename, text) == PILOT_STATUS_OK) {
             snprintf(previous, sizeof(previous), "%s", text);
         }
         sleep(3);
@@ -1987,10 +2035,11 @@ static void *sdb_discover_server(void *arg)
         int rn = snprintf(reply, sizeof(reply),
                           "{\"proto\":1,\"port\":%d,\"ip\":\"%s\",\"ssid\":\"%s\","
                           "\"auth\":%d,\"shell\":%d,\"exec\":%d,\"reboot\":%d,"
-                          "\"scope\":\"%s\",\"model\":\"ILCE-6700\"}\n",
+                          "\"scope\":\"%s\",\"model\":\"%s\"}\n",
                           SDB_PORT, ip, g_ssid, 1,
                           g_allow_shell ? 1 : 0, g_allow_exec ? 1 : 0,
-                          g_allow_reboot ? 1 : 0, g_fs_all ? "all" : "pilot");
+                          g_allow_reboot ? 1 : 0,
+                          g_fs_all ? "all" : "pilot", SDB_MODEL_ID);
         if (rn > 0) {
             sendto(srv, reply, (size_t)rn, 0, (struct sockaddr *)&peer, plen);
         }
@@ -2087,6 +2136,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
     static int started;
     const PilotFileApi *file = pm_file_api(api);
     if (!file) return PILOT_STATUS_UNSUPPORTED;
+    sdb_resolve_module_names();
     pthread_mutex_lock(&lock);
     if (!load_wifi_conf(file)) {
         pthread_mutex_unlock(&lock);
@@ -2097,7 +2147,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
                    api->log && api->log->print) {
             (void)api->log->print(message);
         }
-        (void)pilot_ui_set_module_desc("pilot_sdb.so", "SDB disabled: check wifi.conf");
+        (void)pilot_ui_set_module_desc(g_module_filename, "SDB disabled: check wifi.conf");
         /* Intentionally inactive, not a loader failure for other modules. */
         return PILOT_STATUS_OK;
     }

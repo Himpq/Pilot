@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import socket
 import sys
 import time
@@ -151,7 +152,10 @@ def cmd_ls(args):
 
 
 def cmd_shell(args):
-    command = " ".join(args.cmd)
+    command = " ".join(args.cmd).strip()
+    if not command:
+        _interactive_shell(args)
+        return
     with connect(args.host, args.port, args.token) as s:
         s.sendall(f"SHELL {command}\n".encode("utf-8"))
         hdr = recv_line(s)
@@ -161,6 +165,110 @@ def cmd_shell(args):
         size = int(hdr[3:])
         data = recv_exact(s, size) if size > 0 else b""
         sys.stdout.buffer.write(data)
+
+
+_SDB_CWD_MARKER = "__SDB_CWD__="
+
+
+def _run_shell_request(host: str, port: int, token: str, command: str) -> bytes:
+    """Run one SHELL request on a fresh authenticated SDB connection."""
+    with connect(host, port, token) as s:
+        s.sendall(f"SHELL {command}\n".encode("utf-8"))
+        hdr = recv_line(s)
+        if not hdr.startswith("OK "):
+            raise RuntimeError(hdr)
+        size = int(hdr[3:])
+        return recv_exact(s, size) if size > 0 else b""
+
+
+def _wrap_interactive_shell_line(line: str, cwd: str) -> str:
+    """Run one line in a shell, preserving/reporting cwd for the REPL prompt."""
+    parts = []
+    if cwd:
+        parts.append(f"cd {shlex.quote(cwd)} 2>/dev/null")
+    parts.append(line)
+    parts.append("printf '\\n__SDB_CWD__=%s\\n' \"$PWD\"")
+    return "{ " + "; ".join(parts) + "; }"
+
+
+def _split_interactive_shell_output(data: bytes):
+    """Split the cwd marker appended by _wrap_interactive_shell_line()."""
+    marker = b"\n" + _SDB_CWD_MARKER.encode("ascii")
+    pos = data.rfind(marker)
+    if pos < 0:
+        return data, None
+    end = data.find(b"\n", pos + len(marker))
+    if end < 0:
+        end = len(data)
+    cwd = data[pos + len(marker):end].decode("utf-8", errors="replace").strip()
+    return data[:pos], cwd
+
+
+def _interactive_shell(args):
+    interactive = sys.stdin.isatty()
+    if interactive:
+        print(
+            f"SDB interactive shell -> {args.host}:{args.port} "
+            "(one SDB request per line; 'exit' or Ctrl-D quits)",
+            file=sys.stderr,
+        )
+        print(
+            "cwd is tracked client-side; environment variables do not persist.",
+            file=sys.stderr,
+        )
+        try:
+            import readline  # noqa: F401 - line editing/history where available
+        except ImportError:
+            pass
+
+    cwd = ""
+    while True:
+        try:
+            if interactive:
+                prompt = f"sdb:{cwd}> " if cwd else "sdb> "
+                line = input(prompt)
+            else:
+                raw = sys.stdin.readline()
+                if raw == "":
+                    break
+                line = raw.rstrip("\r\n")
+        except EOFError:
+            if interactive:
+                print()
+            break
+        except KeyboardInterrupt:
+            if interactive:
+                print()
+            continue
+
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped in ("exit", "quit"):
+            break
+
+        remote = _wrap_interactive_shell_line(stripped, cwd)
+        try:
+            data = _run_shell_request(args.host, args.port, args.token, remote)
+        except PermissionError as exc:
+            print(f"sdb: {exc}", file=sys.stderr)
+            break
+        except KeyboardInterrupt:
+            if interactive:
+                print()
+            continue
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"sdb: {exc}", file=sys.stderr)
+            continue
+
+        body, new_cwd = _split_interactive_shell_output(data)
+        if body:
+            sys.stdout.buffer.write(body)
+            if interactive and not body.endswith(b"\n"):
+                sys.stdout.buffer.write(b"\n")
+            sys.stdout.buffer.flush()
+        if new_cwd is not None:
+            cwd = new_cwd
 
 
 def cmd_pull(args):
@@ -418,7 +526,10 @@ def main():
     sp_ls.add_argument("remote", help="SD directory (e.g. sd:/pilot)")
     sp_ls.set_defaults(func=cmd_ls)
 
-    sp_shell = sub.add_parser("shell")
+    sp_shell = sub.add_parser(
+        "shell",
+        help="run one remote shell command, or start an interactive REPL when no command is given",
+    )
     sp_shell.add_argument("cmd", nargs=argparse.REMAINDER)
     sp_shell.set_defaults(func=cmd_shell)
 

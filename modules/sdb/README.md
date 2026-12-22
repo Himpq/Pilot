@@ -1,61 +1,309 @@
 # pilot_sdb (Sony Debug Bridge)
 
-A Pilot module for Sony A6700 that brings up Wi-Fi (`wlan0`) silently at boot and runs a lightweight TCP debug server on port `5555`.
+A Pilot module for **Sony ILCE-6700 2.00** and **Sony ILCE-7CM2 (A7 C II) 2.01**.
+It brings up `wlan0` without the camera menu, runs a token-authenticated TCP
+debug server on port `5555`, and exposes remote shell, SD-card `Fsys` I/O,
+AP/CP memory access, an AP debug-module loader and reboot.
 
-![Pilot SDB Example](Pilot_SDB_ample.png)
+This extends the Pilot-SDB 0.2.1 design: mandatory token authentication, a startup
+gate before any socket/worker/Wi-Fi activity, APMEM, the MOD/RUNSO debug
+lifecycle, and a hardened suspend/resume Wi-Fi adapter. The A7 C II 2.01
+implementation is derived from the firmware's `libWlanResource.so` with IDA
+Pro; see [`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md).
+
+![Pilot SDB example](Pilot_SDB_ample.png)
 
 > [!WARNING]
-> **Security Notice**: SDB requires a token but its debug traffic is not encrypted. It can expose sensitive debug operations to authenticated clients. **Use only on a trusted private LAN or dedicated debugging hotspot.** Do not enable this module on public or untrusted Wi-Fi networks.
+> **SDB requires a token, but its debug traffic is not encrypted.** It can
+> expose sensitive debug operations to authenticated clients. Use only on a
+> trusted private LAN or a dedicated debugging hotspot, and do not enable this
+> module on public or untrusted Wi-Fi networks. There is no open/anonymous mode.
 
 ## Features
-- **Auto Wi-Fi Bring-up**: Invokes `libWlanResource.so` (`startWlan(0, 0, 0)`), starts `wpa_supplicant`, and runs `dhcpcd` without needing camera menu / WPS prompts.
-- **UI Status**: Displays `<SSID> | <IP>:5555` in the Pilot module description.
-- **Remote Shell**: Execute non-destructive shell commands (`SHELL <cmd>`), blocking dangerous commands (`rm`, `rmdir`, `unlink`, `dd`, `mkfs`, etc.).
-- **Direct SD Card I/O (`Fsys`)**: `GET` / `PUT` with `sd:/...` paths read and write directly to the SD card via `Fsys_Open` / `Fsys_Read` / `Fsys_Write` / `Fsys_Flush` / `Fsys_Close`.
-- **CP memory access (`CPMEM`)**: `READ` / `WRITE` / `PATCH` against the camera processor through `PilotCpMemApi`, so a remote session can inspect or patch CP memory the same way an on-camera module does. `PATCH` verifies the expected bytes before writing, which makes repeated probes idempotent and safe to re-run.
-- **AP debug module lifecycle (`MOD` / `RUNSO`)**: Stage `.so` probes into `/tmp_wbshd/pilot/sdb_debug/<name>_<gen>.so` (RAM tmpfs, kept until power-off with monotonic generations to avoid `SIGBUS` / `dlopen` cache collisions), call `sdb_mod_init` / `sdb_mod_call` / `sdb_mod_deinit` for hot-reload and rollback, or run one-shot `sdb_probe_main` probes via `RUNSO`.
-- **Remote hardware reboot (`REBOOT`)**: Gracefully unloads active debug modules, flushes filesystem buffers with `sync()`, and invokes `reboot(RB_AUTOBOOT)` (CXD90057 `XRESET_REQ` full AP+CP cold reset).
 
-## Configuration
-Create `wifi.conf` inside `pilot/modules/pilot_sdb/` on the SD card (or generate it from `Pilot/GUI`):
+- **Auto Wi-Fi bring-up**: opens `libWlanResource.so`, calls
+  `startWlan(0, 0, 0)`, starts `wpa_supplicant` with SDB's own config and runs
+  `dhcpcd` without menu/WPS prompts. On A7 C II 2.01 the `startWlan` entry
+  words are checked before the call.
+- **Suspend/resume awareness**: inline-hooks `wlanResource_sus` and
+  `wlanResource_res` through near trampolines that replay Sony's original
+  instructions. SDB stops its standalone `wpa_supplicant`/`dhcpcd` and brings
+  `wlan0` down before suspend, and re-arms bring-up after event `8` wakes the
+  radio. A fingerprint mismatch leaves the original functions untouched.
+- **UI status**: displays `<SSID> | <IP>:5555 [LOCK]` in the Pilot module
+  description when a compatible menu UI provider is loaded.
+- **Remote shell**: `SHELL <cmd>`, disabled by default; destructive commands
+  (`rm`, `rmdir`, `unlink`, `dd`, `mkfs`, etc.) are blocked. Opt in with
+  `allow_shell=1`. The desktop client also has an interactive REPL.
+- **Direct SD card I/O (`Fsys`)**: `GET` / `PUT` with `sd:/...` paths use
+  `Fsys_Open` / `Fsys_Read` / `Fsys_Write` / `Fsys_Flush` / `Fsys_Close`.
+  `fs_scope=pilot` (default) limits access to `sd:/pilot/...` and hides
+  `wifi.conf`; `fs_scope=all` widens it.
+- **CP memory (`CPMEM`)**: `READ` / `WRITE` / `PATCH` through `PilotCpMemApi`,
+  with read-modify-check on `PATCH` and 512-byte requests split into
+  framework-sized chunks. Requires the target's CP UIPC v4 patch.
+- **AP memory (`APMEM`)**: `BASE` / `READ` / `WRITE` / `PATCH` through
+  `PilotApi.memory_read` / `memory_patch`.
+- **AP debug-module lifecycle (`MOD` / `RUNSO`)**: stages `.so` probes in
+  `/tmp_wbshd/pilot/sdb_debug/<name>_<gen>.so`, supports hot reload and
+  rollback, and calls `sdb_mod_init` / `sdb_mod_call` / `sdb_mod_deinit` (or
+  one-shot `sdb_probe_main`). Opt in with `allow_exec=1`.
+- **Remote reboot (`REBOOT`)**: unloads active debug modules, `sync()`s and
+  calls `reboot(RB_AUTOBOOT)`. Opt in with `allow_reboot=1` (defaults to
+  `allow_exec`).
+
+## Supported targets
+
+| Model | Firmware | SDB artifact | Wi-Fi adapter |
+| --- | --- | --- | --- |
+| Sony ILCE-6700 | 2.00 | `pilot_sdb.so` | Same `sus`/`res` entry contract as the previous upstream SDB hooks; `startWlan` call kept compatible with 0.1.0 |
+| Sony ILCE-7CM2 (A7 C II) | 2.01 | `pilot_sdb_a7c2.so` | IDA-verified 2.01 entry words + A7 C II trampoline |
+
+The module exports the per-model `pilot_module_model_<model>` marker. The
+A7 C II loader rejects a module with a missing or wrong tag. Other bodies and
+firmware versions are not claimed.
+
+`pilot_sdb.so` is the generic module asset and A6700 artifact;
+`pilot_sdb_a7c2.so` is the A7 C II build. Both are built from the same source
+with `-DPILOT_MODEL_A6700` / `-DPILOT_MODEL_A7C2`. The module reads its own
+loaded filename to derive its data directory (the filename stem) and the UI
+description name, so either artifact name works in `modules.json`.
+
+`pilot_menu_ui.so` is an **optional** UI provider; SDB still runs without it
+(only the description update is skipped). The manifest therefore has no hard
+`requires` entry.
+
+## Build
+
+From the repository root (WSL/Linux with an AArch64 cross compiler and the
+matching camera sysroot):
+
+```sh
+# A6700 2.00 -> build/pilot_sdb.so
+PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
+
+# A7 C II 2.01 -> build/pilot_sdb_a7c2.so
+PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
+  PILOT_MODEL=a7c2 bash modules/sdb/build.sh
+
+# both default artifacts
+PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
+```
+
+`PILOT_SYSROOT` overrides the model-specific sysroot variable; `PILOT_CC` /
+`AARCH64_CC` select the cross compiler. The default A6700 sysroot is the
+`cameraemu` path used by the other modules; for A7 C II set
+`PILOT_A7C2_SYSROOT` (or `PILOT_SYSROOT`). An explicit output path overrides
+the default artifact:
+
+```sh
+PILOT_SYSROOT=/path/to/a7c2-sysroot \
+  bash modules/sdb/build.sh build/pilot_sdb_a7c2.so
+```
+
+The build refuses an AArch64-less result, `TEXTREL`, a missing
+`pilot_module_model_<model>`, `__isoc23_*` symbols, glibc newer than 2.25, or
+anything other than exactly one embedded `@PILOT_META@` record.
+
+Offline checks:
+
+```sh
+bash modules/sdb/tests/run_host_tests.sh
+bash modules/sdb/tests/run_qemu_trampoline_test.sh
+python3 modules/sdb/a7c2/verify_libwlanresource.py /path/to/libWlanResource.so
+python3 -m unittest tools.tests.test_sdb_client
+```
+
+`run_host_tests.sh` runs the twelve mocked startup-gate scenarios plus the
+host-side Wi-Fi adapter checks. The qemu test executes the generated AArch64
+suspend/resume stubs, checks register restore, event-8 vs non-8 branches and
+the prologue replay, and loads a mock `libWlanResource.so` to exercise the
+full hook-install path (fingerprint checks, trampoline pool, entry patching,
+callbacks and sticky flags). `test_sdb_client.py` covers the interactive-shell
+cwd marker wrapper/scanner.
+
+## Deployment
+
+1. Build/pick the artifact for the body and copy it to the card's `/pilot/`
+   directory:
+
+   | Body | File on card | `wifi.conf` location |
+   | --- | --- | --- |
+   | A6700 | `pilot_sdb.so` | `/pilot/modules/pilot_sdb/wifi.conf` |
+   | A7 C II | `pilot_sdb_a7c2.so` | `/pilot/modules/pilot_sdb_a7c2/wifi.conf` |
+
+   The data directory is always `/pilot/modules/<module filename without .so>/`.
+   If you rename the artifact, use the new stem for `wifi.conf` and
+   `modules.json`.
+
+2. Add the module to `/pilot/modules.json`. Put `pilot_menu_ui.so` first when
+   using the UI provider:
+
+   ```json
+   {"modules": ["pilot_menu_ui.so", "pilot_sdb_a7c2.so"]}
+   ```
+
+3. Create the `wifi.conf` shown below under the module data directory.
+4. Cold boot (or reload the module). The description becomes
+   `<SSID> | <IP>:5555 [LOCK]` once `wpa_supplicant` reports
+   `wpa_state=COMPLETED` and DHCP has assigned an IPv4 address.
+
+### `wifi.conf`
+
 ```ini
 ssid=YOUR_WIFI_SSID
 psk=YOUR_WIFI_PASSWORD
-token=YOUR_RANDOM_TOKEN
+token=YOUR_LONG_RANDOM_TOKEN
+country=CN
 allow_shell=0
 allow_exec=0
 allow_reboot=0
 fs_scope=pilot
 ```
-- `token`: Required for challenge-response authentication (`[LOCK]` in UI). Use one strong random token (1–127 bytes, not whitespace-only, no control characters). Without a valid `wifi.conf` and token, SDB does not start Wi-Fi, the TCP service or UDP discovery. Open mode is no longer available. Changes take effect the next time the module is loaded. The Pilot port must provide the bounded `PilotFileApi.read_bytes` reader; otherwise SDB stays inactive.
-- `allow_shell`: Set `1` to enable `SHELL <cmd>` (default `0`, disabled).
-- `allow_exec`: Set `1` to enable `MOD` and `RUNSO` (default `0`, disabled).
-- `allow_reboot`: Set `1` to enable `REBOOT` (defaults to `allow_exec` if omitted; explicit `0`/`1` overrides).
-- `fs_scope`: `pilot` (default) restricts `LS` / `GET` / `PUT` to `sd:/pilot/...` (excluding `wifi.conf`); `all` allows full filesystem access.
 
-## Client Usage (`tools/sdb.py`)
+The module reads `wifi.conf` through `PilotFileApi.read_bytes` from its module
+data directory. Missing/invalid config, missing `read_bytes`, a missing token
+or an embedded NUL leaves SDB inactive **before** any socket, worker thread,
+Wi-Fi bring-up or discovery starts. Put no quotes around values and save the
+file without a BOM; LF or CRLF both work.
+
+- `token` (required): 1–127 bytes, not whitespace-only, no control characters,
+  exactly one `token=` line. Use a long random value. Authentication is
+  challenge-response over SHA-256; traffic is not encrypted.
+- `ssid`, `psk` (required for bring-up): network credentials. The SSID/PSK are
+  inserted in quotes in the generated wpa config, so do not add quotes here.
+- `country` (optional, default `CN`): two uppercase ASCII letters or `00`.
+  Invalid values are ignored and leave the default `CN`. Applied best-effort
+  with `iw reg set` and in the generated wpa config.
+- `allow_shell` (default `0`): enables `SHELL`.
+- `allow_exec` (default `0`): enables `MOD` and `RUNSO`.
+- `allow_reboot` (default follows `allow_exec`; explicit `0`/`1` wins):
+  enables `REBOOT`.
+- `fs_scope` (`pilot` default; `all`): controls `LS`/`GET`/`PUT`. In `pilot`
+  scope only `sd:/pilot/...` is reachable and paths containing `wifi.conf`
+  (ASCII case-insensitive) are rejected.
+
+### Security model and exposure
+
+The token is the only authentication gate. A client that knows it can issue
+every protocol command; **`CPMEM` and `APMEM` writes are not gated by
+`allow_shell`, `allow_exec` or `allow_reboot`**. Treat token disclosure as
+equivalent to arbitrary AP/CP memory write capability.
+
+`fs_scope=pilot` is a path boundary, not a read-only sandbox: an authenticated
+client can `PUT` files under `/pilot`, including `modules.json` and module
+`.so` files. The `wifi.conf` filter is a substring check; `fs_scope=all` can
+read `wifi.conf` directly. `SHELL`'s blacklist is best-effort, not a security
+boundary; `allow_shell=1` grants a root shell. UDP discovery reveals the SSID,
+IP and capability flags to the local network, and all traffic is plaintext.
+Use a long random token, an isolated development network and `allow_*=0` for
+initial bring-up.
+
+## Client (`tools/sdb.py`)
+
 ```bash
 python tools/sdb.py discover
-python tools/sdb.py -t <token> <camera_ip> ping
-python tools/sdb.py -t <token> <camera_ip> ls sd:/pilot
-python tools/sdb.py -t <token> <camera_ip> shell "df -h"
-python tools/sdb.py -t <token> <camera_ip> pull sd:/pilot/log.txt log.txt
-python tools/sdb.py -t <token> <camera_ip> push local.so sd:/pilot/local.so
-python tools/sdb.py -t <token> <camera_ip> cpmem read 0x011C6964 64
-python tools/sdb.py -t <token> <camera_ip> cpmem write 0x011C6964 deadbeef
-python tools/sdb.py -t <token> <camera_ip> cpmem patch 0x011C6964 deadbeef cafebabe
-python tools/sdb.py -t <token> <camera_ip> mod list
-python tools/sdb.py -t <token> <camera_ip> mod load probe my_probe.so
-python tools/sdb.py -t <token> <camera_ip> mod call probe status
-python tools/sdb.py -t <token> <camera_ip> mod unload probe
-python tools/sdb.py -t <token> <camera_ip> runso my_probe.so
-python tools/sdb.py -t <token> <camera_ip> reboot
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> ping
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> ls sd:/pilot
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> shell "df -h"
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> pull sd:/pilot/log.txt log.txt
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> push local.so sd:/pilot/local.so
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> cpmem read 0x011C6964 64
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> apmem base
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> apmem read 0x165CFC4 32
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> mod list
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> mod load probe local_probe.so
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> mod call probe status
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> runso local_probe.so
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> reboot
 ```
 
-## CP Memory Protocol
-`CPMEM READ <address> <length>`, `CPMEM WRITE <address> <length>` (followed by `length` raw bytes), and `CPMEM PATCH <address> <length> <expected-hex> <replacement-hex>`. Addresses accept `0x` hex or decimal, `length` is 1..512, and requests are split into framework-sized chunks internally.
+The token can also be supplied via the `SDB_TOKEN` environment variable.
+`discover` prints the camera-provided model (`ILCE-6700` or `ILCE-7CM2`).
 
-`CPMEM` needs the CP v4 route, which comes from the CP patch (`pilot.py flash cp-install`, or `--cp-install` on the branch scripts). Without it every call returns `status=-7` (`PILOT_STATUS_UNSUPPORTED`) with a hint in the error text.
+### Interactive shell
 
-## Known Issues
-- **Crash-reboot after power-off**: When `pilot_sdb.so` is enabled, flipping the power switch to OFF will cause the camera to crash-reboot once ~10–15 seconds later (and then power off again upon detecting the OFF switch). This happens because `pilot_sdb` brings up `wlan0` (`startWlan`) along with standalone `wpa_supplicant` / `dhcpcd` processes outside the stock shutdown lifecycle. Disable `pilot_sdb.so` in `modules.json` when not actively debugging.
+Run `shell` with no command to enter a local interactive prompt:
+
+```text
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> shell
+sdb> pwd
+/usr/share/app
+sdb:/usr/share/app> cd /tmp
+sdb:/tmp> ls
+...
+sdb:/tmp> exit
+```
+
+Every line is sent as one authenticated SDB request (the camera endpoint
+handles one `SHELL` command per connection). The client tracks the current
+directory across lines and shows it in the prompt; environment variables,
+shell functions and background jobs do **not** persist across lines. Use
+`exit`, `quit`, Ctrl-D to leave and Ctrl-C to clear the current line. Piped
+stdin is also accepted.
+
+The interactive shell sees the camera's internal root filesystem. SD-card
+files are exposed through Fsys as `sd:/pilot`; use `ls`/`pull`/`push` on the
+client rather than `cd /pilot`.
+
+## A7 C II Wi-Fi hardware adapter
+
+The A7 C II 2.01 `libWlanResource.so` is PIE, so hook sites are resolved with
+`dlsym()` at runtime. IDA Pro analysis of that image produced:
+
+| Symbol | IDA VA | Entry words / role |
+| --- | ---: | --- |
+| `_Z9startWlanbhh` | `0x005c4c` | `a9bb7bfd 910003fd a9025bf5 53001c16` — `startWlan(0,0,0)` |
+| `wlanResource_sus` | `0x004320` | `a9bc7bfd 910003fd a90153f3` — 3-word prologue replayed |
+| `wlanResource_res` | `0x003ea4` | `7100201f 54000481 a9be7bfd` — `cmp w0,#8; b.ne 0x3f38; stp …` |
+| `wlanResource_init` | `0x003d20` | library/OSAL setup, analyzed for reference |
+| `_Z8stopWlanb` | `0x006018` | stock stop entry, not called by SDB |
+
+`pilot_wifi_install_sus_res_hooks()` patches only the first word at each entry,
+after checking the bytes above (and the exact `b.ne` target for `res`). It
+allocates an RX trampoline within ±112 MB using the shared `pilot_ap_hook.h`
+pool, saves/restores `x0`–`x7`, `x29` and `x30`, calls the SDB callback, then
+replays the overwritten instructions:
+
+- `sus`: replays `stp x29,x30,[sp,#-0x40]!; mov x29,sp; stp x19,x20,[sp,#0x10]`
+  and continues at `site+0x0c`.
+- `res`: replays `cmp w0,#8`; event `8` continues at `site+0x08` and other
+  events continue at the original `b.ne` target `0x3f38` (`site+0x94`). The
+  conditional branch is local; long jumps use unconditional `B` because
+  `B.cond` only reaches ±1 MB.
+
+The A7 C II 2.01 IDA values match the constants used by the previous A6700
+SDB inline hooks (`06c8e02`). A7 C II is gated on its own verified
+fingerprints; the A6700 `startWlan` call keeps the previous dlsym+call
+behavior. Details and the offline/hardware evidence are in
+[`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md).
+
+## Verification status
+
+- **Offline**: both a6700 and a7c2 artifacts cross-build; startup gate
+  12/12; adapter host checks; qemu trampoline + mock hook installation;
+  `test_sdb_client` 5/5; A7 C II `libWlanResource.so` byte fingerprints.
+- **A7 C II 2.01 hardware (2026-12-22, partial)**: module load status 0,
+  `SDB_HOOK sus=1 res=1`, `SDB_WIFI_UP start_wlan=0`, discovery as
+  `model=ILCE-7CM2`, authenticated `ping`, `ls sd:/pilot`,
+  `pull sd:/pilot/log.txt`, one-shot `shell`, and the interactive client
+  prompt were observed on a real body. The hardware check used the same
+  source built as `pilot_sdb.so`; the submitted A7 C II artifact is named
+  `pilot_sdb_a7c2.so`.
+- **Not verified**: full suspend/resume reconnection (`SDB_STOP rc=7`,
+  `SDB_RESUME`), shutdown/power-off stability, `CPMEM`/`APMEM` writes, and
+  A6700 2.00 hardware with this new build. See
+  [`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md) §5.
+
+## Known issues
+
+- **Inherited power-off caveat:** on A6700, enabling `pilot_sdb.so` and then
+  powering the camera OFF could cause one crash-reboot ~10–15 s later because
+  `wlan0` was brought up with standalone `wpa_supplicant`/`dhcpcd` processes
+  outside the stock shutdown lifecycle. The 0.2.1 suspend/resume handling is
+  intended to reduce this class of problem, but it has not been verified on
+  an A7 C II. Disable the module in `modules.json` when not debugging.
+- **CPMEM** needs the target's CP UIPC v4 patch; without it calls return
+  `status=-7 (UNSUPPORTED)`.
+- The A7 C II DSO is bound to firmware 2.01 `libWlanResource.so`; other
+  firmware versions or bodies are rejected/not claimed.
