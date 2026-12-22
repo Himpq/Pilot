@@ -120,8 +120,11 @@
 - **路径过滤**：`fs_scope=pilot` 的 `wifi.conf` 过滤为 ASCII 大小写不敏感
   （`WIFI.CONF` 也拒绝）。
 - **临时文件**：`/tmp_network/sdb_wpa.conf` 写后 `chmod 0600`。
-- **stop_sta 诊断**：`sdb_on_suspend` 记录 `SDB_STOP rc=<bitmask>`；仍沿用上游
-  设计的“按同名进程清理”，没有 PID 白名单（见 §5）。
+- **电源生命周期**：若 `wlan0` 已有 IPv4，SDB 复用原厂网络，不创建自己的
+  Wi-Fi helper 进程。若必须自行起网，SDB 记录自己 fork 的 `wpa_supplicant` /
+  `dhcpcd` PID，停止时只终止这些 PID，不再按全局进程名误杀原厂进程。
+- **stop_sta 诊断**：`sdb_on_suspend` 记录 `SDB_STOP rc=<bitmask>`；复用原厂
+  Wi-Fi 时跳过停止，自行起网时按 SDB 持有的 PID 清理。
 
 ## 4. 构建与离线验证
 

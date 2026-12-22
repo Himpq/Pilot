@@ -25,6 +25,10 @@ Pro; see [`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md).
   `startWlan(0, 0, 0)`, starts `wpa_supplicant` with SDB's own config and runs
   `dhcpcd` without menu/WPS prompts. On A7 C II 2.01 the `startWlan` entry
   words are checked before the call.
+- **System Wi-Fi reuse**: if `wlan0` already has an IPv4 address from the
+  camera's stock Wi-Fi service, SDB reuses that connection and does not read
+  the SDB SSID/PSK for bring-up or start its own `wpa_supplicant`/`dhcpcd`.
+  During suspend it leaves the stock Wi-Fi process and interface untouched.
 - **Suspend/resume awareness**: inline-hooks `wlanResource_sus` and
   `wlanResource_res` through near trampolines that replay Sony's original
   instructions. SDB stops its standalone `wpa_supplicant`/`dhcpcd` and brings
@@ -172,6 +176,8 @@ file without a BOM; LF or CRLF both work.
   challenge-response over SHA-256; traffic is not encrypted.
 - `ssid`, `psk` (required for bring-up): network credentials. The SSID/PSK are
   inserted in quotes in the generated wpa config, so do not add quotes here.
+  They are not used when the stock Wi-Fi already provides an IPv4 address on
+  `wlan0`.
 - `country` (optional, default `CN`): two uppercase ASCII letters or `00`.
   Invalid values are ignored and leave the default `CN`. Applied best-effort
   with `iw reg set` and in the generated wpa config.
