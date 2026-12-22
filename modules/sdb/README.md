@@ -29,6 +29,9 @@ Pro; see [`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md).
   camera's stock Wi-Fi service, SDB reuses that connection and does not read
   the SDB SSID/PSK for bring-up or start its own `wpa_supplicant`/`dhcpcd`.
   During suspend it leaves the stock Wi-Fi process and interface untouched.
+- **Wi-Fi configuration mode**: the MenuUI/SigmaUI-compatible module menu
+  exposes `Default`, `Force wifi.conf`, and `System Wi-Fi only`. The selected
+  value is persisted as `wifi_mode=0|1|2` in `wifi.conf`.
 - **Suspend/resume awareness**: inline-hooks `wlanResource_sus` and
   `wlanResource_res` through near trampolines that replay Sony's original
   instructions. SDB stops its standalone `wpa_supplicant`/`dhcpcd` and brings
