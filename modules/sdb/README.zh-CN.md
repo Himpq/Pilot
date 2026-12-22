@@ -28,6 +28,8 @@ socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`
 - **复用原厂 Wi-Fi**：如果 `wlan0` 已经由相机原厂 Wi-Fi 服务获取 IPv4，
   SDB 直接复用该连接，不读取 SDB 的 SSID/PSK 来起网，也不会额外启动
   `wpa_supplicant`/`dhcpcd`。此时 suspend 时不触碰原厂 Wi-Fi 进程和接口。
+- **WiFi 配置模式**：模块菜单提供 `默认`、`强制使用 wifi.conf`、`仅使用系统
+  Wi-Fi` 三种模式，选择会持久化为 `wifi_mode=0|1|2`。
 - **休眠/唤醒生命周期**：通过近地址 trampoline inline-hook
   `wlanResource_sus` 与 `wlanResource_res`，重放原厂指令后再继续原流程；
   SDB 在挂起前停止自己拉起的 `wpa_supplicant`/`dhcpcd` 并拉下 `wlan0`，

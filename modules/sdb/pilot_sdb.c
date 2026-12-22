@@ -67,29 +67,101 @@ static int g_allow_exec = 0;
 static int g_allow_reboot = 0;
 static int g_reboot_explicit = 0;
 static int g_fs_all = 0;
+/* 0=default, 1=force wifi.conf, 2=system Wi-Fi only */
+static int g_wifi_mode = 0;
 static int g_conf_loaded = 0;
 static int g_conf_ready = 0;
+static const PilotApi *g_api = NULL;
+static void sdb_do_reboot(void);
 
-/* Follow the loaded DSO filename so model-suffixed artifacts keep their own
- * module data directory and UI description name. */
-static char g_module_filename[96] = "pilot_sdb.so";
-static char g_module_stem[96] = "pilot_sdb";
+static PilotUiOption g_sdb_options[5];
+static const char *const k_wifi_mode_choices[] = {
+    "Default", "Force wifi.conf", "System Wi-Fi only"
+};
+static const char *const k_wifi_mode_choices_zh[] = {
+    "默认", "强制使用 wifi.conf", "仅使用系统 Wi-Fi"
+};
+static const PilotUiOptionText k_sdb_option_text_en[] = {
+    {"Remote Shell", NULL, NULL, NULL, 0},
+    {"Debug Exec", NULL, NULL, NULL, 0},
+    {"Remote Reboot", NULL, NULL, NULL, 0},
+    {"WiFi Configuration", k_wifi_mode_choices, NULL, NULL, 0},
+    {"Restart Camera", NULL, "Restart now", NULL, 0},
+};
+static const PilotUiOptionText k_sdb_option_text_zh[] = {
+    {"远程 Shell", NULL, NULL, NULL, 0},
+    {"调试模块执行", NULL, NULL, NULL, 0},
+    {"远程重启", NULL, NULL, NULL, 0},
+    {"WiFi 配置", k_wifi_mode_choices_zh, NULL, NULL, 0},
+    {"重启相机", NULL, "立即重启", NULL, 0},
+};
+static const PilotUiLangTexts k_sdb_langs[] = {
+    {"en", k_sdb_option_text_en, 5},
+    {"zh", k_sdb_option_text_zh, 5},
+};
 
-static void sdb_resolve_module_names(void)
+static void sdb_save_config(void)
 {
-    Dl_info info;
-    if (dladdr((const void *)(uintptr_t)&sdb_resolve_module_names, &info) == 0 ||
-        !info.dli_fname || !info.dli_fname[0])
+    if (!g_api || !g_api->file || !PM_FILE_HAS(g_api->file, write_bytes))
         return;
-    const char *base = strrchr(info.dli_fname, '/');
-    base = base ? base + 1 : info.dli_fname;
-    if (strncmp(base, "pilot_sdb", 9) != 0 || strlen(base) >= sizeof(g_module_filename))
+    char text[512];
+    int n = snprintf(text, sizeof(text),
+                     "ssid=%s\npsk=%s\ntoken=%s\ncountry=%s\n"
+                     "allow_shell=%d\nallow_exec=%d\nallow_reboot=%d\n"
+                     "fs_scope=%s\nwifi_mode=%d\n",
+                     g_ssid, g_psk, g_token, g_country,
+                     g_allow_shell, g_allow_exec, g_allow_reboot,
+                     g_fs_all ? "all" : "pilot", g_wifi_mode);
+    if (n <= 0 || (size_t)n >= sizeof(text))
         return;
-    snprintf(g_module_filename, sizeof(g_module_filename), "%s", base);
-    snprintf(g_module_stem, sizeof(g_module_stem), "%s", base);
-    char *dot = strrchr(g_module_stem, '.');
-    if (dot && strcmp(dot, ".so") == 0)
-        *dot = '\0';
+    (void)g_api->file->write_bytes(g_api->file, "wifi.conf", text, (size_t)n);
+}
+
+static void sdb_option_changed(PilotUiOption *option, void *user)
+{
+    (void)user;
+    if (!option)
+        return;
+    if (option == &g_sdb_options[0]) {
+        g_allow_shell = option->value ? 1 : 0;
+    } else if (option == &g_sdb_options[1]) {
+        g_allow_exec = option->value ? 1 : 0;
+    } else if (option == &g_sdb_options[2]) {
+        g_allow_reboot = option->value ? 1 : 0;
+    } else if (option == &g_sdb_options[3]) {
+        g_wifi_mode = option->value;
+    } else if (option == &g_sdb_options[4]) {
+        if (!g_allow_reboot)
+            return;
+        sdb_do_reboot();
+        return;
+    }
+    sdb_save_config();
+}
+
+static void sdb_register_ui_options(void)
+{
+    memset(g_sdb_options, 0, sizeof(g_sdb_options));
+    g_sdb_options[0] = (PilotUiOption){
+        .label = "Remote Shell", .kind = PILOT_UI_OPT_BOOL,
+        .value = g_allow_shell, .on_change = sdb_option_changed};
+    g_sdb_options[1] = (PilotUiOption){
+        .label = "Debug Exec", .kind = PILOT_UI_OPT_BOOL,
+        .value = g_allow_exec, .on_change = sdb_option_changed};
+    g_sdb_options[2] = (PilotUiOption){
+        .label = "Remote Reboot", .kind = PILOT_UI_OPT_BOOL,
+        .value = g_allow_reboot, .on_change = sdb_option_changed};
+    g_sdb_options[3] = (PilotUiOption){
+        .label = "WiFi Configuration", .kind = PILOT_UI_OPT_ENUM,
+        .value = g_wifi_mode, .choices = k_wifi_mode_choices,
+        .choice_count = 3, .on_change = sdb_option_changed};
+    g_sdb_options[4] = (PilotUiOption){
+        .label = "Restart Camera", .kind = PILOT_UI_OPT_ACTION,
+        .action_text = "Restart now", .on_change = sdb_option_changed};
+    PilotUiMenuSpec spec = {
+        .struct_size = sizeof(spec), .options = g_sdb_options,
+        .option_count = 5, .langs = k_sdb_langs, .lang_count = 2};
+    (void)pilot_ui_register_menu("pilot_sdb.so", &spec);
 }
 
 static int parse_bool_val(const char *s)
@@ -144,6 +216,10 @@ static int load_wifi_conf(const PilotFileApi *file)
             g_reboot_explicit = 1;
         } else if (strncmp(line, "fs_scope=", 9) == 0) {
             g_fs_all = (strcmp(line + 9, "all") == 0);
+        } else if (strncmp(line, "wifi_mode=", 10) == 0) {
+            int mode = atoi(line + 10);
+            if (mode >= 0 && mode <= 2)
+                g_wifi_mode = mode;
         }
     }
     if (!g_reboot_explicit) {
@@ -198,7 +274,7 @@ static void init_fsys(const PilotApi *api)
 
     char dir[128] = "";
     if (api && api->get_module_dir &&
-        api->get_module_dir(g_module_stem, dir, sizeof(dir)) == PILOT_STATUS_OK &&
+        api->get_module_dir("pilot_sdb", dir, sizeof(dir)) == PILOT_STATUS_OK &&
         isalpha((unsigned char)dir[0]) && dir[1] == ':') {
         g_fsys.drive[0] = dir[0];
         g_fsys.drive[1] = ':';
@@ -561,7 +637,6 @@ static void handle_cpmem(int fd, char *args)
 
 #define AP_CHUNK_MAX 64
 
-static const PilotApi *g_api = NULL;
 
 static unsigned long long ap_module_base(const char *soname)
 {
@@ -816,11 +891,15 @@ static void bring_up_wifi(void)
     if (!g_conf_ready || !g_token[0]) return;
     char address[64];
     wlan_address(address, sizeof(address));
-    if (strstr(address, " no IPv4") == NULL && strstr(address, " absent") == NULL &&
+    if (g_wifi_mode != 1 && strstr(address, " no IPv4") == NULL && strstr(address, " absent") == NULL &&
         strstr(address, " down") == NULL) {
         __atomic_store_n(&g_system_wifi, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&g_wifi_started, 1, __ATOMIC_RELEASE);
         sdb_logf("SDB_WIFI_SYSTEM ip=%s", address);
+        return;
+    }
+    if (g_wifi_mode == 2) {
+        sdb_logf("SDB_WIFI_SYSTEM_ONLY no IPv4");
         return;
     }
     __atomic_store_n(&g_system_wifi, 0, __ATOMIC_RELEASE);
@@ -983,7 +1062,7 @@ static void *monitor(void *arg)
         }
         describe(text, sizeof(text));
         if (strcmp(previous, text) != 0 &&
-            pilot_ui_set_module_desc(g_module_filename, text) == PILOT_STATUS_OK) {
+            pilot_ui_set_module_desc("pilot_sdb.so", text) == PILOT_STATUS_OK) {
             snprintf(previous, sizeof(previous), "%s", text);
         }
         sleep(3);
@@ -2171,7 +2250,6 @@ PilotStatus pilot_module_init(const PilotApi *api)
     static int started;
     const PilotFileApi *file = pm_file_api(api);
     if (!file) return PILOT_STATUS_UNSUPPORTED;
-    sdb_resolve_module_names();
     pthread_mutex_lock(&lock);
     if (!load_wifi_conf(file)) {
         pthread_mutex_unlock(&lock);
@@ -2182,10 +2260,12 @@ PilotStatus pilot_module_init(const PilotApi *api)
                    api->log && api->log->print) {
             (void)api->log->print(message);
         }
-        (void)pilot_ui_set_module_desc(g_module_filename, "SDB disabled: check wifi.conf");
+        (void)pilot_ui_set_module_desc("pilot_sdb.so", "SDB disabled: check wifi.conf");
         /* Intentionally inactive, not a loader failure for other modules. */
         return PILOT_STATUS_OK;
     }
+    g_api = api;
+    sdb_register_ui_options();
     if (pm_api_compatible(api, offsetof(PilotApi, cp_mem) + sizeof(api->cp_mem)) &&
         PM_CP_HAS(api->cp_mem, read)) {
         pthread_mutex_lock(&g_cp_lock);
@@ -2193,7 +2273,6 @@ PilotStatus pilot_module_init(const PilotApi *api)
         pthread_mutex_unlock(&g_cp_lock);
     }
     if (!started) {
-        g_api = api;
         pthread_t thread, sdb_thread, disc_thread;
         if (pthread_create(&thread, NULL, monitor, (void *)api) == 0) {
             pthread_detach(thread);
