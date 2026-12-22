@@ -1,9 +1,13 @@
 {
   "name": "sdb",
-  "description": "Sony Debug Bridge: silent Wi-Fi bring-up, remote non-destructive shell, direct SD card (Fsys) file transfer, AP debug module lifecycle, and remote reboot over TCP port 5555",
+  "description": "Sony Debug Bridge for ILCE-6700 2.00 and ILCE-7CM2 (A7 C II) 2.01: silent Wi-Fi bring-up, authenticated remote shell, SD card (Fsys) transfer, AP/CP memory access, AP debug-module lifecycle, and remote reboot over TCP port 5555",
   "version": "0.2.1",
   "abi": 2,
-  "devices": ["a6700"],
+  "devices": ["a6700", "a7c2"],
   "modules": ["pilot_sdb.so"],
-  "requires": ["pilot_menu_ui.so"]
+  "artifacts": {
+    "a6700": "pilot_sdb.so",
+    "a7c2": "pilot_sdb_a7c2.so"
+  },
+  "requires": []
 }

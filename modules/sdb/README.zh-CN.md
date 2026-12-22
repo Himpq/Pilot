@@ -2,68 +2,274 @@
 
 [English](README.md) · 中文
 
-在相机开机时静默拉起 Wi-Fi（`wlan0`），并在 TCP `5555` 端口提供轻量调试服务的 Pilot 模块，方便在不反复插拔 SD 卡的情况下推拉模块、查看日志、读写 AP/CP 内存、热加载 AP 调试探针及远程重启。
+面向 **Sony ILCE-6700 2.00** 与 **Sony ILCE-7CM2（A7 C II）2.01** 的 Pilot
+模块。相机开机时静默拉起 `wlan0`，在 TCP `5555` 端口运行带 token 认证的
+调试服务：远程 shell、SD 卡 `Fsys` 文件传输、AP/CP 内存读写、AP 调试模块
+装载以及远程重启。
 
-![Pilot SDB Example](Pilot_SDB_ample.png)
+这是 Pilot-SDB 0.2.1 设计的 A7 C II / 双机型扩展：强制 token 认证、启动门禁（配置无效时在任何
+socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`RUNSO`
+调试模块生命周期，以及加固后的 suspend/resume Wi-Fi 适配层。A7 C II 2.01
+部分通过 IDA Pro 对原厂 `libWlanResource.so` 逆向得到，详见
+[`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md)。
+
+![Pilot SDB 示例](Pilot_SDB_ample.png)
 
 > [!WARNING]
-> **安全警告**：SDB 已强制启用 token 鉴权，但 TCP 调试流量本身**未加密**，已鉴权客户端可访问敏感调试能力。**仅限在受信任的专用局域网或独立调试热点下使用**；切勿在公共或不信任 Wi-Fi 环境下开启，日常拍摄建议从 `/pilot/modules.json` 中停用 `pilot_sdb.so`。
+> **SDB 强制 token，但调试流量不加密。** 拿到 token 的客户端可以做敏感调试
+> 操作。**仅限在受信任的专用局域网或独立调试热点使用**；不要在公共或不信任
+> 的 Wi-Fi 下启用。没有匿名/开放模式。
 
-## 核心能力
-- **开机静默联网**：调用 `libWlanResource.so`（`startWlan(0, 0, 0)`）拉起 `wpa_supplicant` 与 `dhcpcd`，无需相机界面交互或 WPS 配对。
-- **休眠 / 唤醒生命周期挂钩**：通过 `pilot_ap_hook.h` 拦截 `wlanResource_sus` 与 `wlanResource_res`，休眠时清理 `wpa_supplicant` / `dhcpcd` 并拉下 `wlan0`，唤醒后自动重连。
-- **菜单状态显示**：在相机菜单“设置 → 操作自定义 → Pilot → `pilot_sdb.so`”详情页实时显示 `<SSID> | <IP>:5555 [LOCK]`。
-- **受控远程 Shell**：`SHELL <cmd>` 执行只读/常规诊断命令，拦截高危破坏性命令（`rm`、`rmdir`、`unlink`、`dd`、`mkfs`、`fdisk`、`parted`、`format`、`halt`、`poweroff`）。
-- **直通 SD 卡与 tmpfs 文件传输**：支持 `sd:/...`（经原厂 `Fsys_Open` / `Fsys_Read` / `Fsys_Write` / `Fsys_Flush` / `Fsys_Close` 读写 exFAT 卡）以及普通 Linux 路径（如 `/tmp_wbshd/pilot/pilot-runtime.log`）。
-- **CP 内存访问（`CPMEM`）**：基于 `PilotCpMemApi` 提供 `READ` / `WRITE` / `PATCH`；`PATCH` 写入前校验期望原值，适合幂等验证与点位测试。
-- **AP 内存访问（`APMEM`）**：支持 `APMEM BASE [soname]`（省略时默认 `appFw.so`）、`APMEM READ <addr> <len>`、`APMEM WRITE <addr> <len>` 与 `APMEM PATCH <addr> <len> <exp-hex> <rep-hex>`（1..512 字节）。
-- **AP 调试模块生命周期（`MOD` / `RUNSO`）**：将探针 `.so` 写入 `/tmp_wbshd/pilot/sdb_debug/<name>_<gen>.so`（RAM tmpfs，使用单调递增代号避免 `SIGBUS` / `dlopen` 缓存冲突），通过 `sdb_mod_init` / `sdb_mod_call` / `sdb_mod_deinit` 支持热加载与回滚，或通过 `RUNSO` 执行一次性 `sdb_probe_main`。
-- **远程硬件重启（`REBOOT`）**：先卸载活动调试模块、执行 `sync()` 刷新缓存，再调用 `reboot(RB_AUTOBOOT)` 触发 CXD90057 整机复位。
+## 功能
 
-## 配置与启用
-1. 在 SD 卡创建 `pilot/modules/pilot_sdb/wifi.conf`（也可由 `Pilot/GUI` 生成）：
-   ```ini
-   ssid=YOUR_WIFI_SSID
-   psk=YOUR_WIFI_PASSWORD
-   token=YOUR_RANDOM_TOKEN
-   allow_shell=0
-   allow_exec=0
-   allow_reboot=0
-   fs_scope=pilot
-   ```
-   - `token`：**必填**，用于 SHA-256 Challenge-Response 鉴权（UI 显示 `[LOCK]`）。长度需为 `1–127` 字节，不能全为空白或含控制字符。若缺少有效 `wifi.conf` / `token`，SDB 不会启动 Wi-Fi、TCP 服务或 UDP 发现（已移除 Open 无鉴权模式），且要求所在 Pilot 端口提供 `PilotFileApi.read_bytes`。
-   - `allow_shell`：设为 `1` 才启用 `SHELL <cmd>`（默认 `0`）。
-   - `allow_exec`：设为 `1` 才启用 `MOD` 与 `RUNSO`（默认 `0`）。
-   - `allow_reboot`：设为 `1` 才启用 `REBOOT`（未显式配置时默认跟随 `allow_exec`；显式 `0`/`1` 会覆盖）。
-   - `fs_scope`：默认 `pilot`，将 `LS` / `GET` / `PUT` 限制在 `sd:/pilot/...`（排除 `wifi.conf`）；设为 `all` 才允许访问完整文件系统。
-2. 将编译好的 `pilot_sdb.so` 复制到 SD 卡 `/pilot/`，并在 `/pilot/modules.json` 中确保 `pilot_menu_ui.so` 排在 `pilot_sdb.so` 之前。
-3. 装卡并完整断电重启相机，进入 Pilot 菜单查看分配到的 `<IP>:5555 [LOCK]`。
+- **自动起网**：打开 `libWlanResource.so`，调用 `startWlan(0, 0, 0)`，用 SDB
+  自己的配置启动 `wpa_supplicant` 并运行 `dhcpcd`，无需菜单/WPS 操作。
+  A7 C II 2.01 在调用前校验 `startWlan` 入口字节指纹。
+- **休眠/唤醒生命周期**：通过近地址 trampoline inline-hook
+  `wlanResource_sus` 与 `wlanResource_res`，重放原厂指令后再继续原流程；
+  SDB 在挂起前停止自己拉起的 `wpa_supplicant`/`dhcpcd` 并拉下 `wlan0`，
+  在事件 `8` 唤醒后重新准备起网。指纹不匹配时不修改原函数。
+- **菜单状态显示**：有兼容的 menu UI provider 时，在模块详情页显示
+  `<SSID> | <IP>:5555 [LOCK]`。
+- **受控远程 Shell**：`SHELL <cmd>`，默认关闭；拦截 `rm`、`rmdir`、`unlink`、
+  `dd`、`mkfs` 等破坏性命令；`allow_shell=1` 才启用。桌面客户端还提供交互式
+  REPL。
+- **SD 卡直通（Fsys）**：`GET`/`PUT` 的 `sd:/...` 路径走原厂
+  `Fsys_Open`/`Fsys_Read`/`Fsys_Write`/`Fsys_Flush`/`Fsys_Close`。
+  默认 `fs_scope=pilot` 只允许 `sd:/pilot/...` 并隐藏 `wifi.conf`；
+  `fs_scope=all` 放开。
+- **CP 内存（`CPMEM`）**：通过 `PilotCpMemApi` 提供 `READ`/`WRITE`/`PATCH`；
+  `PATCH` 先校验原字节，512 字节内请求按框架块大小拆分；需要目标机身已安装
+  CP UIPC v4 补丁。
+- **AP 内存（`APMEM`）**：通过 `PilotApi.memory_read`/`memory_patch` 提供
+  `BASE`/`READ`/`WRITE`/`PATCH`。
+- **AP 调试模块（`MOD`/`RUNSO`）**：把 `.so` 暂存到
+  `/tmp_wbshd/pilot/sdb_debug/<name>_<gen>.so`，支持热重载/回滚，调用
+  `sdb_mod_init`/`sdb_mod_call`/`sdb_mod_deinit` 或一次性 `sdb_probe_main`；
+  `allow_exec=1` 才启用。
+- **远程重启（`REBOOT`）**：先卸载活动调试模块、`sync()` 再
+  `reboot(RB_AUTOBOOT)`；`allow_reboot=1` 启用（未写时跟随 `allow_exec`）。
 
-## 客户端用法（`tools/sdb.py`）
+## 支持目标
+
+| 机型 | 固件 | SDB 产物 | Wi-Fi 适配 |
+| --- | --- | --- | --- |
+| Sony ILCE-6700 | 2.00 | `pilot_sdb.so` | `sus`/`res` 沿用既有上游 hook 入口契约；`startWlan` 保持 0.1.0 的 dlsym+调用行为 |
+| Sony ILCE-7CM2（A7 C II） | 2.01 | `pilot_sdb_a7c2.so` | IDA 实测的 2.01 入口指纹 + A7 C II trampoline |
+
+模块导出对应机型的 `pilot_module_model_<model>` 标记；A7 C II loader 会拒绝
+缺失或错误标记的模块。其他机型/固件不在声明范围内。
+
+`pilot_sdb.so` 是通用模块资产与 A6700 产物，`pilot_sdb_a7c2.so` 是 A7 C II
+产物；两者由同一份源码分别以 `-DPILOT_MODEL_A6700` / `-DPILOT_MODEL_A7C2`
+构建。模块根据自身加载文件名（`dladdr`）推导数据目录（文件名去掉 `.so`）
+和 UI 描述名，因此两种产物名都可用于 `modules.json`。
+
+`pilot_menu_ui.so` 是**可选** UI provider；没有它 SDB 仍可运行，只是不更新
+模块描述。因此 manifest 不声明硬性 `requires`。
+
+## 构建
+
+在仓库根目录（WSL/Linux、AArch64 交叉编译器、匹配的机身 sysroot）：
+
 ```sh
-python tools/sdb.py discover
-python tools/sdb.py -t <token> <camera_ip> ping
-python tools/sdb.py -t <token> <camera_ip> ls sd:/pilot
-python tools/sdb.py -t <token> <camera_ip> shell "df -h"
-python tools/sdb.py -t <token> <camera_ip> pull sd:/pilot/log.txt log.txt
-python tools/sdb.py -t <token> <camera_ip> push build/pilot_sample.so sd:/pilot/pilot_sample.so
-python tools/sdb.py -t <token> <camera_ip> cpmem read 0x011C6964 64
-python tools/sdb.py -t <token> <camera_ip> cpmem write 0x011C6964 deadbeef
-python tools/sdb.py -t <token> <camera_ip> cpmem patch 0x011C6964 deadbeef cafebabe
-python tools/sdb.py -t <token> <camera_ip> mod list
-python tools/sdb.py -t <token> <camera_ip> mod load probe my_probe.so
-python tools/sdb.py -t <token> <camera_ip> mod call probe status
-python tools/sdb.py -t <token> <camera_ip> mod unload probe
-python tools/sdb.py -t <token> <camera_ip> runso my_probe.so
-python tools/sdb.py -t <token> <camera_ip> reboot
+# A6700 2.00 -> build/pilot_sdb.so
+PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
+
+# A7 C II 2.01 -> build/pilot_sdb_a7c2.so
+PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
+  PILOT_MODEL=a7c2 bash modules/sdb/build.sh
+
+# 同时构建两个默认产物
+PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
 ```
 
-也支持通过环境变量 `SDB_TOKEN` 传递 token。
+`PILOT_SYSROOT` 优先；也可用 `PILOT_A6700_SYSROOT` / `PILOT_A7C2_SYSROOT`。
+`PILOT_CC` / `AARCH64_CC` 选择交叉编译器。A6700 默认 sysroot 为其他模块使用的
+`cameraemu` 路径；A7 C II 请设置 `PILOT_A7C2_SYSROOT`（或 `PILOT_SYSROOT`）。
+显式传入输出路径可覆盖默认产物名：
 
-## 协议说明
-- **CP 内存（`CPMEM`）**：`CPMEM READ <addr> <len>`、`CPMEM WRITE <addr> <len>`（后跟 `<len>` 字节原始数据）、`CPMEM PATCH <addr> <len> <exp-hex> <rep-hex>`。`addr` 支持 `0x` 十六进制或十进制，`len` 范围为 `1..512`。调用前需刷入 CP UIPC v4 补丁（`pilot.py flash cp-install`），否则返回 `status=-7`（`PILOT_STATUS_UNSUPPORTED`）。
-- **AP 内存（`APMEM`）**：`APMEM BASE [soname]`、`APMEM READ <addr> <len>`、`APMEM WRITE <addr> <len>`、`APMEM PATCH <addr> <len> <exp-hex> <rep-hex>`。
+```sh
+PILOT_SYSROOT=/path/to/a7c2-sysroot \
+  bash modules/sdb/build.sh build/pilot_sdb_a7c2.so
+```
 
-## 已知问题与注意事项
-- **破坏性变更（`0.2.0`+）**：强制要求 `wifi.conf` 配置 `token=` 且 Pilot 框架提供 `PilotFileApi.read_bytes`；旧的无 token 配置升级后会直接进入 `SDB_DISABLED` 状态，不会拉起 Wi-Fi 或监听端口。
-- **不用时请停用**：非调试场景请在 `modules.json` 中关闭 `pilot_sdb.so`，减少待机功耗与安全暴露面；关机后若出现一次异常重启，请确保使用包含 `wlanResource_sus`/`wlanResource_res` 挂钩的最新构建。
+构建脚本会拒绝：非 AArch64、存在 `TEXTREL`、缺少
+`pilot_module_model_<model>`、含 `__isoc23_*`、要求 glibc > 2.25、或嵌入的
+`@PILOT_META@` 记录不是恰好一条。
+
+离线检查：
+
+```sh
+bash modules/sdb/tests/run_host_tests.sh
+bash modules/sdb/tests/run_qemu_trampoline_test.sh
+python3 modules/sdb/a7c2/verify_libwlanresource.py /path/to/libWlanResource.so
+python3 -m unittest tools.tests.test_sdb_client
+```
+
+`run_host_tests.sh` 运行 12 个 mock 启动门禁场景与宿主 Wi-Fi 适配检查；
+qemu 测试实际执行生成的 AArch64 suspend/resume stub、校验寄存器恢复与
+事件 8/非 8 分支，并加载 mock `libWlanResource.so` 验证完整 hook 安装路径；
+`test_sdb_client.py` 覆盖交互 shell 的 cwd 标记包装/剥离。
+
+## 部署
+
+1. 按机型选择产物，复制到 SD 卡 `/pilot/`：
+
+   | 机型 | 卡上文件 | `wifi.conf` 位置 |
+   | --- | --- | --- |
+   | A6700 | `pilot_sdb.so` | `/pilot/modules/pilot_sdb/wifi.conf` |
+   | A7 C II | `pilot_sdb_a7c2.so` | `/pilot/modules/pilot_sdb_a7c2/wifi.conf` |
+
+   数据目录始终是 `/pilot/modules/<模块文件名去掉 .so>/`。若重命名产物，
+   请同步使用新的文件名 stem。
+
+2. 在 `/pilot/modules.json` 加入该模块；使用 UI provider 时把
+   `pilot_menu_ui.so` 放前面：
+
+   ```json
+   {"modules": ["pilot_menu_ui.so", "pilot_sdb_a7c2.so"]}
+   ```
+
+3. 按下节创建 `wifi.conf`。
+4. 完整断电重启（或重新加载模块）。`wpa_supplicant` 报告
+   `wpa_state=COMPLETED` 且 DHCP 拿到 IPv4 后，描述变为
+   `<SSID> | <IP>:5555 [LOCK]`。
+
+### `wifi.conf`
+
+```ini
+ssid=YOUR_WIFI_SSID
+psk=YOUR_WIFI_PASSWORD
+token=YOUR_LONG_RANDOM_TOKEN
+country=CN
+allow_shell=0
+allow_exec=0
+allow_reboot=0
+fs_scope=pilot
+```
+
+模块通过 `PilotFileApi.read_bytes` 从自己的数据目录读 `wifi.conf`。配置无效、
+缺少 `read_bytes`、缺少 token 或文件含 NUL 时，SDB 在创建任何 socket /
+worker 线程 / 起网 / discovery 之前直接 inactive。值不要加引号，文件保存为
+无 BOM；LF/CRLF 均可。
+
+- `token`（必填）：1–127 字节、非纯空白、无控制字符，且只能有一行
+  `token=`；请使用长随机值。认证是 SHA-256 challenge-response，流量不加密。
+- `ssid`、`psk`（起网必填）：Wi-Fi 凭据。生成的 wpa 配置会再包一层引号，
+  这里不要自己加引号。
+- `country`（可选，默认 `CN`）：两位大写字母或 `00`；非法值会被忽略并保持
+  `CN`；尽力执行 `iw reg set` 并写入 wpa 配置。
+- `allow_shell`（默认 `0`）：启用 `SHELL`。
+- `allow_exec`（默认 `0`）：启用 `MOD` 和 `RUNSO`。
+- `allow_reboot`（未写时跟随 `allow_exec`；显式 `0`/`1` 覆盖）：启用 `REBOOT`。
+- `fs_scope`（默认 `pilot`；`all`）：控制 `LS`/`GET`/`PUT`。`pilot` 仅允许
+  `sd:/pilot/...`，且拒绝包含 `wifi.conf`（ASCII 大小写不敏感）的路径。
+
+### 安全暴露面
+
+token 是唯一的认证门禁；拿到 token 的客户端可以发所有协议命令。
+**`CPMEM` / `APMEM` 写不受 `allow_shell`、`allow_exec`、`allow_reboot` 控制**；
+token 泄露等同 AP/CP 内存任意写能力。
+
+`fs_scope=pilot` 只是路径边界，不是只读沙箱：认证客户端可以 `PUT` `/pilot`
+下任意文件，包括 `modules.json` 与模块 `.so`。`wifi.conf` 过滤是子串检查；
+`fs_scope=all` 可以直接读 `wifi.conf`。`SHELL` 黑名单只是尽力而为，不是安全
+边界；`allow_shell=1` 等于 root shell。UDP discovery 会向局域网泄露 SSID、IP
+与能力位，所有流量明文。请使用长随机 token、隔离开发网络，首次调试保持
+`allow_*=0`。
+
+## 客户端（`tools/sdb.py`）
+
+```bash
+python tools/sdb.py discover
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> ping
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> ls sd:/pilot
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> shell "df -h"
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> pull sd:/pilot/log.txt log.txt
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> push local.so sd:/pilot/local.so
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> cpmem read 0x011C6964 64
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> apmem base
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> apmem read 0x165CFC4 32
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> mod list
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> mod load probe local_probe.so
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> mod call probe status
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> runso local_probe.so
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> reboot
+```
+
+token 也可以放在 `SDB_TOKEN` 环境变量。`discover` 会打印相机上报的
+`model=ILCE-6700` / `ILCE-7CM2`。
+
+### 交互式 shell
+
+`shell` 后面不跟命令即进入交互提示符：
+
+```text
+python tools/sdb.py -t "$SDB_TOKEN" <camera_ip> shell
+sdb> pwd
+/usr/share/app
+sdb:/usr/share/app> cd /tmp
+sdb:/tmp> ls
+...
+sdb:/tmp> exit
+```
+
+每一行都是一次独立认证的 SDB 请求（相机端每条连接处理一条 `SHELL`）。
+客户端会跨行跟踪当前目录并显示在提示符；环境变量、shell 函数与后台任务
+不会跨行保留。`exit`/`quit`/Ctrl-D 退出，Ctrl-C 清当前行；也支持管道输入。
+
+交互 shell 看到的是相机内部根文件系统；SD 卡文件通过 Fsys 的 `sd:/pilot`
+暴露，请用客户端 `ls`/`pull`/`push`，在 shell 里 `cd /pilot` 不存在。
+
+## A7 C II 硬件适配层
+
+A7 C II 2.01 的 `libWlanResource.so` 是 PIE，hook 点运行时用 `dlsym()` 取。
+IDA Pro 对 2.01 镜像的结果：
+
+| 符号 | IDA VA | 入口 word / 作用 |
+| --- | ---: | --- |
+| `_Z9startWlanbhh` | `0x005c4c` | `a9bb7bfd 910003fd a9025bf5 53001c16` — `startWlan(0,0,0)` |
+| `wlanResource_sus` | `0x004320` | `a9bc7bfd 910003fd a90153f3` — 重放 3 条序言 |
+| `wlanResource_res` | `0x003ea4` | `7100201f 54000481 a9be7bfd` — `cmp w0,#8; b.ne 0x3f38; stp …` |
+| `wlanResource_init` | `0x003d20` | 库/OSAL 初始化，参考用 |
+| `_Z8stopWlanb` | `0x006018` | 原厂 stop，SDB 不调用 |
+
+`pilot_wifi_install_sus_res_hooks()` 校验入口字节（以及 `res` 的 `b.ne`
+目标）后，只覆盖入口首 word。它用 `pilot_ap_hook.h` 共享池在 ±112 MB 内分配
+RX trampoline，保存/恢复 `x0`–`x7`、`x29`、`x30`，调用 SDB 回调，再重放被覆盖
+的指令：
+
+- `sus`：重放 `stp x29,x30,[sp,#-0x40]!; mov x29,sp; stp x19,x20,[sp,#0x10]`，
+  跳到 `site+0x0c`。
+- `res`：重放 `cmp w0,#8`；事件 `8` 跳到 `site+0x08`，其余事件跳到原
+  `b.ne` 目标 `0x3f38`（`site+0x94`）。条件分支只在本地下一条 `B` 上，
+  长跳用无条件 `B`（`B.cond` 只有 ±1 MB 范围）。
+
+A7 C II 2.01 的 IDA 结果与旧 A6700 SDB inline hook（`06c8e02`）常量一致；
+A7 C II 仍使用自己的实测指纹门槛；A6700 的 `startWlan` 保持旧 dlsym+调用
+行为。详细证据见 [`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md)。
+
+## 验证状态
+
+- **离线**：a6700 / a7c2 两个产物交叉构建；启动门禁 12/12；adapter host
+  checks；qemu trampoline + mock hook 安装；`test_sdb_client` 5/5；
+  A7 C II `libWlanResource.so` 字节指纹。
+- **A7 C II 2.01 实机（2026-12-22，部分）**：模块加载 status=0、
+  `SDB_HOOK sus=1 res=1`、`SDB_WIFI_UP start_wlan=0`、discovery 上报
+  `model=ILCE-7CM2`、认证 `ping`、`ls sd:/pilot`、`pull sd:/pilot/log.txt`、
+  单次 `shell` 与交互式客户端实测通过。实机用的是同源码构建的
+  `pilot_sdb.so`；本次提交的 A7 C II 产物名为 `pilot_sdb_a7c2.so`。
+- **未验证**：完整 suspend/resume 重连（`SDB_STOP rc=7`、`SDB_RESUME`）、
+  关机/重启稳定性、`CPMEM`/`APMEM` 写、A6700 2.00 新构建实机。详见
+  [`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md) §5。
+
+## 已知问题
+
+- **沿用自 A6700 的关机注意项**：启用 `pilot_sdb.so` 后关机，旧版本可能在
+  10–15 秒后崩溃重启一次，原因是独立拉起的 `wpa_supplicant`/`dhcpcd` 不在
+  原厂关机流程内。0.2.1 的 suspend/resume 处理意图缓解，但 A7 C II 未验证。
+  不调试时请从 `modules.json` 停用。
+- **CPMEM** 需要目标机身的 CP UIPC v4 补丁；没有时返回
+  `status=-7 (UNSUPPORTED)`。
+- A7 C II DSO 绑定 2.01 `libWlanResource.so`；其他固件/机型不在声明范围。

@@ -106,17 +106,23 @@ PilotStatus pilot_module_init(const PilotApi *api)
 
 日常模块调试不必每次拔插 SD 卡，可在**受信任的专用局域网或调试热点**下启用 [`pilot_sdb.so`](../modules/sdb/README.zh-CN.md)：
 
-1. 在 SD 卡 `/pilot/modules/pilot_sdb/wifi.conf` 写入热点配置：
+1. 在 SD 卡写入模块的 `wifi.conf`（数据目录与模块文件名 stem 一致：A6700 为
+   `/pilot/modules/pilot_sdb/wifi.conf`，A7 C II 产物为
+   `/pilot/modules/pilot_sdb_a7c2/wifi.conf`）：
 
    ```ini
    ssid=YOUR_WIFI_SSID
    psk=YOUR_WIFI_PASSWORD
+   token=YOUR_LONG_RANDOM_TOKEN
    ```
 
-2. 在 `/pilot/modules.json` 中启用 `pilot_menu_ui.so` 与 `pilot_sdb.so` 并冷启动相机，在“设置 → 操作自定义 → Pilot → `pilot_sdb.so`”即可看到 `<SSID> | <IP>:5555`。
+2. 在 `/pilot/modules.json` 中启用 `pilot_menu_ui.so` 与 `pilot_sdb.so`（A7 C II 为
+   `pilot_sdb_a7c2.so`）并冷启动相机，在“设置 → 操作自定义 → Pilot → 对应模块名”
+   即可看到 `<SSID> | <IP>:5555 [LOCK]`。
 3. 通过 [`tools/sdb.py`](../tools/sdb.py) 推送新编译模块、拉取日志与读写 CP 内存：
 
    ```sh
+   export SDB_TOKEN='wifi.conf里的token'   # 或者每条命令加 -t <token>
    python tools/sdb.py <camera_ip> ping
    python tools/sdb.py <camera_ip> push build/pilot_sample.so sd:/pilot/pilot_sample.so
    python tools/sdb.py <camera_ip> pull sd:/pilot/log.txt log.txt
@@ -126,7 +132,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
    ```
 
 4. 替换 `.so` 后完整断电重启相机（若模块已加载，拔电池 ≥ 5 秒后装回），`pilot.so` 即可加载新版模块。
-5. SDB 完整命令（含 `APMEM BASE/READ/WRITE`、`CPMEM`、`Fsys`）与安全说明见 [`modules/sdb/README.zh-CN.md`](../modules/sdb/README.zh-CN.md)（[English](../modules/sdb/README.md)）。
+5. SDB 的 token/认证配置、交互式 shell、完整命令（含 `APMEM BASE/READ/WRITE`、`CPMEM`、`Fsys`）与安全说明见 [`modules/sdb/README.zh-CN.md`](../modules/sdb/README.zh-CN.md)（[English](../modules/sdb/README.md)）。SDB 强制 token 认证，没有匿名模式。
 
 ## 6. 构建与测试框架核心
 
