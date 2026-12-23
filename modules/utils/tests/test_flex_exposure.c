@@ -160,9 +160,11 @@ static uint64_t make_node(uint32_t key, uint8_t value, uint64_t next)
     return node;
 }
 
-/* One fake bucket array for the support map. */
+/* One fake bucket array for the support map and nested option maps. */
 #define FAKE_BUCKETS     16u
 #define FAKE_MAP_ROOT    (FAKE_BASE + flex_exposure_support_map_off())
+#define FAKE_OPT_ROOT    (FAKE_BASE + flex_exposure_option_map_off())
+#define FAKE_OPT2_ROOT   (FAKE_BASE + flex_exposure_option_map2_off())
 
 /* Sentinel written next to every menu site, so we can prove the patch never
  * writes a word wider than the single permission byte it owns. */
@@ -226,6 +228,74 @@ static void build_image(void)
         put_u64(pred, head[b]);
         put_u64(buckets + (uint64_t)b * 8ull, pred);
     }
+
+    /* Nested option maps (10 video custom keys x 3 enum values).
+     * Place the last PID in the secondary map to exercise fallback lookup. */
+    uint64_t opt_buckets = FAKE_HEAP_START + 0x40000ull;
+    uint64_t opt2_buckets = FAKE_HEAP_START + 0x41000ull;
+    put_u64(FAKE_OPT_ROOT, opt_buckets);
+    put_u64(FAKE_OPT_ROOT + 8ull, FAKE_BUCKETS);
+    put_u64(FAKE_OPT2_ROOT, opt2_buckets);
+    put_u64(FAKE_OPT2_ROOT + 8ull, FAKE_BUCKETS);
+
+    const FlexOptSite *opts = flex_exposure_opt_sites();
+    uint64_t opt_head[FAKE_BUCKETS] = {0};
+    uint64_t opt2_head[FAKE_BUCKETS] = {0};
+    uint64_t heap_cur = FAKE_HEAP_START + 0x42000ull;
+    for (uint32_t i = 0; i < FLEX_OPT_SITE_COUNT; ++i) {
+        uint32_t pid = opts[i].pid;
+        uint32_t ev = opts[i].enum_val;
+        int use_map2 = (pid == 0x0624u);
+        uint64_t *heads = use_map2 ? opt2_head : opt_head;
+        uint64_t bucket = (uint64_t)pid % FAKE_BUCKETS;
+
+        /* Find or create outer node for `pid`. */
+        uint64_t outer = heads[bucket];
+        while (outer && get_u32(outer + 8ull) != pid)
+            outer = flex_rd64(outer);
+        if (!outer) {
+            outer = heap_cur;
+            heap_cur += 0x40ull;
+            put_u64(outer, heads[bucket]);
+            put_u32(outer + 8ull, pid);
+            uint64_t ibuckets = heap_cur;
+            heap_cur += FAKE_BUCKETS * 8ull;
+            put_u64(outer + 16ull, ibuckets);
+            put_u64(outer + 24ull, FAKE_BUCKETS);
+            heads[bucket] = outer;
+        }
+        uint64_t ibuckets = flex_rd64(outer + 16ull);
+        uint64_t ib = (uint64_t)ev % FAKE_BUCKETS;
+        uint64_t old_ipred = flex_rd64(ibuckets + ib * 8ull);
+        uint64_t old_first = old_ipred ? flex_rd64(old_ipred) : 0ull;
+        uint64_t inner = heap_cur;
+        heap_cur += 0x20ull;
+        put_u64(inner, old_first);
+        put_u32(inner + 8ull, ev);
+        *img_at(inner + 12ull) = 0u;
+        if (!old_ipred) {
+            uint64_t ipred = heap_cur;
+            heap_cur += 0x20ull;
+            put_u64(ipred, inner);
+            put_u64(ibuckets + ib * 8ull, ipred);
+        } else {
+            put_u64(old_ipred, inner);
+        }
+    }
+    for (uint32_t b = 0; b < FAKE_BUCKETS; ++b) {
+        if (opt_head[b]) {
+            uint64_t pred = heap_cur;
+            heap_cur += 0x20ull;
+            put_u64(pred, opt_head[b]);
+            put_u64(opt_buckets + (uint64_t)b * 8ull, pred);
+        }
+        if (opt2_head[b]) {
+            uint64_t pred = heap_cur;
+            heap_cur += 0x20ull;
+            put_u64(pred, opt2_head[b]);
+            put_u64(opt2_buckets + (uint64_t)b * 8ull, pred);
+        }
+    }
 }
 
 static void free_image(void)
@@ -287,9 +357,13 @@ int main(void)
 
     /* 1. offset tables match the a6700 FW 2.00 spec */
     assert(flex_exposure_support_map_off() == 0x138BD888ull);
+    assert(flex_exposure_option_map_off() == 0x138BD930ull);
+    assert(flex_exposure_option_map2_off() == 0x138BD968ull);
     assert(flex_exposure_pid(0) == 0x0497u);
-    assert(flex_exposure_ro_site(0) == 0x03F172BCull);
-    assert(flex_exposure_ro_guard_pid(0) == 0x0497u);
+    assert(flex_exposure_ro_site(0) == 0x03773420ull);
+    assert(flex_exposure_ro_guard_pid(0) == 0x0000u);
+    assert(flex_exposure_ro_site(39) == 0x03F172BCull);
+    assert(flex_exposure_ro_guard_pid(39) == 0x0497u);
     assert(flex_exposure_menu_site(0) == 0x04BE5EDAu);
     assert(flex_exposure_menu_site(FLEX_MENU_SITE_COUNT) == 0u);
     assert(flex_exposure_ro_site(FLEX_RO_SITE_COUNT) == 0u);

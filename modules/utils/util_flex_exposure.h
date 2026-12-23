@@ -26,9 +26,10 @@ extern "C" {
 #endif
 
 /* Number of patch sites. Shared with the host unit test. */
-#define FLEX_RO_SITE_COUNT   4u
+#define FLEX_RO_SITE_COUNT   43u
 #define FLEX_MENU_SITE_COUNT 13u
 #define FLEX_PID_COUNT       4u
+#define FLEX_OPT_SITE_COUNT  30u
 #define FLEX_PAIR_COUNT      16u
 
 /* Sanity ceiling for a prohibition counter. A live counter is a small
@@ -53,14 +54,23 @@ typedef struct FlexPairSite {
     uint64_t slot_off;
 } FlexPairSite;
 
+/* One video custom key option (nested unordered_map<pid, unordered_map<enum, u8>>). */
+typedef struct FlexOptSite {
+    uint32_t pid;
+    uint32_t enum_val;
+} FlexOptSite;
+
 /* Offset tables are exported so the host test can assert them against the
  * stock appFw.so image without linking the camera runtime. */
 const FlexPairSite *flex_exposure_pair_sites(void);
+const FlexOptSite *flex_exposure_opt_sites(void);
 uint64_t flex_exposure_menu_site(uint32_t index);
 uint32_t flex_exposure_ro_guard_pid(uint32_t index);
 uint64_t flex_exposure_ro_site(uint32_t index);
 uint32_t flex_exposure_pid(uint32_t index);
 uint64_t flex_exposure_support_map_off(void);
+uint64_t flex_exposure_option_map_off(void);
+uint64_t flex_exposure_option_map2_off(void);
 
 PilotFlexState flex_exposure_status(const PilotApi *api, char *detail, size_t detail_cap);
 int flex_exposure_apply(const PilotApi *api, char *detail, size_t detail_cap);

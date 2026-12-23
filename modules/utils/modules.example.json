@@ -8,8 +8,8 @@
     },
     {
       "name": "pilot_utils.so",
-      "title": "Pilot: Utils",
-      "description": "Runtime utility patches: SD Card Speed Bypass, Shutter Close on Off, and Custom 5+ST / Custom 6+ST Look.",
+      "title": "Pilot Utils",
+      "description": "Dust Curtain, FTP, Cine EI, Flexible Exposure, Custom 5/6 Creative Looks (ST), and SD speed check bypass.",
       "enabled": true
     }
   ]

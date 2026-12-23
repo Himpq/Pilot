@@ -18,7 +18,7 @@ LIBS=(-l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc)
 
 INCS=(-I "$ROOT/patch" -I "$ROOT/sdk" -I "$ROOT/modules/menu_ui" -I "$MOD")
 
-for src in pilot_utils.c util_sd_speed.c util_shutter_off.c util_fl23.c util_flex_exposure.c; do
+for src in pilot_utils.c util_sd_speed.c util_shutter_off.c util_cine_ei.c util_flex_exposure.c util_ftp.c util_fl23.c; do
     "$CC" "${COMMON[@]}" "${INCS[@]}" -c "$MOD/$src" -o "$TMP/${src%.c}.o"
 done
 
@@ -28,8 +28,10 @@ mkdir -p "$(dirname "$OUT")"
     "$TMP/pilot_utils.o" \
     "$TMP/util_sd_speed.o" \
     "$TMP/util_shutter_off.o" \
-    "$TMP/util_fl23.o" \
+    "$TMP/util_cine_ei.o" \
     "$TMP/util_flex_exposure.o" \
+    "$TMP/util_ftp.o" \
+    "$TMP/util_fl23.o" \
     "${LIBS[@]}"
 
 ELF_HEADER="$(readelf -h "$OUT")"

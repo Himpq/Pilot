@@ -6,8 +6,8 @@
     {
       "id": "menu_ui",
       "name": "Menu UI",
-      "version": "0.5.0",
-      "release_tag": "menu-ui-v0.5.0",
+      "version": "0.6.0",
+      "release_tag": "menu-ui-v0.6.0",
       "abi": 2,
       "devices": [
         "a6700"
@@ -17,10 +17,10 @@
       ],
       "requires": [],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/menu_ui",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.5.0",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/menu-ui-v0.5.0/pilot_menu_ui.so",
-      "size_bytes": 109816,
-      "sha256": "3b14a0a3cea3236b2d166fc1c5f69b598f9c8b6cdb45186710a46e19f2caf7d0",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.6.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/menu-ui-v0.6.0/pilot_menu_ui.so",
+      "size_bytes": 141400,
+      "sha256": "b6f727c5a8d7f67eedd8cd091894fe94235b630c0a7498986b1fea57b07bf693",
       "description": "Pilot entry in the camera custom-settings menu with integrated UI registry, module discovery, live descriptions, and instant runtime i18n switching",
       "i18n": {
         "zh-CN": {
@@ -462,8 +462,8 @@
     {
       "id": "utils",
       "name": "Pilot Utils",
-      "version": "0.1.2",
-      "release_tag": "utils-v0.1.2",
+      "version": "0.2.0",
+      "release_tag": "utils-v0.2.0",
       "abi": 2,
       "devices": [
         "a6700"
@@ -475,15 +475,15 @@
         "pilot_menu_ui.so"
       ],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/utils",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/utils-v0.1.2",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/utils-v0.1.2/pilot_utils.so",
-      "size_bytes": 107712,
-      "sha256": "e496780dcbc6cb0b037484cdea3cf02a51dcdd59ff6907981a5ddb70c99fc713",
-      "description": "Unified runtime utility patches: SD Speed Bypass, Shutter Close on Off & Silent Linkage, and Custom 5+ST / Custom 6+ST Creative Look & SD .bin hot-swap (FL2/FL3 + filters.json)",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/utils-v0.2.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/utils-v0.2.0/pilot_utils.so",
+      "size_bytes": 182776,
+      "sha256": "f80b9b39e10f689b7bc8474afecd410404d31b7ff4e062cb6064c41439527c17",
+      "description": "Dust Curtain, FTP, Cine EI, Flexible Exposure, Custom 5/6 Creative Looks (ST), and SD speed check bypass.",
       "i18n": {
         "zh-CN": {
-          "name": "实用工具集 (Pilot Utils)",
-          "description": "集成实用运行时补丁：绕过 SD 卡速限制、关机快门帘与静音联动，以及 Custom 5+ST / Custom 6+ST 创意外观与 SD 卡 .bin 滤镜热替换（内置 FL2/FL3 + filters.json）"
+          "name": "Pilot 实用工具",
+          "description": "防尘帘、FTP、Cine EI、灵活曝光模式、自定义 5/6 创意外观（ST）和 SD 卡速检查开关。"
         }
       },
       "compat": {
@@ -492,6 +492,13 @@
           "reason": "When both modules are installed, update both to share the sleep/wake PM hub.",
           "i18n": {
             "zh-CN": "同时使用两个模块时，请配套更新，共用休眠和唤醒管理。"
+          }
+        },
+        "pilot_menu_ui.so": {
+          "min_version": "0.5.0",
+          "reason": "0.5.0 supports the Utils menu. Native Fn assignment for Custom 5/6 requires Menu UI 0.6.0.",
+          "i18n": {
+            "zh-CN": "0.5.0 支持常规工具菜单；将自定义 5/6 分配到原生 Fn 需要 Menu UI 0.6.0。"
           }
         }
       },
