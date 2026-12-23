@@ -1,8 +1,8 @@
-﻿{
-    "version":  "0.1.5",
-    "release_tag":  "gui-v0.1.5",
-    "download_url":  "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.5/PilotManager-win64.zip",
-    "sha256":  "6b928d69b30dec7964311107c8b688d0b9783ed9e531b36e8501a8d066cfd23e",
-    "size_bytes":  21836898,
-    "notes":  "修复 Windows 便携包遗漏 patch/on_camera_profiles.py 导致 AP 补丁验证报错的问题；补齐全部机型 targets/*/patch.json 并在打包阶段增加便携 Python 导入校验。"
+{
+    "version": "0.1.6",
+    "release_tag": "gui-v0.1.6",
+    "download_url": "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.6/PilotManager-win64.zip",
+    "sha256": "115ecbbd324aa247a40adcf4f49b2c9e761e344dc860f11ab697a331429311fa",
+    "size_bytes": 22278976,
+    "notes": "Windows: distinguish normal MSC, present service-mode driver binding, and staged WinUSB package; improve AP Verify diagnostic (#77)."
 }
