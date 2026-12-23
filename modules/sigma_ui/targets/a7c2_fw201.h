@@ -38,14 +38,14 @@
 #define SIGMA_KEY_DOWN               0x0030u /* live verified */
 #define SIGMA_KEY_SYS_004B           0x004Bu /* in InfraInput table 0x03709238 */
 #define SIGMA_KEY_SYS_004D           0x004Du /* in InfraInput table 0x03709238 */
-#define SIGMA_KEY_PLAYBACK           0x0066u /* live verified */
+#define SIGMA_KEY_PLAYBACK           0x01F7u /* live verified */
 #define SIGMA_KEY_SHUTTER_FULL       0x00A7u /* live verified (w4=1) */
 #define SIGMA_KEY_MENU               0x01ABu /* live verified */
 #define SIGMA_KEY_CENTER             0x01ACu /* live verified */
 #define SIGMA_KEY_RIGHT              0x01AFu /* live verified */
 #define SIGMA_KEY_AEL                0x01F0u /* live verified */
 #define SIGMA_KEY_SHUTTER_HALF       0x01F1u /* live verified (w4=1) */
-#define SIGMA_KEY_C1                 0x01F7u /* live verified */
+#define SIGMA_KEY_C1                 0x0066u /* live verified */
 #define SIGMA_KEY_C2                 0x01F8u /* live verified */
 #define SIGMA_KEY_FN                 0x7095u /* live verified */
 #define SIGMA_KEY_DELETE             0x70E7u /* in InfraInput table 0x03709238; pending live tap */
