@@ -1,8 +1,8 @@
 ﻿{
-    "version":  "0.1.4",
-    "release_tag":  "gui-v0.1.4",
-    "download_url":  "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.4/PilotManager-win64.zip",
-    "sha256":  "c93ee7aa989f44cd19a17531204ac1a403a7992948745d49dd89006403ea5ddc",
-    "size_bytes":  22028810,
-    "notes":  "官方模块按机型筛选、按安装包更新时间排序，补充模块预览图，修复 macOS 下 A6700 多次补丁操作之间的 USB 设备占用与释放问题。"
+    "version":  "0.1.5",
+    "release_tag":  "gui-v0.1.5",
+    "download_url":  "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.5/PilotManager-win64.zip",
+    "sha256":  "6b928d69b30dec7964311107c8b688d0b9783ed9e531b36e8501a8d066cfd23e",
+    "size_bytes":  21836898,
+    "notes":  "修复 Windows 便携包遗漏 patch/on_camera_profiles.py 导致 AP 补丁验证报错的问题；补齐全部机型 targets/*/patch.json 并在打包阶段增加便携 Python 导入校验。"
 }
