@@ -15,7 +15,8 @@ typedef struct {
 } SigmaPbRow;
 
 typedef enum {
-    SIGMA_PB_LIST, SIGMA_PB_BUSY, SIGMA_PB_PROGRESS, SIGMA_PB_DONE, SIGMA_PB_ERROR
+    SIGMA_PB_LIST, SIGMA_PB_BUSY, SIGMA_PB_PROGRESS, SIGMA_PB_DONE, SIGMA_PB_ERROR,
+    SIGMA_PB_RETRY /* recoverable search: tap the action, OK or RIGHT retries */
 } SigmaPbKind;
 
 typedef struct {
@@ -28,7 +29,7 @@ typedef struct {
 
 /* All callbacks run under the host registry lock. Only copy state or queue work.
  * Never call the registry from a callback. Snapshot returns 1 on change.
- * activate(-1) is OK on an empty list. leave also runs on playback exit. */
+ * activate(-1) is OK on an empty list, or the action on a RETRY view. leave also runs on playback exit. */
 typedef struct {
     uint32_t size;
     const char *id, *title;

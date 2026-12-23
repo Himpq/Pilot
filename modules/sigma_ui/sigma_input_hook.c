@@ -46,6 +46,50 @@ static int                g_trigger_mode = SIGMA_TRIG_FN_HOLD;
 static int                g_watch_dial = 0;
 static int                g_menu_open = 0;
 static uint32_t           g_swallow_release_key = 0;
+/* The app input queue owns each accepted tap through its physical release. */
+static uint32_t           g_tap_owned_key = 0;
+/* Only one regular trigger is configured at a time. Track rejected presses per
+ * physical key anyway: a trigger change need not wait for the previous UP. */
+static uint32_t           g_native_owned_mask;
+static unsigned native_key_bit(uint32_t k)
+{
+    switch (k) {
+    case SIGMA_KEY_FN:     return 1u;
+    case SIGMA_KEY_MENU:   return 2u;
+    case SIGMA_KEY_C1:     return 4u;
+    case SIGMA_KEY_DELETE: return 8u;
+    case SIGMA_KEY_C2:     return 32u;
+    case SIGMA_KEY_AF_ON:  return 16u;
+    default:               return 0u;
+    }
+}
+
+/* The screen-state fields are updated asynchronously after Sony receives a
+ * navigation key. Reject the short publication window, not the entire time
+ * since the last native Fn/MENU. The native foreground is authoritative. */
+#ifdef PILOT_MODEL_A6700
+static uint64_t g_stock_transition_until;
+static uint64_t now_ms(void);
+#endif
+int sigma_input_regular_allowed(void)
+{
+#ifdef PILOT_MODEL_A6700
+    return now_ms() >= __atomic_load_n(&g_stock_transition_until, __ATOMIC_ACQUIRE) &&
+           sigma_pb_in_shooting() && sigma_regular_foreground();
+#else
+    return 1;
+#endif
+}
+static void note_stock_key(uint32_t code, uint32_t phase)
+{
+#ifdef PILOT_MODEL_A6700
+    if (phase == 1 && (code == SIGMA_KEY_MENU || code == SIGMA_KEY_FN ||
+                       code == SIGMA_KEY_PLAYBACK))
+        __atomic_store_n(&g_stock_transition_until, now_ms() + 100u, __ATOMIC_RELEASE);
+#else
+    (void)code; (void)phase;
+#endif
+}
 
 static int                g_hold_state = HOLD_IDLE;
 static void              *g_held_msg = NULL;
@@ -314,7 +358,7 @@ static void trigger_key_info(int trig, uint32_t *key_out, int *is_hold_out)
     case SIGMA_TRIG_FN_HOLD:   k = SIGMA_KEY_FN;     hold = 1; break;
     case SIGMA_TRIG_MENU_HOLD: k = SIGMA_KEY_MENU;   hold = 1; break;
     case SIGMA_TRIG_C1_TAP:    k = SIGMA_KEY_C1;     hold = 0; break;
-    case SIGMA_TRIG_C3_HOLD:   k = SIGMA_KEY_DELETE; hold = 1; break;
+    case SIGMA_TRIG_C3_HOLD:   k = SIGMA_KEY_C3_TRIGGER; hold = 1; break;
     case SIGMA_TRIG_FN_TAP:    k = SIGMA_KEY_FN;     hold = 0; break;
     case SIGMA_TRIG_AFON_HOLD: k = SIGMA_KEY_AF_ON;  hold = 1; break;
     default:                   k = SIGMA_KEY_FN;     hold = 1; break;
@@ -392,6 +436,19 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                 if (mode == SIGMA_MODE_SNIFF) {
                     push = 1;
                 } else if (mode == SIGMA_MODE_MENU) {
+                    unsigned native_bit = native_key_bit(words[0]);
+                    if (native_bit && (__atomic_load_n(&g_native_owned_mask, __ATOMIC_ACQUIRE) & native_bit)) {
+                        if (words[2] == 0u)
+                            (void)__atomic_fetch_and(&g_native_owned_mask, ~native_bit, __ATOMIC_ACQ_REL);
+                        return result; /* Sony saw DOWN; pass every repeat and UP even after a route change. */
+                    }
+                    uint32_t owned_tap = __atomic_load_n(&g_tap_owned_key, __ATOMIC_ACQUIRE);
+                    if (owned_tap && words[0] == owned_tap && g_free_msg) {
+                        if (words[2] == 0u) __atomic_store_n(&g_tap_owned_key, 0u, __ATOMIC_RELEASE);
+                        (void)g_free_msg(queue, *message);
+                        *message = NULL;
+                        continue; /* auto-repeat and release never toggle the menu */
+                    }
                     int menu_open = __atomic_load_n(&g_menu_open, __ATOMIC_ACQUIRE);
                     if (exit_key && words[0] == exit_key && g_free_msg) {
                         if (!words[2]) exit_key = 0;
@@ -413,7 +470,16 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                                                       : words[2] == 1u && sigma_pb_available();
                             if (pb) { trig_key = PILOT_A6700_PLAYBACK_C2; is_hold = 1; }
                         }
-                        if (is_hold && words[0] == trig_key) {
+                        /* Keep pending release/replay intact across a mode change.
+                         * A blocked press belongs to Sony from the start. */
+                        if (!pb && words[0] == trig_key && words[2] == 1u &&
+                            __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE) == HOLD_IDLE &&
+                            !sigma_input_regular_allowed()) {
+                            (void)__atomic_fetch_or(&g_native_owned_mask, native_bit, __ATOMIC_ACQ_REL);
+                            note_stock_key(words[0], words[2]);
+                            return result;
+                        }
+                        if (is_hold && words[0] == trig_key && trig_key) {
                             if (words[2] == 1u) {
                                 int hs = __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE);
                                 if (hs == HOLD_IDLE) {
@@ -435,12 +501,16 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                                 *message = NULL;
                                 continue;
                             } else if (words[2] == 0u) {
+                                if (__atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE) == HOLD_IDLE &&
+                                    sw_rel != trig_key)
+                                    return result; /* No Sigma-owned DOWN for this release. */
                                 int exp = HOLD_ARMED;
                                 if (__atomic_compare_exchange_n(
                                         &g_hold_state, &exp, HOLD_IDLE, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                                     /* Short press: replay genuine press now, release next */
                                     if (g_held_msg) {
+                                        note_stock_key(trig_key, 1);
                                         g_replay_msg = *message;
                                         *message = g_held_msg;
                                         g_held_msg = NULL;
@@ -466,10 +536,10 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                                 *message = NULL;
                                 continue;
                             }
-                        } else if (!is_hold && words[0] == trig_key && words[2] == 1u) {
+                        } else if (!is_hold && trig_key && words[0] == trig_key && words[2] == 1u) {
                             __atomic_store_n(&g_menu_open, 1, __ATOMIC_RELEASE);
-                            __atomic_store_n(&g_swallow_release_key, trig_key, __ATOMIC_RELEASE);
                             swallow = (g_free_msg != NULL);
+                            if (swallow) __atomic_store_n(&g_tap_owned_key, trig_key, __ATOMIC_RELEASE);
                             push = 1;
                         } else if (sw_rel && words[0] == sw_rel) {
                             __atomic_store_n(&g_swallow_release_key, 0u, __ATOMIC_RELEASE);
@@ -517,6 +587,8 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                                              &trig_key, &is_hold);
                             if (is_sigma_consumed_key(words[0], trig_key)) {
                                 swallow = (g_free_msg != NULL);
+                                if (swallow && !is_hold && words[0] == trig_key && words[2] == 1u)
+                                    __atomic_store_n(&g_tap_owned_key, trig_key, __ATOMIC_RELEASE);
                                 push = 1;
                                 if (words[2] == 0u &&
                                     words[0] == __atomic_load_n(&g_swallow_release_key, __ATOMIC_ACQUIRE)) {
@@ -527,6 +599,7 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                     }
                 }
 
+                if (!swallow && mode == SIGMA_MODE_MENU) note_stock_key(words[0], words[2]);
                 if (push) {
                     SigmaInputEvent ev;
                     memset(&ev, 0, sizeof(ev));
@@ -674,6 +747,8 @@ void sigma_input_set_mode(int mode)
     if (mode < SIGMA_MODE_OFF || mode > SIGMA_MODE_SNIFF)
         mode = SIGMA_MODE_OFF;
     if (mode != SIGMA_MODE_MENU) {
+        __atomic_store_n(&g_native_owned_mask, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_tap_owned_key, 0u, __ATOMIC_RELEASE);
         int exp = HOLD_ARMED;
         (void)__atomic_compare_exchange_n(&g_hold_state, &exp, HOLD_FIRED, 0,
                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -710,6 +785,8 @@ int sigma_input_poll_hold_trigger(void)
     if (__atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE) == HOLD_ARMED) {
         uint64_t start = __atomic_load_n(&g_hold_start_ms, __ATOMIC_ACQUIRE);
         if (start > 0 && (now_ms() - start) >= SIGMA_HOLD_THRESHOLD_MS) {
+            int playback = __atomic_load_n(&g_hold_playback, __ATOMIC_ACQUIRE);
+            if (playback ? !sigma_pb_available() : !sigma_input_regular_allowed()) return 0;
             int exp = HOLD_ARMED;
             if (__atomic_compare_exchange_n(&g_hold_state, &exp, HOLD_FIRED, 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -730,8 +807,15 @@ void sigma_input_set_watch_dial(int enabled)
 
 void sigma_input_set_menu_open(int open, uint32_t swallow_release_key)
 {
-    if (!open && swallow_release_key)
-        __atomic_store_n(&g_swallow_release_key, swallow_release_key, __ATOMIC_RELEASE);
+    if (!open && swallow_release_key) {
+        uint32_t trig_key = 0u;
+        int is_hold = 0;
+        trigger_key_info(sigma_input_get_trigger(), &trig_key, &is_hold);
+        /* For taps the input hook already owns the release. A delayed close
+         * must not arm a stale release latch after the key is up. */
+        if (is_hold || swallow_release_key != trig_key)
+            __atomic_store_n(&g_swallow_release_key, swallow_release_key, __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&g_menu_open, open ? 1 : 0, __ATOMIC_RELEASE);
 }
 

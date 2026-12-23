@@ -21,17 +21,18 @@
 #define SIGMA_KEY_DOWN               0x0030u
 #define SIGMA_KEY_SYS_004B           0x004Bu
 #define SIGMA_KEY_SYS_004D           0x004Du
-#define SIGMA_KEY_PLAYBACK           0x0066u
+#define SIGMA_KEY_PLAYBACK           0x01F7u
 #define SIGMA_KEY_SHUTTER_FULL       0x00A7u
 #define SIGMA_KEY_MENU               0x01ABu
 #define SIGMA_KEY_CENTER             0x01ACu
 #define SIGMA_KEY_RIGHT              0x01AFu
 #define SIGMA_KEY_AEL                0x01F0u
 #define SIGMA_KEY_SHUTTER_HALF       0x01F1u
-#define SIGMA_KEY_C1                 0x01F7u
+#define SIGMA_KEY_C1                 0x0066u
 #define SIGMA_KEY_C2                 0x01F8u
 #define SIGMA_KEY_FN                 0x7095u
 #define SIGMA_KEY_DELETE             0x70E7u
+#define SIGMA_KEY_C3_TRIGGER         SIGMA_KEY_C2 /* shooting-mode custom/delete trigger */
 #define SIGMA_KEY_AF_ON              0x0F000004u
 
 /* Verified A6700 FW 2.00 dials & mode dials */
@@ -59,6 +60,12 @@
 #define SIGMA_SYM_MSG_SIZE "osal_msg_size"
 #define SIGMA_SYM_FREE_MSG "osal_free_msg"
 #define SIGMA_SYM_GET_MSG_SRC "osal_get_msg_src"
+
+/* set_screen_type writes each 32-bit value and its adjacent mirror. */
+#define SIGMA_FG_LAYOUT_OFF      0x08d22fb0u
+#define SIGMA_FG_DETAIL_OFF      0x08d22fc4u
+#define SIGMA_FG_EXCLUSION_OFF   0x08d2300cu
+#define SIGMA_FG_MENU_OPEN_OFF   0x08d2303cu
 
 /* A6700 FW 2.00 scr0132_0001_presenter (LiveView LCD) & WidgetSystem offsets */
 #define APPFW_LV_LCD_VTABLE_UPDATE_OFF 0x4C6DBF8ull

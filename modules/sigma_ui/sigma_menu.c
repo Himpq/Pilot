@@ -263,7 +263,7 @@ static uint32_t active_trigger_key(void)
     switch (sigma_input_get_trigger()) {
     case SIGMA_TRIG_MENU_HOLD: return SIGMA_KEY_MENU;
     case SIGMA_TRIG_C1_TAP:    return SIGMA_KEY_C1;
-    case SIGMA_TRIG_C3_HOLD:   return SIGMA_KEY_DELETE;
+    case SIGMA_TRIG_C3_HOLD:   return SIGMA_KEY_C3_TRIGGER;
     case SIGMA_TRIG_AFON_HOLD: return SIGMA_KEY_AF_ON;
     case SIGMA_TRIG_FN_HOLD:
     case SIGMA_TRIG_FN_TAP:

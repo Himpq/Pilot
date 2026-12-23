@@ -52,6 +52,49 @@ int sigma_pb_in_playback(void)
     return base && pilot_appfw_is_playback_sysmode(api, base);
 }
 
+int sigma_pb_in_shooting(void)
+{
+#ifdef PILOT_MODEL_A6700
+    return base && pilot_appfw_is_shooting_sysmode(api, base);
+#else
+    return 1; /* Do not apply A6700 state offsets to an A7C II. */
+#endif
+}
+
+#ifdef PILOT_MODEL_A6700
+/* Read the four decision fields and their mirrors in one bounded SDK read.
+ * Do not compare unrelated mutable fields between the two samples. */
+static int sigma_read_fg_layout(uint32_t *layout)
+{
+    uint32_t snapshot[(SIGMA_FG_MENU_OPEN_OFF - SIGMA_FG_LAYOUT_OFF) / 4 + 2];
+    if (!api || !api->memory_read || !base ||
+        api->memory_read(base + SIGMA_FG_LAYOUT_OFF, snapshot, sizeof(snapshot)) != PILOT_STATUS_OK)
+        return 0;
+    const size_t det = (SIGMA_FG_DETAIL_OFF - SIGMA_FG_LAYOUT_OFF) / 4;
+    const size_t exc = (SIGMA_FG_EXCLUSION_OFF - SIGMA_FG_LAYOUT_OFF) / 4;
+    const size_t mnu = (SIGMA_FG_MENU_OPEN_OFF - SIGMA_FG_LAYOUT_OFF) / 4;
+    /* Layout 0/1 LCD/EVF, detail 4 OTHER (3 is native QuickNavi),
+     * exclusion 0 NOT_MENU, menu-open 0 WITH_INITIALIZE_SHOOT. Overlays
+     * can retain the underlying layout; layout alone is not sufficient. */
+    if (snapshot[0] > 1 || snapshot[0] != snapshot[1] ||
+        snapshot[det] != 4 || snapshot[det+1] != 4 ||
+        snapshot[exc] != 0 || snapshot[exc+1] != 0 ||
+        snapshot[mnu] != 0 || snapshot[mnu+1] != 0)
+        return 0;
+    *layout = snapshot[0];
+    return 1;
+}
+#endif
+int sigma_regular_foreground(void)
+{
+#ifdef PILOT_MODEL_A6700
+    uint32_t a, b;
+    return sigma_read_fg_layout(&a) && sigma_read_fg_layout(&b) && a == b;
+#else
+    return 1; /* No A6700 state offsets on other models. */
+#endif
+}
+
 int sigma_pb_available(void)
 {
     return count && sigma_pb_in_playback();
@@ -186,7 +229,8 @@ static int first_row(void)
 
 static void activate(void)
 {
-    if (view.kind != SIGMA_PB_LIST || force || !sigma_pb_available() || current_uid() != uid) return;
+    if ((view.kind != SIGMA_PB_LIST && view.kind != SIGMA_PB_RETRY) || force ||
+        !sigma_pb_available() || current_uid() != uid) return;
     if (active) {
         active->activate(view.count ? panel.selected : -1);
         force = dirty = 1;
@@ -203,6 +247,9 @@ static int hit(int x, int y)
     int body = active ? PB_BODY : PB_HEADER;
     if (x < PB_LEFT || x >= PB_RIGHT || y < 0 || y >= body + pb_rows() * PB_ROW)
         return -3; /* outside the panel */
+    if (active && view.kind == SIGMA_PB_RETRY &&
+        x >= PB_ACTION_X && x < PB_ACTION_X + PB_ACTION_W &&
+        y >= PB_ACTION_Y && y < PB_ACTION_Y + PB_ACTION_H) return -4;
     if (y < PB_HEADER) return -2;
     if (y < body) return -1;
     int row = (y - body) / PB_ROW;
@@ -234,6 +281,7 @@ void sigma_pb_event(const SigmaInputEvent *e)
                 }
             }
             if (k == SIGMA_TOUCH_UP) {
+                if (row == -4 && touch == -4 && view.kind == SIGMA_PB_RETRY) activate();
                 if (row >= 0 && row == touch) {
                     panel.selected = row;
                     dirty = 1;
@@ -254,14 +302,19 @@ void sigma_pb_event(const SigmaInputEvent *e)
         if (sigma_ui_get_dial_role(id) != SIGMA_DIAL_ROLE_NONE && e->words[2])
             delta = (int32_t)e->words[2] > 0 ? 1 : -1;
     } else if (e->words[2] == 1) {
-        if (k == SIGMA_KEY_MENU || k == SIGMA_KEY_LEFT) {
+        if (active && view.kind == SIGMA_PB_DONE) {
+            if (k == SIGMA_KEY_LEFT) change_page(NULL);
+            else if (k == SIGMA_KEY_PLAYBACK || k == SIGMA_KEY_SHUTTER_HALF ||
+                     k == SIGMA_KEY_SHUTTER_FULL || sigma_pb_exit_key(k))
+                close_panel(0);  /* receive hook owns native pass-through or release */
+            else close_panel(k);
+        } else if (k == SIGMA_KEY_MENU || k == SIGMA_KEY_LEFT) {
             if (active) change_page(NULL);
             else close_panel(k);
         } else if (k == SIGMA_KEY_RIGHT) {
-            if (!active) activate();
+            if (!active || view.kind == SIGMA_PB_RETRY) activate();
         } else if (k == SIGMA_KEY_CENTER) {
-            if (active && view.kind == SIGMA_PB_DONE) close_panel(k);
-            else activate();
+            activate();
         } else if (k == SIGMA_KEY_UP) delta = -1;
         else if (k == SIGMA_KEY_DOWN) delta = 1;
         else if (k == SIGMA_KEY_SHUTTER_HALF || k == SIGMA_KEY_SHUTTER_FULL ||

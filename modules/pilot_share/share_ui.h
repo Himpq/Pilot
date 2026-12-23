@@ -59,9 +59,10 @@ static void ps_leave(void)
 static void ps_activate(int i)
 {
     pthread_mutex_lock(&share.lock);
-    if (share.visible && !share.running && !share.job && share.kind == SIGMA_PB_LIST) {
-        if (i == -1 && !share.peers.count) ps_queue_scan();
-        else if (i >= 0 && (unsigned)i < share.peers.count) {
+    if (share.visible && !share.running && !share.job && (share.kind == SIGMA_PB_LIST || share.kind == SIGMA_PB_RETRY ||
+         (share.kind == SIGMA_PB_ERROR && share.failure == PS_FAIL_DISCOVERY))) {
+        if (i == -1 && (!share.peers.count || share.kind != SIGMA_PB_LIST)) ps_queue_scan();
+        else if (share.kind == SIGMA_PB_LIST && i >= 0 && (unsigned)i < share.peers.count) {
             share.target = share.peers.peers[i];
             share.kind = SIGMA_PB_PROGRESS;
             share.sent = 0;
@@ -93,6 +94,7 @@ static int ps_snapshot(SigmaPbView *v, int force, int zh)
         title = zh ? "正在搜索附近设备" : "Scanning...";
         detail = zh ? "请在手机上开启互传" : "Enable sharing on your phone";
         break;
+    case SIGMA_PB_RETRY: /* generated in the snapshot, not stored internally */
     case SIGMA_PB_LIST:
         v->count = (int)share.peers.count;
         title = zh ? "未找到设备" : "No device found";
@@ -134,6 +136,15 @@ static int ps_snapshot(SigmaPbView *v, int force, int zh)
             title = zh ? "发送失败" : "Send failed";
         detail = share.result;
         break;
+    }
+    if ((share.kind == SIGMA_PB_LIST && !share.peers.count) ||
+        (share.kind == SIGMA_PB_ERROR && share.failure == PS_FAIL_DISCOVERY)) {
+        v->kind = SIGMA_PB_RETRY;
+        hint = "";
+    } else if (share.kind == SIGMA_PB_DONE) {
+        hint = "";
+    } else if (share.kind == SIGMA_PB_ERROR) {
+        hint = zh ? "左键返回" : "Left to go back";
     }
     snprintf(v->headline, sizeof(v->headline), "%s", title);
     snprintf(v->detail, sizeof(v->detail), "%s", detail);

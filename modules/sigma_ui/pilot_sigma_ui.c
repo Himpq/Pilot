@@ -13,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-PILOT_MODULE_META("sigma_ui", "0.1.0-test.6", "live_ui=1 playback=1")
+PILOT_MODULE_META("sigma_ui", "0.1.0-test.7", "live_ui=1 playback=1")
 
 #ifdef PILOT_MODEL_A7C2
 __attribute__((visibility("default"), used))
@@ -406,12 +406,18 @@ static void *sigma_worker(void *arg)
     for (;;) {
         SigmaInputEvent ev;
         int mode = sigma_input_get_mode();
+        if (mode == SIGMA_MODE_MENU && sigma_menu_is_open() && !sigma_input_regular_allowed()) {
+            sigma_menu_close();
+            sigma_input_set_menu_open(0, 0);
+        }
         if (mode == SIGMA_MODE_MENU && !sigma_menu_is_open() && !sigma_pb_opened()) {
             int hold = sigma_input_poll_hold_trigger();
             if (hold == 2) sigma_pb_open();
             else if (hold == 1) {
-                sigma_menu_open();
-                mlogf("SIGMA_MENU open (hold)");
+                if (sigma_input_regular_allowed()) {
+                    sigma_menu_open();
+                    mlogf("SIGMA_MENU open (hold)");
+                } else sigma_input_set_menu_open(0, 0);
             }
         }
         while (sigma_input_pop(&ev)) {
@@ -427,8 +433,10 @@ static void *sigma_worker(void *arg)
                     if (tap_key &&
                         ev.source == SIGMA_SRC_APP_INPUT &&
                         ev.words[0] == tap_key && ev.words[2] == 1u) {
-                        sigma_menu_open();
-                        mlogf("SIGMA_MENU open key=0x%04x", tap_key);
+                        if (sigma_input_regular_allowed()) {
+                            sigma_menu_open();
+                            mlogf("SIGMA_MENU open key=0x%04x", tap_key);
+                        } else sigma_input_set_menu_open(0, tap_key);
                     }
                 } else {
                     uint32_t close_key = 0u;

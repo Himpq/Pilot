@@ -68,6 +68,8 @@ void        sigma_input_set_mode(int mode);
 int         sigma_input_get_mode(void);
 void        sigma_input_set_trigger(int trigger_mode);
 int         sigma_input_get_trigger(void);
+int         sigma_input_regular_allowed(void);
+int         sigma_regular_foreground(void);
 int         sigma_input_poll_hold_trigger(void);
 void        sigma_input_set_watch_dial(int enabled);
 void        sigma_input_set_menu_open(int open, uint32_t swallow_release_key);
@@ -103,6 +105,7 @@ void        sigma_lv_set_hidden(int hidden);
 /* sigma_playback.c */
 void sigma_pb_init(const PilotApi *api, uintptr_t base);
 int sigma_pb_in_playback(void);
+int sigma_pb_in_shooting(void);
 int sigma_pb_available(void);
 int sigma_pb_opened(void);
 int sigma_pb_exit_key(uint32_t code);

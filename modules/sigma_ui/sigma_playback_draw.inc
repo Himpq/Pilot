@@ -63,11 +63,16 @@ static void pb_draw_progress(const SigmaUiDrawOps *ops, const SigmaUiDrawCtx *ct
     pb_label(ops, ctx, right - ops->measure_text(buf, small), PB_BODY + 152, right, buf, small, muted);
 }
 
+/* One geometry shared by paint and hit testing; coordinates are panel-local. */
+#include "sigma_playback_retry.inc"
+enum { PB_ACTION_W = 76, PB_ACTION_H = 44,
+       PB_ACTION_X = PB_RIGHT - 16 - PB_ACTION_W, PB_ACTION_Y = PB_BODY + 10 };
+
 static int pb_rows(void)
 {
     if (view.kind == SIGMA_PB_LIST && view.count)
         return view.count > PB_UI_ROWS ? PB_UI_ROWS : view.count;
-    return view.kind == SIGMA_PB_PROGRESS ? 3 : 2;
+    return view.kind == SIGMA_PB_PROGRESS ? 3 : view.kind == SIGMA_PB_RETRY ? 1 : 2;
 }
 
 static inline int pb_paint(const char *title, int progress_only, int start, int root)
@@ -157,10 +162,23 @@ static inline int pb_paint(const char *title, int progress_only, int start, int 
     } else if (st == SIGMA_PB_PROGRESS) {
         pb_label(ops, &ctx, left, PB_BODY + 40, right, view.headline, large, bright);
         pb_draw_progress(ops, &ctx);
+    } else if (st == SIGMA_PB_RETRY) {
+        const int end = PB_ACTION_X - 10;
+        pb_label(ops, &ctx, left, PB_BODY + 27, end, view.headline, large, bright);
+        pb_label(ops, &ctx, left, PB_BODY + 51, end, view.detail, small, muted);
+        ops->fill_rect(&ctx, PB_ACTION_X, PB_ACTION_Y, PB_ACTION_W, PB_ACTION_H, 0xFF112233u);
+        ops->draw_rect(&ctx, PB_ACTION_X, PB_ACTION_Y, PB_ACTION_W, PB_ACTION_H, 1, 0xFF2288CCu);
+        const SigmaAaIcon *caption = sigma_is_zh() ? &pb_retry_zh : &pb_retry_en;
+        sigma_argb_draw_icon_aa(ctx.fb, ctx.fb_w, ctx.fb_h,
+            PB_ACTION_X + (PB_ACTION_W - caption->w) / 2,
+            PB_ACTION_Y + (PB_ACTION_H - caption->h) / 2, caption, bright);
     } else {
         uint32_t color = st == SIGMA_PB_DONE ? 0x22AA66u : st == SIGMA_PB_ERROR ? 0xFF8877u : bright;
         pb_label(ops, &ctx, left, PB_BODY + 50, right, view.headline, large, color);
-        pb_label(ops, &ctx, left, PB_BODY + 88, right, view.detail, small, muted);
+        pb_label(ops, &ctx, left, PB_BODY + 80, right, view.detail, small, muted);
+        if (st == SIGMA_PB_ERROR || st == SIGMA_PB_DONE) {
+            pb_label(ops, &ctx, left, PB_BODY + 113, right, view.hint, small, muted);
+        }
     }
     ops->draw_rect(&ctx, PB_LEFT, 0, PB_WIDTH, height, 1, 0xFF113344u);
 
