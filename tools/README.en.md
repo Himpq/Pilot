@@ -49,6 +49,23 @@ python tools/pilot.py flash install --map F:/PilotLocal/patch.json --writer F:/P
 
 `flash` uses `pilot.patch-map.v1` generated from `prepare-ap` (with matched preflight hashes and backups).
 
+### Windows USB preparation (AP Verify / flash)
+
+A camera with its normal Windows mass-storage driver (USBSTOR) can expose the SD
+card but cannot perform the raw USB handshake that switches it into Sony service
+mode. A6700 normal MSC (054C:0E76) and service mode (054C:0336) are separate USB
+identities with separate driver bindings. The service-mode INF package alone is
+not sufficient. The native Windows SCSI pass-through backend in Sony-PMCA-RE
+cannot perform the raw vendor-control/bulk handshake.
+
+For Windows service-mode preparation, follow the
+[upstream Sony-PMCA-RE service-mode driver instructions](https://github.com/ma1co/Sony-PMCA-RE#service-mode),
+checking the exact camera USB VID/PID before making any driver change. Only change
+the camera driver deliberately; restore the ordinary mass-storage driver after
+service operations to regain normal USB card access. Alternatively use Linux or
+macOS if you prefer not to change Windows driver bindings. Pilot never changes
+the normal MSC driver automatically.
+
 ## Model Registry, Sync & Offline Verification
 
 ```sh

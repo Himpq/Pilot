@@ -74,7 +74,7 @@ type PageId =
   | "settings";
 type CommunityTab = "official" | "community" | "ports";
 
-const APP_VERSION = "0.1.5";
+const APP_VERSION = "0.1.6";
 const PILOT_REPO_URL = "https://github.com/Himpq/Pilot";
 
 const BUILD_STACK = [
@@ -1195,7 +1195,7 @@ export function App() {
         try {
           const st = await installWinusbDriver();
           setDriverStatus(st);
-          setStatusMsg({ text: t.driverInstallDone });
+          setStatusMsg({ text: st.status === "ok" ? t.driverInstallDone : t.driverUnconfirmed });
         } catch (e) {
           setStatusMsg({ err: true, text: String(e) });
         } finally {
@@ -1400,19 +1400,27 @@ export function App() {
                           : "warn"
                     }`}
                   >
-                    {driverStatus?.status === "ok"
-                      ? t.driverOk(driverStatus.service)
-                      : driverStatus?.status === "conflict"
-                        ? t.driverConflict
-                        : t.driverMissing}
+                    {driverStatus?.status === "ok" ? t.driverOk(driverStatus.service)
+                      : driverStatus?.status === "absent" ? t.driverAbsent
+                      : driverStatus?.status === "missing" ? t.driverMissing
+                      : driverStatus?.status === "conflict" ? t.driverConflict
+                      : driverStatus?.status === "deviceError" ? t.driverProblem
+                      : driverStatus?.status === "mixed" ? t.driverMixed
+                      : t.driverUnknown}
                   </span>
                 </div>
                 <div className="info-row">
                   <div>
                     <div className="mono">USB\VID_054C&amp;PID_0336</div>
                     <div className="info-sub">
-                      {driverStatus?.detail || "-"}
+                      {driverStatus?.service || driverStatus?.detail || "-"}
                     </div>
+                    {driverStatus?.service !== "libusb" && <>
+                      <div className="info-sub">{t.driverPkg}: {driverStatus?.packageInstalled == null ? t.driverUnknown : driverStatus.packageInstalled ? t.driverPkgYes : t.driverPkgNo}</div>
+                      <div className="info-sub">{t.driverMsc}: {driverStatus?.mscPresent == null ? t.driverUnknown : driverStatus.mscPresent ? (driverStatus.mscService || t.driverMscYes) : t.driverMscNo}</div>
+                      {driverStatus?.mscPresent && driverStatus.mscService.toLowerCase().includes("usbstor") && <div className="info-sub">{t.driverMscHint}</div>}
+                    </>}
+
                   </div>
                   <button
                     className={driverStatus?.status === "ok" ? "btn" : "btn primary"}

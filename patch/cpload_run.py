@@ -1,5 +1,5 @@
 """Sony USB transport used by Pilot camera tools."""
-import errno, os, sys, time, weakref
+import errno, json, os, subprocess, sys, time, weakref
 from pathlib import Path
 try:
     # Resolve the bundled libusb-1.0.dll directory from the installed package: venv and conda
@@ -44,6 +44,73 @@ def open_libusb():
             # Do not keep disconnected devices alive across USB re-enumeration.
             ctx.open_drivers = weakref.WeakSet()
     return contexts
+
+
+# Windows disk detection is not proof of raw USB transport availability.
+# Upstream PMCA-RE native Windows-MSC only exposes SCSI pass-through; the
+# Senser switch needs a vendor control request and direct bulk transfers.
+def windows_sony_bindings():
+    """Return present Sony USB PID/service pairs, not staged INF packages."""
+    if sys.platform != "win32":
+        return None
+    script = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$filter = "Present = TRUE AND PNPDeviceID LIKE 'USB\\VID[_]054C&PID[_]%'"
+$items = @(Get-CimInstance Win32_PnPEntity -Filter $filter -Property PNPDeviceID,Service -ErrorAction Stop | ForEach-Object {
+    $pidText = [regex]::Match($_.PNPDeviceID, 'PID_([0-9A-Fa-f]{4})').Groups[1].Value
+    if ($pidText) { [pscustomobject]@{ pid = $pidText; service = [string]$_.Service } }
+})
+ConvertTo-Json -InputObject $items -Compress
+"""
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode:
+            return None
+        rows = json.loads(result.stdout)
+        return [(int(row["pid"], 16), row["service"].strip()) for row in rows]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return None
+
+
+def windows_transport_error(stage, bindings=None):
+    """Explain the two driver bindings; never change a Windows driver."""
+    if bindings is None:
+        bindings = windows_sony_bindings()
+    if bindings is None:
+        return None
+    service = [driver for pid, driver in bindings if pid == SVC_PID]
+    msc = [(pid, driver) for pid, driver in bindings if pid != SVC_PID and driver.lower() == "usbstor"]
+    raw = {"winusb", "libusb0", "libusbk"}
+    if service:
+        if not any(driver.lower() in raw for driver in service):
+            return ("Sony service device 054C:0336 is present, but no active raw USB driver "
+                    "binding was found. Install/bind the service-mode WinUSB driver, then retry. "
+                    "A staged INF package alone is not an active binding.")
+        return ("Sony service device 054C:0336 is present with a raw USB driver, but cannot "
+                "be opened/authenticated. Close other camera tools, reconnect, and check its "
+                "active driver; do not replace the SD-card driver automatically.")
+    if stage == "service":
+        return ("service identity 054C:0336 did not enumerate within 25 s. Confirm the "
+                "camera has switched modes; the service-mode driver package may be staged "
+                "but cannot bind until the device appears.")
+    if msc:
+        ids = ", ".join("054C:%04X" % pid for pid, _ in msc)
+        return ("Sony MSC device %s is present with USBSTOR. Windows can read the SD card, "
+                "but the service-mode switch requires raw USB access to this normal-mode "
+                "device as well as to 054C:0336. A native SCSI/MSC backend cannot perform "
+                "the vendor-control and bulk handshake. Prepare a compatible raw USB "
+                "driver for the exact camera device, or use Linux/macOS if you wish to "
+                "retain USBSTOR. Restore USBSTOR afterwards for normal mass-storage access." % ids)
+    if bindings:
+        return ("Sony USB device is present but unavailable to the raw USB transport. "
+                "Check the camera USB mode and active driver binding (normal MSC and "
+                "service 054C:0336 are separate devices).")
+    return None
 
 
 def list_sony(ctxs, quiet=False):
@@ -174,6 +241,10 @@ class Session:
                             log("MSC probe failed: %r" % (exc.__cause__ or exc.__context__ or exc,))
                         continue
             if msc is None:
+                if sys.platform == "win32":
+                    message = windows_transport_error("initial")
+                    if message:
+                        raise RuntimeError(message)
                 raise RuntimeError("no Sony MSC camera and no service identity; set the camera "
                                    "to the mass-storage style USB mode and replug the cable")
             log("asking the camera to raise the service identity ...")
@@ -207,6 +278,10 @@ class Session:
                 if senser:
                     break
             if not senser:
+                if sys.platform == "win32":
+                    message = windows_transport_error("service")
+                    if message:
+                        raise RuntimeError(message)
                 raise RuntimeError("service identity 0x0336 did not appear within 25 s "
                                    "(check the Zadig driver for 054C:0336)")
             log("round 2 authentication passed")
