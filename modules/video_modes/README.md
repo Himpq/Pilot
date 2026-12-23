@@ -1,18 +1,23 @@
 # Video Modes
 
-为 ILCE-6700（固件 2.00）提供统一的视频模式扩展模块，模块文件为 `pilot_video_modes.so`，通过单个互斥选项在以下 6 种模式间冷/热切换：
+为 ILCE-6700（固件 2.00）提供统一的视频模式扩展模块，模块文件为 `pilot_video_modes.so`，通过单个互斥选项在以下 7 种模式间冷/热切换：
 
 - **Stock**：原厂默认模式
-- **2K OpenGate**：在 HD 24–100p 档位输出 `1920×1280` 3:2 OpenGate（NTSC 24/30/60p，PAL 25/50/100p；PAL 100p 可在 Pilot 菜单开启 `2K 100p Bitrate: 320M 4:2:2 10b`）
-- **6K 420 (24/50p)**：在 XAVC HS 4K 4:2:0 10-bit 档位输出 `5760×3240`，NTSC 为 24p，PAL 为 50p
+- **2K OpenGate**：在 HD 24–100p 档位输出 `1920×1280` 3:2 OpenGate（NTSC 24/30/60p，PAL 25/50/100p）。PAL 100p 可在 Pilot 菜单 `2K 100p Bitrate` 切换：
+  - **`SI 375Mbps + 100M`（默认）**：原生录制设置第 1 行输出 **`SI 375Mbps 4:2:2 10b`**（All-Intra 全帧内 CBR，约 47.26 MB/s，需 V60/V90 卡，感谢 [#72](https://github.com/Himpq/Pilot/issues/72) `krishidas`），第 2 行提供 **`100M 4:2:0 8bit`** Long-GOP 常规码率档，互不干扰。
+  - **`320M 4:2:2 10b`**：Long-GOP 高码率档。
+  - **`100M 4:2:0 8b`**：原厂 100M 档位。
+- **6K 420 (24/50p)**：在 XAVC HS 4K 4:2:0 10-bit 档位输出 `5760×3240`，NTSC 24p 支持 `100/150/200M`，PAL 50p 支持 `150/250/300M`
 - **1080p (6K OS)**：在 HD 24–60p 档位启用 `5952×3348` 全读出超采至 1080p
+- **3K OpenGate**：输出 `3072×2048` 3:2 OpenGate（**6K 全宽超采**：24/25p 由 `5952×3876` 超采、50p 由 `5612×3732` 超采，PAL 25/50p，NTSC 24p，支持机内回放无闪烁）
 - **4K OpenGate**：输出 `3840×2560`。NTSC 为 HS / S / S-I 4K 24p，PAL 为 HS 4K 50p 或 S / S-I 4K 25p、50p
 - **5.76K OpenGate**：输出 `5760×3840`。NTSC 为 HS / S / S-I 4K 24p，PAL 为 S / S-I 4K 25p
 
 <table>
   <tr>
-    <td><img src="assets/menu.png" alt="Video Mode 菜单" width="100%"></td>
-    <td><img src="assets/2kog_100p_320m.png" alt="2K 100p 320M 4:2:2 10bit" width="100%"></td>
+    <td><img src="assets/v020_video_modes_menu.jpg" alt="Video Mode 菜单（含 3K OpenGate）" width="100%"></td>
+    <td><img src="assets/v020_2k_100p_bitrate_menu.jpg" alt="2K 100p Bitrate（SI 375Mbps + 100M / 320M / 100M）" width="100%"></td>
+    <td><img src="assets/v020_6k_50p_bitrates.jpg" alt="6K 50p 150M / 250M / 300M 录制设置" width="100%"></td>
   </tr>
 </table>
 
@@ -41,9 +46,18 @@
 2. 在 **Video Mode** 中选择目标模式，切换过程会弹出提示框并自动重载管线与相机菜单格式名称，配置会持久保存在模块目录 `config.txt` 中。
 3. 模块日志位于 `/pilot/modules/pilot_video_modes/module.log`（或 `/pilot/log.txt`）。
 
-切换时会保留目标模式支持的录像设置。已有设置不兼容时，模块会在重载前更新相机的文件格式或帧率。进入 6K 4:2:0 时，NTSC 选用 24p（50M/100M），PAL 选用 50p（150M、250M、300M）。切回 Stock 会恢复原厂菜单选项，250M 和 300M 分别恢复为原厂 75M 和 45M。
+切换时会保留目标模式支持的录像设置。已有设置不兼容时，模块会在重载前更新相机的文件格式或帧率。进入 6K 4:2:0 时，NTSC 选用 24p（100M/150M/200M），PAL 选用 50p（150M/250M/300M）。切回 Stock 会恢复原厂菜单选项与码率。
 
-6K 50p 的 250M 和 300M 档各试录了 5.76 秒，视频流平均写入量分别为 31.8 MB/s 和 39.0 MB/s，另有音频和封装开销。V30 卡建议选 150M。高码率档建议使用 V60 或更快的卡，长录稳定性待验证。
+6K 50p 的 250M 和 300M 档、以及 2K 100p 的 `SI 375Mbps` 档（实际约 346–378 Mbps，~47 MB/s）建议使用 V60 或 V90 存储卡；V30 卡建议选 6K 150M 或 2K 100p 100M 档。
+
+## v0.2.0 稳定性改进
+
+- 修复切换大 OpenGate（3K/4K/5.76K）期间受外部按键/事件打断引发的 `4→3` 崩溃（`pb_guard`）。
+- 切换窗口内同时拦截 AP 录像 UI 与 CP `seq 0x31`，避免切换过程中误触发录像（`rec_guard2`）。
+- 隔离大 OG 3:2 代理配置，修复 3K/4K 回放底部 1/4 闪烁问题。
+- 放宽每台机身不同的坏点表校验字节上限（8KB → 64KB，修复 [#66](https://github.com/Himpq/Pilot/issues/66)）。
+- 修复拍照档切换大 OG 后再拧回录像档未重建 3:2 LCD 画面问题（修复 [#75](https://github.com/Himpq/Pilot/issues/75)）。
+- 完整保留 `pm_hub=1` 休眠/唤醒协同、Fn 快捷菜单绑定与中英双语菜单。
 
 ## 停用
 

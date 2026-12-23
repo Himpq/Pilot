@@ -49,8 +49,8 @@
     {
       "id": "video_modes",
       "name": "Video Modes",
-      "version": "0.1.5",
-      "release_tag": "video-modes-v0.1.5",
+      "version": "0.2.0",
+      "release_tag": "video-modes-v0.2.0",
       "abi": 2,
       "devices": [
         "a6700"
@@ -62,15 +62,15 @@
         "pilot_menu_ui.so"
       ],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/video_modes",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.1.5",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/video-modes-v0.1.5/pilot_video_modes.so",
-      "size_bytes": 346568,
-      "sha256": "71158648ca2901c27290606f4d6d0324ee7106253bc58ffc6c7deea19012a901",
-      "description": "Unified video mode switcher: Stock / 2K OpenGate / 6K 420 (24/50p) / 1080p (6K oversampled) / 4K OpenGate (24/25/50p) / 5.76K OpenGate (24-25p)",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.2.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/video-modes-v0.2.0/pilot_video_modes.so",
+      "size_bytes": 416704,
+      "sha256": "347f2bdcb6708efb3fd0f7c1d837cfcd44bd9727bc0f602671a7150703285711",
+      "description": "Unified video mode switcher: Stock / 2K OpenGate (24-100p, SI 375M All-Intra & 320M) / 6K 420 (24/50p) / 1080p (6K oversampled) / 3K OpenGate (24/25/50p) / 4K OpenGate (24/25/50p) / 5.76K OpenGate (24-25p)",
       "i18n": {
         "zh-CN": {
           "name": "视频模式切换 (Video Modes)",
-          "description": "统一视频模式切换：原厂 / 2K 片门全开 / 6K 420 (24/50p) / 6K 超采 1080p / 4K 片门全开 (24/25/50p) / 5.76K 片门全开 (24-25p)"
+          "description": "统一视频模式切换：原厂 / 2K 片门全开 (24-100p，SI 375M 全帧内与 320M) / 6K 420 (24/50p) / 6K 超采 1080p / 3K 片门全开 (24/25/50p) / 4K 片门全开 (24/25/50p) / 5.76K 片门全开 (24-25p)"
         }
       },
       "compat": {
@@ -82,7 +82,7 @@
           }
         }
       },
-      "updated_at": "2026-12-17T08:36:30Z"
+      "updated_at": "2026-12-23T06:51:13Z"
     },
     {
       "id": "pilot_canvas",

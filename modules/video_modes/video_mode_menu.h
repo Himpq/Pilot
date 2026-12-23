@@ -42,8 +42,9 @@ static const VmodMovieSetting kHs4kQuality50p = { 0x2F74E70u, 0x23690F0u };
 #define VMOD_M_6K     (1u << VMODE_6K)
 #define VMOD_M_OG4K   (1u << VMODE_OG4K)
 #define VMOD_M_OG57K  (1u << VMODE_OG57K)
+#define VMOD_M_OG3K   (1u << VMODE_OG3K)
 #define VMOD_M_HD     ((1u << VMODE_OG2K) | (1u << VMODE_1080OS))
-#define VMOD_M_4K_OG  (VMOD_M_OG4K | VMOD_M_OG57K)
+#define VMOD_M_4K_OG  (VMOD_M_OG4K | VMOD_M_OG57K | VMOD_M_OG3K)
 #define VMOD_M_ALL    (VMOD_M_6K | VMOD_M_4K_OG | VMOD_M_HD)
 
 typedef struct {
@@ -90,7 +91,7 @@ static const VmodMenuItem kMovieMenuItems[] = {
     { 0x4C55518u, 0x2351858u, VMOD_M_6K, 0 }, /* 50p 100M (4:2:2) */
     { 0x4C48D88u, 0x2351858u, VMOD_M_6K | VMOD_M_OG57K, 0 }, /* 24p 100M (4:2:2) */
     { 0x4C48EC8u, 0x2351858u, VMOD_M_6K | VMOD_M_OG57K, 0 }, /* 24p 50M  (4:2:2) */
-    { 0x4C49008u, 0x2351858u, VMOD_M_6K | VMOD_M_OG57K, 0 }, /* 24p 30M  (4:2:0) */
+    { 0x4C49008u, 0x2351858u, VMOD_M_OG57K, 0 }, /* 24p 30M (reused as 200M in 6K) */
 };
 
 static uint32_t movie_target_format(int mode, int pal, uint32_t format) {
@@ -101,7 +102,7 @@ static uint32_t movie_target_format(int mode, int pal, uint32_t format) {
     if (format == VMOD_FMT_S_4K || format == VMOD_FMT_SI_4K)
         return format;
     if (pal)
-        return mode == VMODE_OG4K && format == VMOD_FMT_HS_4K ? format : VMOD_FMT_S_4K;
+        return (mode == VMODE_OG4K || mode == VMODE_OG3K) && format == VMOD_FMT_HS_4K ? format : VMOD_FMT_S_4K;
     return VMOD_FMT_HS_4K;
 }
 
@@ -122,7 +123,7 @@ static uint32_t movie_target_rate(int mode, int pal, uint32_t format, uint32_t r
             (!pal && (rate == VMOD_RATE_30P || rate == VMOD_RATE_60P)))
             return rate;
     }
-    if (mode == VMODE_OG4K && pal && rate == VMOD_RATE_50P)
+    if ((mode == VMODE_OG4K || mode == VMODE_OG3K) && pal && rate == VMOD_RATE_50P)
         return rate;
     return lowest;
 }
@@ -130,7 +131,7 @@ static uint32_t movie_target_rate(int mode, int pal, uint32_t format, uint32_t r
 static uint32_t movie_target_6k_quality(uint32_t rate, uint32_t quality) {
     if (rate == VMOD_RATE_50P)
         return quality == 21u || quality == 26u ? quality : 12u; /* 250 / 300 / 150M */
-    return quality == 17u || quality == 24u ? quality : 24u; /* 100M / 50M; 30M (27) ghosts at 5760w */
+    return quality == 17u || quality == 24u || quality == 27u ? quality : 24u; /* 100 / 150 / 200M */
 }
 
 static int movie_format_in_mode(int mode, int pal, uint32_t format) {
@@ -138,7 +139,7 @@ static int movie_format_in_mode(int mode, int pal, uint32_t format) {
         return format == VMOD_FMT_HS_4K;
     if (mode == VMODE_OG2K || mode == VMODE_1080OS)
         return format == VMOD_FMT_S_HD || format == VMOD_FMT_SI_HD;
-    if (mode == VMODE_OG4K)
+    if ((mode == VMODE_OG4K || mode == VMODE_OG3K))
         return format == VMOD_FMT_HS_4K || format == VMOD_FMT_S_4K || format == VMOD_FMT_SI_4K;
     if (mode == VMODE_OG57K)
         return (!pal && format == VMOD_FMT_HS_4K) || format == VMOD_FMT_S_4K || format == VMOD_FMT_SI_4K;
@@ -169,7 +170,7 @@ static uint32_t movie_clamp_rate(int mode, int pal, uint32_t format, uint32_t ra
         return fallback;
     if (rate == fallback)
         return rate;
-    if (mode == VMODE_OG4K && pal && rate == VMOD_RATE_50P)
+    if ((mode == VMODE_OG4K || mode == VMODE_OG3K) && pal && rate == VMOD_RATE_50P)
         return rate;
     return fallback;
 }

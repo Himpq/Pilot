@@ -8,7 +8,7 @@
 #include <stdlib.h>
 
 #define END_POINT 0x3ffeffe0u
-#define MAX_BYTES 8192u
+#define MAX_BYTES 65536u
 #define TAG_DDX 0x44445831u
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 
@@ -27,10 +27,11 @@ struct Workspace {
     uint32_t packed[4][MAX_BYTES/4];
 };
 static const uint32_t banks[] = {0x017bdca4, 0x017bfd94};
-static const struct Geometry expected[] = {
-    {0,134,406,3304,3356,1}, {0,2782,406,3328,3356,1},
-    {0,0,0,3144,4168,1}, {0,3128,0,3116,4168,1}
-};
+static int ddx_geom_valid(const struct Geometry *g) {
+    return g->w > 0u && g->h > 0u &&
+           (uint32_t)g->x + (uint32_t)g->w <= 8192u &&
+           (uint32_t)g->y + (uint32_t)g->h <= 8192u;
+}
 static struct Plan plan;
 
 static int compare_point(const void *a, const void *b) {
@@ -105,6 +106,17 @@ static int failure(const PilotApi *api, const char *stage, unsigned slot) {
     return 0;
 }
 
+static int failure_source(const PilotApi *api, unsigned bank, unsigned slot,
+                          const char *reason, const struct Table *t) {
+    char line[192];
+    snprintf(line,sizeof(line),
+             "VMOD_DDX_FAIL stage=source bank=%u slot=%u reason=%s off=0x%x bytes=%u geom=%u,%u,%u,%u,%u,%u",
+             bank,slot,reason,t->span.offset,t->span.bytes,
+             t->geom.flags,t->geom.x,t->geom.y,t->geom.w,t->geom.h,t->geom.mode);
+    pm_emit_log(api,line);
+    return 0;
+}
+
 static int build_bank(const PilotApi *api, struct Workspace *ws, unsigned b) {
     const PilotCpMemApi *cp=api->cp_mem;
     uint32_t head[3];
@@ -116,12 +128,20 @@ static int build_bank(const PilotApi *api, struct Workspace *ws, unsigned b) {
     const unsigned ids[]={18,20,5,6};
     for (unsigned j=0; j<4; ++j) {
         unsigned id=ids[j], lane=j&1, slot=2*b+lane;
-        struct Table t;
-        if (!fetch(cp,b,id,&t) || memcmp(&t.geom,&expected[j^2],12) ||
-            t.span.offset>0x100000 || (t.span.offset&15) ||
-            t.span.bytes>MAX_BYTES || (t.span.bytes&7) || !t.span.bytes ||
-            !transfer(cp,head[0]+t.span.offset,ws->raw,t.span.bytes,0))
-            return failure(api,"source",id);
+        struct Table t = {{0,0},{0,0,0,0,0,0}};
+        if (!fetch(cp,b,id,&t))
+            return failure_source(api,b,id,"fetch",&t);
+        if (!ddx_geom_valid(&t.geom))
+            return failure_source(api,b,id,"geom",&t);
+        if ((t.span.offset&3u)!=0u)
+            return failure_source(api,b,id,"offset_align",&t);
+        if (t.span.bytes<4u || t.span.bytes>MAX_BYTES || (t.span.bytes&3u)!=0u)
+            return failure_source(api,b,id,"bytes",&t);
+        uint64_t src_addr=(uint64_t)head[0]+(uint64_t)t.span.offset;
+        if (src_addr<0x01000000ULL || src_addr+(uint64_t)t.span.bytes>0x7f000000ULL)
+            return failure_source(api,b,id,"addr",&t);
+        if (!transfer(cp,(uint32_t)src_addr,ws->raw,t.span.bytes,0))
+            return failure_source(api,b,id,"read",&t);
         if (j<2) {
             if (!unpack(ws,&t)) return failure(api,"decode",id);
             if (j==1) qsort(ws->points,ws->count,4,compare_point);
@@ -151,6 +171,7 @@ static int prepare(const PilotApi *api, struct Workspace *ws) {
         !=PILOT_STATUS_OK) return failure(api,"allocate",size);
     plan.buffer=addr;
     plan.bytes=size;
+    (void)vmod_cp_dcache_flush_range(api,plan.buffer,plan.buffer+plan.bytes);
     for (unsigned i=0; i<4; ++i) {
         struct Span *s=&plan.slot[i].og.span;
         /* FW 0x8c8416 adds this byte offset to the bank base modulo 2^32. */
@@ -163,6 +184,11 @@ static int prepare(const PilotApi *api, struct Workspace *ws) {
             return failure(api,"readback",i);
         }
         addr+=(s->bytes+15u)&~15u;
+    }
+    if (!vmod_cp_dcache_flush_range(api,plan.buffer,plan.buffer+plan.bytes)) {
+        pilot_cpmem_free(api,plan.buffer,TAG_DDX);
+        plan.buffer=0;
+        return failure(api,"dcache_flush",plan.bytes);
     }
     return 1;
 }
@@ -196,6 +222,13 @@ int vmod_ddx_apply(const PilotApi *api, int enable) {
         free(ws);
         if (!ok) return 0;
     }
+    const VmodCpSpan ddx_spans[4] = {
+        { span_addr(0, 5), span_addr(0, 7) },
+        { geom_addr(0, 5), geom_addr(0, 7) },
+        { span_addr(1, 5), span_addr(1, 7) },
+        { geom_addr(1, 5), geom_addr(1, 7) },
+    };
+    (void)vmod_cp_dcache_flush_spans(api, ddx_spans, 4u);
     for (unsigned i=0; i<4; ++i) {
         unsigned b=i/2, id=5+(i&1);
         const struct Change *c=&plan.slot[i];

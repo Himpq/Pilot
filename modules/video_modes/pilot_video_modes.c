@@ -13,8 +13,8 @@
  *   - 2K OpenGate (1920x1280 3:2 on HD 24-60p)
  *   - 6K HS (5760x3240 on XAVC HS 24p NTSC / 50p PAL)
  *   - 1080p 6K OS (5952x3348 full readout on HD 24-60p)
- *   - 4K OpenGate (3840x2560 3:2 on 24p/25p/50p PAL, HS/S/S-I)
- *   - 5.76K OpenGate (5760x3840 3:2 on 24p/25p)
+ *   - 4K OpenGate (3840x2560 3:2 on 24p/25p/50p PAL, HS/S/S-I) — Credits: GitHub @resaviewsgit, Instagram @resaviews
+ *   - 5.76K OpenGate (5760x3840 3:2 on 24p/25p) — Credits: GitHub @resaviewsgit, Instagram @resaviews
  * into a single mutually-exclusive module:
  *   - Video Mode and session-only Temporal and Spatial NR menu options
  *   - Natural 100% mutual exclusion (never collides on CP idx3/idx10 or 3:2 VDF)
@@ -37,6 +37,7 @@
 #include "cp_2k_og_tables.h"
 #include "cp_1080p_os_tables.h"
 #include "al6k_tables.h"
+#include "al3k_tables.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -47,10 +48,10 @@
 #include <time.h>
 #include <unistd.h>
 
+PILOT_MODULE_META("video_modes", "0.2.0", "pm_hub=1,hs50=150/250/300,hs24=100/150/200,og3k=3072x2048,og2k=col4+375si+320m+pin1,proxy=1152x768+1536x1024,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx_unit_fix")
+
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
-
-PILOT_MODULE_META("video_modes", "0.1.5-hs50.2", "pm_hub=1,hs50=150/250/300")
 
 #include "stock_boot_diagnostic.h"
 #include "og_lifecycle.h"
@@ -65,7 +66,8 @@ static const char *const kModeNames[VMODE_COUNT] = {
     "6K 420 (24/50p)",
     "1080p (6K OS)",
     "4K OpenGate (24/25/50p)",
-    "5.76K OpenGate (24p/25p)"
+    "5.76K OpenGate (24p/25p)",
+    "3K OpenGate (3072x2048)"
 };
 
 /* --- Shared hardware bases --- */
@@ -116,7 +118,10 @@ static const char *const kModeNames[VMODE_COUNT] = {
 #define APPFW_SEQ_DISP_UPDATE_OFF   0x33CDE20ULL
 #define APPFW_SET_PANEL_OUT_OFF     0x3494384ULL /* void (*)(const u32 req[6], u32 *status_out) */
 #define APPFW_PANEL_OUT_PENDING_OFF 0x34B8534ULL
-#define APPFW_ENTER_REC_MOVIE_OFF   0x34096ECULL /* outer sequence_mode_transition (0x25) */
+#define APPFW_ENTER_REC_MOVIE_OFF     0x34096ECULL /* outer sequence_mode_transition (0x25) */
+#define APPFW_SEQ_START_MOVIE_REC_OFF 0x32E2CC8ULL /* enqueue sequence_start_movie_recording (0x31) */
+#define APPFW_REQ_START_REC_1DB3_OFF  0x2E15704ULL /* REQ 0x1DB3 start movie rec (sets AP UI 0xa17/0xa19/0xa1b + seq 0x31) */
+#define APPFW_REQ_START_REC_1DB1_OFF  0x2E3D20CULL /* REQ 0x1DB1 start movie rec from PB/trans (sets AP UI + seq 0x31) */
 #define APPFW_VDF_CALL_OFF          0x34AD058ULL /* VDF IPC call wrapper */
 #define APPFW_YUV_LAYOUT_CALLER     0x034B8E58u  /* SET_YUV_LAYOUT (0x200D:0x014C) return RVA */
 #define CP_VDF_DEV_LCD_DIRTY_VA     0x01214752ULL /* CP_VDF_DEV_LCD_BASE(0x01214658) + 0xFA */
@@ -143,6 +148,15 @@ static const char *const kModeNames[VMODE_COUNT] = {
 #define RID_XAVC_SI_HD              0x0200898Au
 #define RID_HD_100M_420_8B          0x0200809Au /* "100M 4:2:0 8bit" */
 #define RID_HD_100M_420_8B_DESC     0x020089F2u /* description for 100M 4:2:0 8bit */
+#define RID_HD_60M_420_8B           0x02008182u /* "60M 4:2:0 8bit" */
+#define RID_HD_60M_420_8B_DESC      0x02008AF2u /* description for 60M 4:2:0 8bit */
+
+enum {
+    OG2K_100P_STOCK = 0,
+    OG2K_100P_320M  = 1,
+    OG2K_100P_375M  = 2,
+    OG2K_100P_COUNT = 3,
+};
 
 static pthread_mutex_t g_init_lock  = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -155,9 +169,9 @@ static int g_started       = 0;
 static int g_cp_ready      = 0;
 static int g_desired_mode  = VMODE_STOCK;
 static int g_applied_mode  = VMODE_STOCK;
-static int g_og2k_320m_desired = 0;
-static int g_og2k_320m_applied = 0;
-static int g_og2k_320m_toast = 0;
+static int g_og2k_100p_desired = OG2K_100P_375M;
+static int g_og2k_100p_applied = OG2K_100P_STOCK;
+static int g_og2k_100p_toast = 0;
 static int g_lcd_refresh_running = 0;
 static int g_active_og_lcd = 0;
 static u32 g_yuv_layout_events = 0;
@@ -166,7 +180,7 @@ static int g_stock_saved_for_restart = 0;
 static volatile int g_in_vmod_switch = 0;
 static volatile int g_hook_unpatching = 0;
 static int g_native_fmt_ext_ready = 0;
-static int g_native_menu_enabled = 0;
+static int g_native_menu_enabled = 1;
 static int g_refresh_menu_filter = 0;
 static u32 g_pending_stock_format = 0;
 static u64 g_appfw_base = 0;
@@ -263,16 +277,18 @@ static const struct avcam_pair AVCAM_6K_PAIRS[AVCAM_6K_COUNT] = {
 struct vmod_config {
     int mode;
     int native_menu;
+    int og2k_100p;
 };
 static const PilotConfigInt vmod_config_fields[] = {
     PILOT_CONFIG_INT(struct vmod_config, mode, VMODE_STOCK, 0, VMODE_COUNT - 1),
     PILOT_CONFIG_INT(struct vmod_config, native_menu, 1, 0, 1),
+    PILOT_CONFIG_INT(struct vmod_config, og2k_100p, OG2K_100P_375M, 0, OG2K_100P_COUNT - 1),
 };
 static const PilotConfigSchema vmod_config_schema =
     PILOT_CONFIG_SCHEMA(struct vmod_config, vmod_config_fields, 128);
 
 static struct vmod_config load_config(const PilotSdk *sdk) {
-    struct vmod_config config = {VMODE_STOCK, 1};
+    struct vmod_config config = {VMODE_STOCK, 1, OG2K_100P_375M};
     sdk->config->load(sdk->config, CONFIG_FILE_NAME, &config, &vmod_config_schema);
     return config;
 }
@@ -282,6 +298,7 @@ static int save_config_mode(const PilotApi *api, int mode) {
     const struct vmod_config config = {
         mode,
         __atomic_load_n(&g_native_menu_enabled, __ATOMIC_ACQUIRE) ? 1 : 0,
+        __atomic_load_n(&g_og2k_100p_desired, __ATOMIC_ACQUIRE),
     };
     PilotStatus status = sdk->config->save(sdk->config, CONFIG_FILE_NAME, &config, &vmod_config_schema);
     if (status != PILOT_STATUS_OK) {
@@ -307,9 +324,7 @@ static void wait_appfw_settle(const PilotApi *api, u32 settle_ms) {
         find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
         void *mgr = get_mgr();
         if (mgr) {
-            for (u32 w = 0; w < 60u &&
-                 (find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS) ||
-                  find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT)); ++w)
+            for (u32 w = 0; w < 60u && find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT); ++w)
                 usleep(50000);
         }
     }
@@ -341,10 +356,14 @@ static int mark_cp_vdf_lcd_dirty(const PilotApi *api) {
     u64 aligned = CP_VDF_DEV_LCD_DIRTY_VA & ~3ULL;
     size_t off = (size_t)(CP_VDF_DEV_LCD_DIRTY_VA - aligned);
     u8 buf[4] = {0};
+    (void)vmod_cp_dcache_flush_range(api, (uint32_t)aligned, (uint32_t)aligned + 4u);
     if (api->cp_mem->read(aligned, buf, sizeof(buf)) != PILOT_STATUS_OK)
         return 0;
     buf[off] = 1u;
-    return api->cp_mem->write(aligned, buf, sizeof(buf)) == PILOT_STATUS_OK;
+    if (api->cp_mem->write(aligned, buf, sizeof(buf)) != PILOT_STATUS_OK)
+        return 0;
+    (void)vmod_cp_dcache_flush_range(api, (uint32_t)aligned, (uint32_t)aligned + 4u);
+    return 1;
 }
 
 static uintptr_t vdf_call_hook(u32 route, const u8 *data, u32 size,
@@ -446,13 +465,102 @@ static void set_lv_spec_mode(const PilotApi *api, int mode);
 static void vmod_sync_menu_stock(void);
 
 #define APPFW_SYSMODE_REQ_OFF 0x8D2E29CULL
+#define APPFW_EXPMODE_OFF     0x8D3DE48ULL /* u32: 0..11=STILL, 12..16/27=MOVIE, 17..21/28=S&Q, 22..26/29=TL */
+#define APPFW_EXPMODE_REQ_OFF 0x8D3DE4CULL
 #define VMOD_SITE_COMMIT_STR  0x2E5C800ULL /* str w0, [x1, #0x298] */
 #define VMOD_SITE_REQ_STR     0x2E5C818ULL /* str w0, [x1, #0x29c] */
+#define VMOD_SITE_EM_COMMIT   0x2E9D128ULL /* str w0, [x1, #0xe48] */
+#define VMOD_SITE_EM_REQ      0x2E9D140ULL /* str w0, [x1, #0xe4c] */
 
 typedef void (*vmod_set_req_sysmode_fn)(u32, u32);
+typedef void (*vmod_seq_0x25_fn)(void *self);
+typedef void (*vmod_seq_start_rec_fn)(void *mgr, u32 seq_id, const void *arg, u32 flag);
+typedef void (*vmod_rec_req_fn)(void *ctx);
 static vmod_set_req_sysmode_fn g_orig_sysmode_set = 0;
+static vmod_seq_0x25_fn g_orig_seq_0x25 = 0;
+static vmod_seq_start_rec_fn g_orig_seq_start_rec = 0;
+static vmod_rec_req_fn g_orig_rec_req_1db3 = 0;
+static vmod_rec_req_fn g_orig_rec_req_1db1 = 0;
 static int g_sysmode_hook_armed = 0;
+static int g_seq_0x25_hook_armed = 0;
+static int g_seq_start_rec_hook_armed = 0;
+static volatile int g_rec_block_depth = 0;
+static volatile u32 g_rec_blocked_count = 0u;
+
+static void vmod_rec_block_enter(void) {
+    if (__atomic_fetch_add(&g_rec_block_depth, 1, __ATOMIC_ACQ_REL) == 0)
+        __atomic_store_n(&g_rec_blocked_count, 0u, __ATOMIC_RELEASE);
+}
+
+static void vmod_rec_block_leave(void) {
+    if (__atomic_sub_fetch(&g_rec_block_depth, 1, __ATOMIC_ACQ_REL) < 0)
+        __atomic_store_n(&g_rec_block_depth, 0, __ATOMIC_RELEASE);
+}
 static int g_sysmode_commit_hooks_armed = 0;
+static int g_pending_sq_toast = 0;
+static int g_saw_still_sysmode = 0;
+static int g_pending_movie_disp_setup = 0;
+
+/* Playback patch-window mutual-exclusion guard:
+ * Prevents external triggers (e.g. half-shutter S1 0x01F1, buttons) from
+ * exiting PLAY_STILL(4) or running seq 0x25 while switch_mode() rewrites CP/AV/AP tables. */
+static volatile int g_pb_patch_guard = 0;
+static volatile int g_pb_guard_allow_0x25 = 1;
+static volatile int g_in_seq_0x25 = 0;
+static volatile u32 g_pb_guard_dropped = 0u;
+static volatile u32 g_pb_guard_deferred = 0u;
+static volatile int g_pb_guard_has_tid = 0;
+static pthread_t g_pb_guard_tid;
+
+static int vmod_pb_guard_is_owner(void) {
+    return __atomic_load_n(&g_pb_guard_has_tid, __ATOMIC_ACQUIRE) &&
+           pthread_equal(pthread_self(), g_pb_guard_tid);
+}
+
+static void vmod_pb_guard_begin_enter(void) {
+    __atomic_store_n(&g_pb_guard_dropped, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pb_guard_deferred, 0u, __ATOMIC_RELEASE);
+    g_pb_guard_tid = pthread_self();
+    __atomic_store_n(&g_pb_guard_has_tid, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pb_patch_guard, 1, __ATOMIC_RELEASE);
+}
+
+static void vmod_pb_guard_lock_0x25(void) {
+    __atomic_store_n(&g_pb_guard_allow_0x25, 0, __ATOMIC_RELEASE);
+    for (u32 w = 0u; w < 150u && __atomic_load_n(&g_in_seq_0x25, __ATOMIC_ACQUIRE) > 0; ++w)
+        usleep(10000);
+}
+
+static void vmod_pb_guard_end(void) {
+    __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pb_patch_guard, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pb_guard_has_tid, 0, __ATOMIC_RELEASE);
+}
+
+static void vmod_pb_guard_wait_seq_idle(void) {
+    for (u32 w = 0u; w < 150u && __atomic_load_n(&g_in_seq_0x25, __ATOMIC_ACQUIRE) > 0; ++w)
+        usleep(10000);
+}
+
+static int check_al_dmm_busy(const PilotApi *api, u32 *out_key);
+
+static void vmod_pb_guard_release_and_log(const PilotApi *api, int *pb_guard_active) {
+    if (!pb_guard_active || !*pb_guard_active)
+        return;
+    u32 sm_pre_exit = read_appfw_sysmode(api);
+    int busy_pre_exit = check_al_dmm_busy(api, NULL);
+    u32 dropped = __atomic_load_n(&g_pb_guard_dropped, __ATOMIC_ACQUIRE);
+    u32 deferred = __atomic_load_n(&g_pb_guard_deferred, __ATOMIC_ACQUIRE);
+    char gline[128];
+    snprintf(gline, sizeof(gline),
+             "VMOD_PB_GUARD_DONE sm=%u busy=%d dropped=%u deferred=%u",
+             sm_pre_exit, busy_pre_exit, dropped, deferred);
+    pm_emit_log(api, gline);
+    vmod_pb_guard_end();
+    *pb_guard_active = 0;
+    vmod_pb_guard_wait_seq_idle();
+}
 
 static void vmod_acquire_switch_lock(void) {
     int exp = 0;
@@ -514,8 +622,14 @@ static int vmod_unpatch_for_foreign(u32 new_sm, enum vmod_mode_guard guard) {
         update_format_labels(VMODE_STOCK);
         set_lv_spec_mode(g_api, VMODE_STOCK);
         __atomic_store_n(&g_active_og_lcd, 0, __ATOMIC_RELEASE);
-        if (permanent)
+        if (permanent) {
             (void)save_config_mode(g_api, VMODE_STOCK);
+            __atomic_store_n(&g_pending_sq_toast, 1, __ATOMIC_RELEASE);
+            if (pthread_mutex_trylock(&g_state_lock) == 0) {
+                pthread_cond_signal(&g_state_cond);
+                pthread_mutex_unlock(&g_state_lock);
+            }
+        }
     } else {
         /* Unpatch failed: restore applied mode so worker / wake watchdog retries. */
         __atomic_store_n(&g_applied_mode, mode, __ATOMIC_RELEASE);
@@ -531,6 +645,19 @@ static int vmod_unpatch_for_foreign(u32 new_sm, enum vmod_mode_guard guard) {
 }
 
 static void sysmode_set_hook(u32 sysmode, u32 option) {
+    if (__atomic_load_n(&g_pb_patch_guard, __ATOMIC_ACQUIRE) != 0 &&
+        !vmod_pb_guard_is_owner() &&
+        !vmod_is_foreign_sysmode(sysmode)) {
+        u32 n = __atomic_add_fetch(&g_pb_guard_dropped, 1u, __ATOMIC_ACQ_REL);
+        if (n <= 4u && g_api) {
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "VMOD_PB_GUARD_DROP_SET sm=%u opt=%u n=%u",
+                     sysmode, option, n);
+            pm_emit_log(g_api, msg);
+        }
+        return;
+    }
     enum vmod_mode_guard guard = vmod_classify_context(sysmode, read_appfw_exposure_mode());
     if (vmod_guard_needs_unpatch(guard))
         (void)vmod_unpatch_for_foreign(sysmode, guard);
@@ -589,6 +716,225 @@ static void install_sysmode_hook(const PilotApi *api) {
     pm_emit_log(api, "VMOD_SYSMODE_HOOK ok=1 site=0x2d89dd4");
 }
 
+static void seq_0x25_hook(void *self) {
+    if (__atomic_load_n(&g_pb_patch_guard, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_load_n(&g_pb_guard_allow_0x25, __ATOMIC_ACQUIRE) == 0) {
+        u32 d = __atomic_add_fetch(&g_pb_guard_deferred, 1u, __ATOMIC_ACQ_REL);
+        const PilotApi *api = g_api;
+        if (api) {
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "VMOD_PB_GUARD_DEFER_0X25 n=%u sm=%u",
+                     d, read_appfw_sysmode(api));
+            pm_emit_log(api, msg);
+        }
+        u32 waited = 0u;
+        for (u32 step = 0u; step < 600u; ++step) {
+            if (__atomic_load_n(&g_pb_patch_guard, __ATOMIC_ACQUIRE) == 0 ||
+                __atomic_load_n(&g_pb_guard_allow_0x25, __ATOMIC_ACQUIRE) != 0)
+                break;
+            usleep(10000);
+            waited += 10u;
+        }
+        if (api) {
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "VMOD_PB_GUARD_RESUME_0X25 waited_ms=%u sm=%u",
+                     waited, read_appfw_sysmode(api));
+            pm_emit_log(api, msg);
+        }
+    }
+    __atomic_add_fetch(&g_in_seq_0x25, 1, __ATOMIC_ACQ_REL);
+    g_orig_seq_0x25(self);
+    __atomic_sub_fetch(&g_in_seq_0x25, 1, __ATOMIC_ACQ_REL);
+}
+
+static void install_seq_0x25_hook(const PilotApi *api) {
+    if (g_seq_0x25_hook_armed || !api || !api->memory_read || !api->memory_patch)
+        return;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return;
+    __atomic_store_n(&g_appfw_base, appfw, __ATOMIC_RELEASE);
+
+    static const u32 expected[4] = {
+        0xA9B67BFDu, 0x910003FDu, 0xA90363F7u, 0x9101C3B7u
+    };
+    u64 site = appfw + APPFW_ENTER_REC_MOVIE_OFF;
+    u32 orig[4] = {0, 0, 0, 0};
+    if (api->memory_read((uintptr_t)site, orig, sizeof(orig)) != PILOT_STATUS_OK ||
+        memcmp(orig, expected, sizeof(orig)) != 0) {
+        pm_emit_log(api, "VMOD_SEQ0X25_HOOK skip=BYTES_MISMATCH");
+        return;
+    }
+    void *island = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (island == MAP_FAILED) {
+        pm_emit_log(api, "VMOD_SEQ0X25_HOOK skip=MMAP_FAILED");
+        return;
+    }
+    u32 *stub = (u32 *)island;
+    stub[0] = expected[0];
+    stub[1] = expected[1];
+    stub[2] = expected[2];
+    stub[3] = expected[3];
+    stub[4] = 0x58000050u; /* ldr x16, [pc, #8] */
+    stub[5] = 0xD61F0200u; /* br x16 */
+    u64 cont = site + 16ULL;
+    memcpy(&stub[6], &cont, sizeof(cont));
+    __builtin___clear_cache((char *)island, (char *)island + 64);
+    if (mprotect(island, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(island, 4096);
+        pm_emit_log(api, "VMOD_SEQ0X25_HOOK skip=MPROTECT_FAILED");
+        return;
+    }
+    g_orig_seq_0x25 = (vmod_seq_0x25_fn)(uintptr_t)island;
+    struct {
+        u32 ldr_x16;
+        u32 br_x16;
+        u64 target;
+    } tramp = { 0x58000050u, 0xD61F0200u, (u64)(uintptr_t)seq_0x25_hook };
+    if (api->memory_patch((uintptr_t)site, orig, &tramp, sizeof(tramp)) != PILOT_STATUS_OK) {
+        pm_emit_log(api, "VMOD_SEQ0X25_HOOK skip=PATCH_FAILED");
+        return;
+    }
+    g_seq_0x25_hook_armed = 1;
+    pm_emit_log(api, "VMOD_SEQ0X25_HOOK ok=1 site=0x34096ec");
+}
+
+static void seq_start_movie_rec_hook(void *mgr, u32 seq_id, const void *arg, u32 flag) {
+    if (__atomic_load_n(&g_rec_block_depth, __ATOMIC_ACQUIRE) > 0) {
+        u32 c = __atomic_add_fetch(&g_rec_blocked_count, 1u, __ATOMIC_ACQ_REL);
+        const PilotApi *api = g_api;
+        if (c <= 8u && api) {
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "VMOD_REC_BLOCKED seq=0x%x count=%u sm=%u",
+                     seq_id, c, read_appfw_sysmode(api));
+            pm_emit_log(api, msg);
+        }
+        return;
+    }
+    g_orig_seq_start_rec(mgr, seq_id, arg, flag);
+}
+
+static void req_start_rec_1db3_hook(void *ctx) {
+    if (__atomic_load_n(&g_rec_block_depth, __ATOMIC_ACQUIRE) > 0) {
+        u32 c = __atomic_add_fetch(&g_rec_blocked_count, 1u, __ATOMIC_ACQ_REL);
+        const PilotApi *api = g_api;
+        if (c <= 8u && api) {
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "VMOD_REC_BLOCKED req=0x1db3 count=%u sm=%u",
+                     c, read_appfw_sysmode(api));
+            pm_emit_log(api, msg);
+        }
+        return;
+    }
+    g_orig_rec_req_1db3(ctx);
+}
+
+static void req_start_rec_1db1_hook(void *ctx) {
+    if (__atomic_load_n(&g_rec_block_depth, __ATOMIC_ACQUIRE) > 0) {
+        u32 c = __atomic_add_fetch(&g_rec_blocked_count, 1u, __ATOMIC_ACQ_REL);
+        const PilotApi *api = g_api;
+        if (c <= 8u && api) {
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "VMOD_REC_BLOCKED req=0x1db1 count=%u sm=%u",
+                     c, read_appfw_sysmode(api));
+            pm_emit_log(api, msg);
+        }
+        return;
+    }
+    g_orig_rec_req_1db1(ctx);
+}
+
+static void install_seq_start_rec_hook(const PilotApi *api) {
+    if (g_seq_start_rec_hook_armed || !api || !api->memory_read || !api->memory_patch)
+        return;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return;
+    __atomic_store_n(&g_appfw_base, appfw, __ATOMIC_RELEASE);
+
+    struct RecGuardSite {
+        u64 off;
+        u32 expected[4];
+        void *hook;
+        void **orig_out;
+    };
+    const struct RecGuardSite sites[3] = {
+        {
+            APPFW_SEQ_START_MOVIE_REC_OFF,
+            { 0xA9BC7BFDu, 0x910003FDu, 0xA90153F3u, 0xAA0003F3u },
+            (void *)(uintptr_t)seq_start_movie_rec_hook,
+            (void **)&g_orig_seq_start_rec
+        },
+        {
+            APPFW_REQ_START_REC_1DB3_OFF,
+            { 0xA9BC7BFDu, 0xD2800002u, 0xD2800001u, 0x910003FDu },
+            (void *)(uintptr_t)req_start_rec_1db3_hook,
+            (void **)&g_orig_rec_req_1db3
+        },
+        {
+            APPFW_REQ_START_REC_1DB1_OFF,
+            { 0xA9BC7BFDu, 0xD2800002u, 0xD2800001u, 0x910003FDu },
+            (void *)(uintptr_t)req_start_rec_1db1_hook,
+            (void **)&g_orig_rec_req_1db1
+        },
+    };
+
+    void *island = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (island == MAP_FAILED) {
+        pm_emit_log(api, "VMOD_REC_GUARD_HOOK skip=MMAP_FAILED");
+        return;
+    }
+
+    int verified[3] = {0, 0, 0};
+    for (u32 i = 0u; i < 3u; ++i) {
+        u64 site = appfw + sites[i].off;
+        u32 orig[4] = {0, 0, 0, 0};
+        if (api->memory_read((uintptr_t)site, orig, sizeof(orig)) != PILOT_STATUS_OK ||
+            memcmp(orig, sites[i].expected, sizeof(orig)) != 0)
+            continue;
+        u32 *stub = (u32 *)((u8 *)island + i * 64u);
+        stub[0] = sites[i].expected[0];
+        stub[1] = sites[i].expected[1];
+        stub[2] = sites[i].expected[2];
+        stub[3] = sites[i].expected[3];
+        stub[4] = 0x58000050u; /* ldr x16, [pc, #8] */
+        stub[5] = 0xD61F0200u; /* br x16 */
+        u64 cont = site + 16ULL;
+        memcpy(&stub[6], &cont, sizeof(cont));
+        *sites[i].orig_out = (void *)(uintptr_t)stub;
+        verified[i] = 1;
+    }
+    __builtin___clear_cache((char *)island, (char *)island + 192);
+    if (mprotect(island, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(island, 4096);
+        pm_emit_log(api, "VMOD_REC_GUARD_HOOK skip=MPROTECT_FAILED");
+        return;
+    }
+
+    u32 mask = 0u;
+    for (u32 i = 0u; i < 3u; ++i) {
+        if (!verified[i])
+            continue;
+        u64 site = appfw + sites[i].off;
+        struct {
+            u32 ldr_x16;
+            u32 br_x16;
+            u64 target;
+        } tramp = { 0x58000050u, 0xD61F0200u, (u64)(uintptr_t)sites[i].hook };
+        if (api->memory_patch((uintptr_t)site, sites[i].expected, &tramp, sizeof(tramp)) == PILOT_STATUS_OK)
+            mask |= (1u << i);
+    }
+    g_seq_start_rec_hook_armed = 1;
+    char msg[96];
+    snprintf(msg, sizeof(msg), "VMOD_REC_GUARD_HOOK ok=1 mask=0x%x", mask);
+    pm_emit_log(api, msg);
+}
+
 static void vmod_store_sysmode(u64 off, u32 val) {
     u64 base = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
     if (!base)
@@ -599,16 +945,42 @@ static void vmod_store_sysmode(u64 off, u32 val) {
 
 static void sysmode_commit_hook(u32 val) {
     enum vmod_mode_guard guard = vmod_classify_context(val, read_appfw_exposure_mode());
-    if (vmod_guard_needs_unpatch(guard))
+    if (vmod_guard_needs_unpatch(guard)) {
+        __atomic_store_n(&g_saw_still_sysmode, 0, __ATOMIC_RELEASE);
         (void)vmod_unpatch_for_foreign(val, guard);
+    } else if (val == VMOD_CAPTURE_STILL) {
+        __atomic_store_n(&g_saw_still_sysmode, 1, __ATOMIC_RELEASE);
+    } else if (val == VMOD_CAPTURE_MOVIE &&
+               __atomic_exchange_n(&g_saw_still_sysmode, 0, __ATOMIC_ACQ_REL) &&
+               vmod_is_large_og(__atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE))) {
+        __atomic_store_n(&g_pending_movie_disp_setup, 1, __ATOMIC_RELEASE);
+    }
     vmod_store_sysmode(APPFW_SYSMODE_OFF, val);
 }
 
 static void sysmode_req_hook(u32 val) {
+    if (__atomic_load_n(&g_pb_patch_guard, __ATOMIC_ACQUIRE) != 0 &&
+        !vmod_pb_guard_is_owner() &&
+        !vmod_is_foreign_sysmode(val))
+        return;
     enum vmod_mode_guard guard = vmod_classify_context(val, read_appfw_exposure_mode());
     if (vmod_guard_needs_unpatch(guard))
         (void)vmod_unpatch_for_foreign(val, guard);
     vmod_store_sysmode(APPFW_SYSMODE_REQ_OFF, val);
+}
+
+static void expmode_commit_hook(u32 val) {
+    enum vmod_mode_guard guard = vmod_classify_context(3u, val);
+    if (vmod_guard_needs_unpatch(guard))
+        (void)vmod_unpatch_for_foreign(3u, guard);
+    vmod_store_sysmode(APPFW_EXPMODE_OFF, val);
+}
+
+static void expmode_req_hook(u32 val) {
+    enum vmod_mode_guard guard = vmod_classify_context(3u, val);
+    if (vmod_guard_needs_unpatch(guard))
+        (void)vmod_unpatch_for_foreign(3u, guard);
+    vmod_store_sysmode(APPFW_EXPMODE_REQ_OFF, val);
 }
 
 static void install_sysmode_commit_hooks(const PilotApi *api) {
@@ -625,9 +997,9 @@ static void install_sysmode_commit_hooks(const PilotApi *api) {
         return;
     }
 
-    /* Allocate 32B inside the shared +-128MB RX trampoline pool instead of
-     * touching appFw .rodata at 0x370BBE0. */
-    u64 anchor_hi = appfw + VMOD_SITE_REQ_STR;
+    /* All 4 thunk sites lie within 0x2E5C800..0x2E9D140; allocate 64B inside
+     * the shared +-128MB RX trampoline pool instead of touching appFw .rodata. */
+    u64 anchor_hi = appfw + VMOD_SITE_EM_REQ;
     u64 anchor_lo = appfw + VMOD_SITE_COMMIT_STR;
     u64 first = (anchor_hi > 0x07000000ULL) ? (anchor_hi - 0x07000000ULL) : 0x10000ULL;
     u64 last  = anchor_lo + 0x07000000ULL;
@@ -636,9 +1008,11 @@ static void install_sysmode_commit_hooks(const PilotApi *api) {
         u32 ldr_x17;
         u32 br_x17;
         u64 target;
-    } stubs[2] = {
+    } stubs[4] = {
         { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)sysmode_commit_hook },
         { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)sysmode_req_hook },
+        { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)expmode_commit_hook },
+        { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)expmode_req_hook },
     };
 
     u64 cave_va = 0ULL;
@@ -652,28 +1026,36 @@ static void install_sysmode_commit_hooks(const PilotApi *api) {
         return;
     }
 
-    u32 br_commit = 0u, br_req = 0u;
+    u32 br_commit = 0u, br_req = 0u, br_em_commit = 0u, br_em_req = 0u;
     if (!pilot_ap_encode_branch(appfw + VMOD_SITE_COMMIT_STR, cave_va, 0, &br_commit) ||
-        !pilot_ap_encode_branch(appfw + VMOD_SITE_REQ_STR, cave_va + 16ULL, 0, &br_req)) {
+        !pilot_ap_encode_branch(appfw + VMOD_SITE_REQ_STR, cave_va + 16ULL, 0, &br_req) ||
+        !pilot_ap_encode_branch(appfw + VMOD_SITE_EM_COMMIT, cave_va + 32ULL, 0, &br_em_commit) ||
+        !pilot_ap_encode_branch(appfw + VMOD_SITE_EM_REQ, cave_va + 48ULL, 0, &br_em_req)) {
         pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=BRANCH_RANGE");
         return;
     }
 
-    u32 orig_commit = 0xB9029820u; /* str w0, [x1, #0x298] */
-    u32 orig_req    = 0xB9029C20u; /* str w0, [x1, #0x29c] */
+    u32 orig_commit    = 0xB9029820u; /* str w0, [x1, #0x298] */
+    u32 orig_req       = 0xB9029C20u; /* str w0, [x1, #0x29c] */
+    u32 orig_em_commit = 0xB90E4820u; /* str w0, [x1, #0xe48] */
+    u32 orig_em_req    = 0xB90E4C20u; /* str w0, [x1, #0xe4c] */
 
-    int ok = api->memory_patch((uintptr_t)(appfw + VMOD_SITE_COMMIT_STR), &orig_commit, &br_commit, 4u) == PILOT_STATUS_OK &&
-             api->memory_patch((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &orig_req,    &br_req,    4u) == PILOT_STATUS_OK;
-    u32 s0 = 0, s1 = 0;
+    int ok = api->memory_patch((uintptr_t)(appfw + VMOD_SITE_COMMIT_STR), &orig_commit,    &br_commit,    4u) == PILOT_STATUS_OK &&
+             api->memory_patch((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &orig_req,       &br_req,       4u) == PILOT_STATUS_OK &&
+             api->memory_patch((uintptr_t)(appfw + VMOD_SITE_EM_COMMIT),  &orig_em_commit, &br_em_commit, 4u) == PILOT_STATUS_OK &&
+             api->memory_patch((uintptr_t)(appfw + VMOD_SITE_EM_REQ),     &orig_em_req,    &br_em_req,    4u) == PILOT_STATUS_OK;
+    u32 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
     if (!ok ||
         api->memory_read((uintptr_t)(appfw + VMOD_SITE_COMMIT_STR), &s0, 4u) != PILOT_STATUS_OK || s0 != br_commit ||
-        api->memory_read((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &s1, 4u) != PILOT_STATUS_OK || s1 != br_req) {
+        api->memory_read((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &s1, 4u) != PILOT_STATUS_OK || s1 != br_req ||
+        api->memory_read((uintptr_t)(appfw + VMOD_SITE_EM_COMMIT),  &s2, 4u) != PILOT_STATUS_OK || s2 != br_em_commit ||
+        api->memory_read((uintptr_t)(appfw + VMOD_SITE_EM_REQ),     &s3, 4u) != PILOT_STATUS_OK || s3 != br_em_req) {
         pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=VERIFY_FAILED");
         return;
     }
     g_sysmode_commit_hooks_armed = 1;
     char msg[96];
-    snprintf(msg, sizeof(msg), "VMOD_SYSMODE_CAVE ok=1 cave=0x%llx",
+    snprintf(msg, sizeof(msg), "VMOD_SYSMODE_CAVE ok=1 cave=0x%llx hooks=4",
              (unsigned long long)(cave_va - appfw));
     pm_emit_log(api, msg);
 }
@@ -727,6 +1109,12 @@ static uintptr_t setting_write_hook(void *ctx, u32 sid, void *avail, void *val_p
                     } else if (sid == VMOD_SID_HS_QUAL_24P &&
                                (mode == VMODE_6K || mode == VMODE_OG57K)) {
                         safe = movie_target_6k_quality(VMOD_RATE_24P, orig);
+                        if (g_api && !pal && mode == VMODE_6K) {
+                            char msg[96];
+                            snprintf(msg, sizeof(msg), "VMOD_HS24 setting=%u selected=%u target_mbps=%u",
+                                     orig, safe, safe == 27u ? 200u : safe == 24u ? 150u : 100u);
+                            pm_emit_log(g_api, msg);
+                        }
                     }
                     if (safe != orig) {
                         *(u32 *)val_ptr = safe;
@@ -846,8 +1234,13 @@ static int run_mode_transition(const PilotApi *api, u32 target_sysmode) {
     void *mgr = get_mgr();
     if (!mgr) return 0;
 
+    for (u32 pre = 0u; pre < 100u && find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS); ++pre)
+        usleep(20000);
+
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
+    u32 sm_in = read_appfw_sysmode(api);
+
     set_sysmode(target_sysmode, 0u);
     u64 done_cond = 0;
     start_mt(mgr, APPFW_SEQ_ID_MODE_TRANS, &done_cond, 1u);
@@ -861,8 +1254,8 @@ static int run_mode_transition(const PilotApi *api, u32 target_sysmode) {
 
     u32 cur_sm = read_appfw_sysmode(api);
     char line[128];
-    snprintf(line, sizeof(line), "VMOD_MODE_TRANS target=%u cur=%u run=%d ms=%ld",
-             target_sysmode, cur_sm, still_running, ms);
+    snprintf(line, sizeof(line), "VMOD_MODE_TRANS target=%u from=%u cur=%u run=%d ms=%ld",
+             target_sysmode, sm_in, cur_sm, still_running, ms);
     pm_emit_log(api, line);
     return (!still_running && cur_sm == target_sysmode);
 }
@@ -959,7 +1352,7 @@ static int reload_movie_pipeline(const PilotApi *api, int mode, int is_boot) {
 
     char line[96];
     u32 sysmode = read_appfw_sysmode(api);
-    int rebuild_lcd = mode == VMODE_OG4K || mode == VMODE_OG57K;
+    int rebuild_lcd = vmod_is_large_og(mode);
     __atomic_store_n(&g_active_og_lcd, rebuild_lcd ? 1 : 0, __ATOMIC_RELEASE);
     snprintf(line, sizeof(line), "VMOD_RELOAD mode=%d boot=%d sysmode=%u lcd=%d",
              mode, is_boot, sysmode, rebuild_lcd);
@@ -980,10 +1373,11 @@ static int reload_movie_pipeline(const PilotApi *api, int mode, int is_boot) {
         pm_emit_log(api, "VMOD_LCD_SWITCH dirty=1");
     }
     start_update(mgr, APPFW_SEQ_ID_DISP_UPDATE, NULL, 1u);
-    int disp_ok = wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_DISP_UPDATE);
-    if (disp_ok && (mode == VMODE_OG2K || mode == VMODE_OG4K || mode == VMODE_OG57K))
+    if (!wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_DISP_UPDATE))
+        return 0;
+    if (mode == VMODE_OG2K || vmod_is_large_og(mode))
         log_og_post_reload_cp(api, mode);
-    return disp_ok;
+    return 1;
 }
 
 /* Use the existing LCD update only after movie/panel routing is stable.
@@ -995,6 +1389,7 @@ static int lcd_refresh_mode_current(int mode) {
     return current && !__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE);
 }
 
+#if VMOD_EXPERIMENTAL_LCD_REFRESH
 static const char *lcd_refresh_busy(const PilotApi *api, u64 appfw, void *mgr,
                                     find_pending_seq_fn find_pending,
                                     int mode, u32 event) {
@@ -1061,6 +1456,7 @@ static const char *try_movie_reentry_lcd_reinit(const PilotApi *api, int mode, u
     clock_gettime(CLOCK_MONOTONIC, &last_reinit);
     return lcd_refresh_busy(api, appfw, mgr, find_pending, mode, event);
 }
+#endif
 
 /* =========================================================================
  *  PART 1: 2K OpenGate (1920x1280 3:2 on HD 24-60p)
@@ -1155,6 +1551,82 @@ static const char *apply_og_proxy_ap(int enable) {
     return "APPLY_OK";
 }
 
+/* Zero-CP, Zero-DMM, Zero-Race 3:2 Proxy AP patches for large OG (3K/4K/5.76K):
+ * - libmpr.so param comb data: comb[1/6/8] -> 1536x1024, comb[11] -> 1152x768
+ * - libmpr.so MP4 container metadata & whitelists (tkhd/stsd/avcC/pasp)
+ * - appFw.so isolated VDT 0x303 PROXY dispatcher (0x34B47A8..0x34B47D7),
+ *   leaving shared 0x34B4814 (1920x1080) and 0x34B4878 (1280x720) untouched. */
+static const char *apply_large_og_proxy_ap(int enable) {
+    u64 base = pm_find_so_base("libmpr.so");
+    if (!base) return "LIBMPR_NOT_FOUND";
+
+    static const OgU32Patch kLargeOgProxyLibmpr[26] = {
+        { 0x27E5ACULL, {0x80, 0x07, 0x38, 0x04}, {0x00, 0x06, 0x00, 0x04} }, /* comb[1] AVC 9M */
+        { 0x27E624ULL, {0x80, 0x07, 0x38, 0x04}, {0x00, 0x06, 0x00, 0x04} }, /* comb[6] HEVC 4:2:0 9M */
+        { 0x27E654ULL, {0x80, 0x07, 0x38, 0x04}, {0x00, 0x06, 0x00, 0x04} }, /* comb[8] HEVC 4:2:2 16M */
+        { 0x27E69CULL, {0x00, 0x05, 0xD0, 0x02}, {0x80, 0x04, 0x00, 0x03} }, /* comb[11] AVC 6M */
+        { 0x1EBDA4ULL, {0x1F, 0xE0, 0x10, 0x71}, {0x1F, 0x00, 0x10, 0x71} }, /* cmp w0, #0x438 -> #0x400 */
+        { 0x1EBF0CULL, {0x1F, 0xE0, 0x10, 0x71}, {0x1F, 0x00, 0x10, 0x71} }, /* cmp w0, #0x438 -> #0x400 */
+        { 0x1EC180ULL, {0x05, 0x87, 0x80, 0x52}, {0x05, 0x80, 0x80, 0x52} }, /* mov w5, #0x438 -> #0x400 */
+        { 0x1EC184ULL, {0x06, 0xF0, 0x80, 0x52}, {0x06, 0xC0, 0x80, 0x52} }, /* mov w6, #0x780 -> #0x600 */
+        { 0x1EC198ULL, {0x05, 0x5A, 0x80, 0x52}, {0x05, 0x60, 0x80, 0x52} }, /* mov w5, #0x2d0 -> #0x300 */
+        { 0x1EC19CULL, {0x06, 0xA0, 0x80, 0x52}, {0x06, 0x90, 0x80, 0x52} }, /* mov w6, #0x500 -> #0x480 */
+        { 0x1EC300ULL, {0x05, 0x87, 0x80, 0x52}, {0x05, 0x80, 0x80, 0x52} }, /* mov w5, #0x438 -> #0x400 */
+        { 0x1EC304ULL, {0x06, 0xF0, 0x80, 0x52}, {0x06, 0xC0, 0x80, 0x52} }, /* mov w6, #0x780 -> #0x600 */
+        { 0x1ED728ULL, {0x1F, 0x00, 0x14, 0x71}, {0x1F, 0x00, 0x12, 0x71} }, /* cmp w0, #0x500 -> #0x480 */
+        { 0x1ED768ULL, {0x1F, 0x00, 0x1E, 0x71}, {0x1F, 0x00, 0x18, 0x71} }, /* cmp w0, #0x780 -> #0x600 */
+        { 0x1ED81CULL, {0x7F, 0x40, 0x0B, 0x71}, {0x7F, 0x00, 0x0C, 0x71} }, /* cmp w3, #0x2d0 -> #0x300 */
+        { 0x1ED934ULL, {0x7F, 0xE0, 0x10, 0x71}, {0x7F, 0x00, 0x10, 0x71} }, /* cmp w3, #0x438 -> #0x400 */
+        { 0x1ED958ULL, {0x7F, 0x40, 0x0B, 0x71}, {0x7F, 0x00, 0x0C, 0x71} }, /* cmp w3, #0x2d0 -> #0x300 */
+        { 0x1EEB9CULL, {0x1F, 0xE0, 0x10, 0x71}, {0x1F, 0x00, 0x10, 0x71} }, /* cmp w0, #0x438 -> #0x400 */
+        { 0x1EEBACULL, {0x1F, 0x00, 0x1E, 0x71}, {0x1F, 0x00, 0x18, 0x71} }, /* cmp w0, #0x780 -> #0x600 */
+        { 0x1EEBB8ULL, {0x04, 0xA0, 0x80, 0x52}, {0x04, 0x90, 0x80, 0x52} }, /* mov w4, #0x500 -> #0x480 */
+        { 0x1EEBC0ULL, {0x04, 0x5A, 0xA0, 0x72}, {0x04, 0x60, 0xA0, 0x72} }, /* movk w4, #0x2d0 -> #0x300 */
+        { 0x1EF404ULL, {0x1F, 0x00, 0x14, 0x71}, {0x1F, 0x00, 0x12, 0x71} }, /* cmp w0, #0x500 -> #0x480 */
+        { 0x1EF428ULL, {0x1F, 0x00, 0x1E, 0x71}, {0x1F, 0x00, 0x18, 0x71} }, /* cmp w0, #0x780 -> #0x600 */
+        { 0x1EF88CULL, {0x1F, 0x00, 0x1E, 0x71}, {0x1F, 0x00, 0x18, 0x71} }, /* cmp w0, #0x780 -> #0x600 */
+        { 0x1EF9B8ULL, {0x3F, 0x00, 0x14, 0x71}, {0x3F, 0x00, 0x12, 0x71} }, /* cmp w1, #0x500 -> #0x480 */
+        { 0x1EF9E4ULL, {0x3F, 0x00, 0x1E, 0x71}, {0x3F, 0x00, 0x18, 0x71} }, /* cmp w1, #0x780 -> #0x600 */
+    };
+    const char *rc = apply_libmpr_patch_list(
+        base, kLargeOgProxyLibmpr, sizeof(kLargeOgProxyLibmpr) / sizeof(kLargeOgProxyLibmpr[0]), enable);
+    if (strcmp(rc, "APPLY_OK") != 0) return rc;
+
+    u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    if (!appfw) appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return "APPFW_NOT_FOUND";
+
+    static const u32 kAppfwProxyStock[12] = {
+        0x34000360u, 0x7100041Fu, 0x54000640u, 0xF0005F96u,
+        0xD0000BF8u, 0x9101F2D6u, 0x913EB318u, 0xAA1603E1u,
+        0xAA1803E0u, 0x52869FE2u, 0xB0005FB4u, 0xB00050B7u,
+    };
+    static const u32 kAppfwProxyPatch[12] = {
+        0x34000080u, 0x7100041Fu, 0x540000C0u, 0x17FFFFD3u,
+        0x5280C000u, 0x7900E3A0u, 0x52808000u, 0x17FFFFC4u,
+        0x52809000u, 0x7900E3A0u, 0x52806000u, 0x17FFFFC0u,
+    };
+    const u64 site = appfw + 0x34B47A8ULL;
+    const u8 *exp = (const u8 *)(enable ? kAppfwProxyStock : kAppfwProxyPatch);
+    const u8 *rep = (const u8 *)(enable ? kAppfwProxyPatch : kAppfwProxyStock);
+    const u8 *cur = (const u8 *)(uintptr_t)site;
+    if (memcmp(cur, rep, sizeof(kAppfwProxyStock)) == 0)
+        return "APPLY_OK";
+    if (memcmp(cur, exp, sizeof(kAppfwProxyStock)) != 0)
+        return "APPFW_PROXY_MISMATCH";
+
+    if (enable) {
+        if (!vmod_patch_ap(site + 12u, rep + 12u, 36u, PROT_READ | PROT_EXEC) ||
+            !vmod_patch_ap(site, rep, 12u, PROT_READ | PROT_EXEC))
+            return "APPFW_PROXY_WRITE_FAIL";
+    } else {
+        if (!vmod_patch_ap(site, rep, 12u, PROT_READ | PROT_EXEC) ||
+            !vmod_patch_ap(site + 12u, rep + 12u, 36u, PROT_READ | PROT_EXEC))
+            return "APPFW_PROXY_WRITE_FAIL";
+    }
+    return "APPLY_OK";
+}
+
 static const char *apply_og2k_ap(int enable) {
     u64 base = pm_find_so_base("libmpr.so");
     if (!base) return "LIBMPR_NOT_FOUND";
@@ -1162,7 +1634,7 @@ static const char *apply_og2k_ap(int enable) {
         { 0x27e5acULL, {0x80, 0x07, 0x38, 0x04}, {0x80, 0x07, 0x00, 0x05} },
         { 0x27e5dcULL, {0x80, 0x07, 0x38, 0x04}, {0x80, 0x07, 0x00, 0x05} },
         { 0x27e684ULL, {0x80, 0x07, 0x38, 0x04}, {0x80, 0x07, 0x00, 0x05} },
-        /* HD container writer height (0x1EC180) and level_idc height check (0x1EBDA4) single-owned here (PR #59). */
+        /* HD container writer height (0x1EC180) and level_idc height check (0x1EBDA4) single-owned here. */
         { 0x1ec180ULL, {0x05, 0x87, 0x80, 0x52}, {0x05, 0xA0, 0x80, 0x52} },
         { 0x1ebda4ULL, {0x1F, 0xE0, 0x10, 0x71}, {0x1F, 0x00, 0x14, 0x71} },
     };
@@ -1277,11 +1749,33 @@ static const char *apply_og2k_320m_raw(int enable, u32 *applied) {
     return apply_og2k_320m_avcam(enable, applied);
 }
 
-static void update_og2k_320m_rids(int enabled) {
-    (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B,
-                                    enabled ? "320M 4:2:2 10bit" : 0);
-    (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B_DESC,
-                                    enabled ? "Open Gate: 320Mbps, 4:2:2, 10bit." : 0);
+#include "og2k_375m_si.h"
+
+static const char *apply_og2k_100p_raw(int mode, int enable, u32 *applied) {
+    if (mode == OG2K_100P_320M)
+        return apply_og2k_320m_raw(enable, applied);
+    if (mode == OG2K_100P_375M)
+        return apply_og2k_375m_raw(enable, applied);
+    return "APPLY_OK";
+}
+
+static void update_og2k_100p_rids(int applied_100p) {
+    if (applied_100p == OG2K_100P_375M) {
+        (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B,      "SI 375Mbps 4:2:2 10b");
+        (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B_DESC, "Open Gate: SI 375Mbps All-Intra, 4:2:2, 10bit.");
+        (void)pilot_ui_set_rid_override(RID_HD_60M_420_8B,       "100M 4:2:0 8bit");
+        (void)pilot_ui_set_rid_override(RID_HD_60M_420_8B_DESC,  "Open Gate: 100Mbps, 4:2:0, 8bit.");
+    } else if (applied_100p == OG2K_100P_320M) {
+        (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B,      "320M 4:2:2 10bit");
+        (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B_DESC, "Open Gate: 320Mbps, 4:2:2, 10bit.");
+        (void)pilot_ui_set_rid_override(RID_HD_60M_420_8B,       0);
+        (void)pilot_ui_set_rid_override(RID_HD_60M_420_8B_DESC,  0);
+    } else {
+        (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B,      0);
+        (void)pilot_ui_set_rid_override(RID_HD_100M_420_8B_DESC, 0);
+        (void)pilot_ui_set_rid_override(RID_HD_60M_420_8B,       0);
+        (void)pilot_ui_set_rid_override(RID_HD_60M_420_8B_DESC,  0);
+    }
 }
 
 #define OG2K_AVCAM_KVA       0xffffffc001000000ULL
@@ -1398,6 +1892,227 @@ out:
     munmap(res, OG2K_AVCAM_ALIGN + OG2K_AVCAM_PAGE_SIZE);
     close(fd);
     return err;
+}
+
+static const char *apply_large_og_avcam_rc_code(int enable, u32 *patched_out) {
+    if (patched_out) *patched_out = 0u;
+
+#if defined(__aarch64__)
+    u64 ctr = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    if (((ctr >> 14) & 3u) < 2u) return "AVCAM_RC_ICACHE_UNSUP";
+#endif
+
+    const u64 page_off = 0x1CB000ULL;
+    const u64 site_off = 0x1CBE90ULL;
+    const u32 from = enable ? 0x1AC90960u : 0x2A1903E0u; /* udiv w0,w11,w9 <-> mov w0,w25 */
+    const u32 to   = enable ? 0x2A1903E0u : 0x1AC90960u;
+
+    int fd = open("/dev/mem", O_RDWR);
+    if (fd < 0) return "AVCAM_RC_DEVMEM_FAIL";
+
+    void *res = mmap(NULL, OG2K_AVCAM_ALIGN + OG2K_AVCAM_PAGE_SIZE, PROT_NONE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (res == MAP_FAILED) {
+        close(fd);
+        return "AVCAM_RC_RESERVE_FAIL";
+    }
+
+    u64 want = (OG2K_AVCAM_KVA + page_off) & (OG2K_AVCAM_ALIGN - 1ULL);
+    u64 va = (u64)(uintptr_t)res + ((want - (u64)(uintptr_t)res) & (OG2K_AVCAM_ALIGN - 1ULL));
+    void *c = mmap((void *)(uintptr_t)va, OG2K_AVCAM_PAGE_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_SHARED | MAP_FIXED, fd, (off_t)(AVCAM_BASE_PHYS + page_off));
+    if (c == MAP_FAILED || (u64)(uintptr_t)c != va) {
+        munmap(res, OG2K_AVCAM_ALIGN + OG2K_AVCAM_PAGE_SIZE);
+        close(fd);
+        return "AVCAM_RC_ALIAS_FAIL";
+    }
+
+    volatile u8 *code_map = (volatile u8 *)c;
+    const char *err = NULL;
+    u64 loc = site_off - page_off;
+    u32 mv = *(const volatile u32 *)(code_map + loc);
+    u32 kv = 0u;
+    if (pread(fd, &kv, sizeof(u32), (off_t)(AVCAM_BASE_PHYS + site_off)) != (ssize_t)sizeof(u32) ||
+        kv != mv) {
+        err = "AVCAM_RC_VIEW_MISMATCH";
+        goto out;
+    }
+    if (mv == to)
+        goto out;
+    if (mv != from) {
+        err = "AVCAM_RC_CODE_UNEXPECTED";
+        goto out;
+    }
+
+    volatile u8 *p0 = code_map + loc;
+    *(volatile u32 *)p0 = to;
+    og2k_sync_icache_pair(p0, p0);
+
+    u32 rb_m = *(const volatile u32 *)p0;
+    u32 rb_k = 0u;
+    if (pread(fd, &rb_k, sizeof(u32), (off_t)(AVCAM_BASE_PHYS + site_off)) != (ssize_t)sizeof(u32) ||
+        rb_m != to || rb_k != to) {
+        *(volatile u32 *)p0 = from;
+        og2k_sync_icache_pair(p0, p0);
+        err = "AVCAM_RC_WRITE_FAIL";
+        goto out;
+    }
+
+    if (patched_out) *patched_out = 1u;
+
+out:
+    munmap(res, OG2K_AVCAM_ALIGN + OG2K_AVCAM_PAGE_SIZE);
+    close(fd);
+    return err;
+}
+
+static int cid_in_list(u32 cid, const u32 *list, u32 count) {
+    for (u32 i = 0; i < count; ++i) {
+        if (list[i] == cid) return 1;
+    }
+    return 0;
+}
+
+static const char *apply_large_og_proxy_avcam(const PilotApi *api, int enable) {
+    int fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (fd < 0) return "DEVMEM_OPEN_FAIL";
+
+    const u64 map_off = 0x393000ULL;
+    const size_t map_len = 0x52000u;
+    void *m = mmap(0, map_len, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   fd, (off_t)(AVCAM_BASE_PHYS + map_off));
+    if (m == MAP_FAILED) { close(fd); return "MMAP_FAIL"; }
+    u8 *base = (u8 *)m;
+
+    const u16 f720_w = enable ? 1280u : 1152u, f720_h = enable ? 720u : 768u;
+    const u16 t720_w = enable ? 1152u : 1280u, t720_h = enable ? 768u : 720u;
+    const u16 fhd_w  = enable ? 1920u : 1536u, fhd_h  = enable ? 1080u : 1024u;
+    const u16 thd_w  = enable ? 1536u : 1920u, thd_h  = enable ? 1024u : 1080u;
+
+    u32 cids_720[64], cids_1080[96];
+    u32 n720 = 0u, n1080 = 0u;
+    for (u32 i = 0; i < 689u; ++i) {
+        u8 *r = base + (0x3936E8u - (u32)map_off) + i * 0x90u;
+        u32 codec = pm_rd_u32(r, 0u);
+        if (codec != 20u && codec != 21u) continue;
+        u16 w = pm_rd_u16(r, 0x7Eu), h = pm_rd_u16(r, 0x80u);
+        u32 cid = pm_rd_u32(r, 0x28u);
+        if ((w == 1280u && h == 720u) || (w == 1152u && h == 768u)) {
+            if (n720 < 64u) cids_720[n720] = cid;
+            n720++;
+            if (w == f720_w && h == f720_h) {
+                u8 wh[4];
+                pm_wr_u16(wh, 0u, t720_w);
+                pm_wr_u16(wh, 2u, t720_h);
+                u64 address = AVCAM_BASE_PHYS + map_off + (u64)(r - base) + 0x7Eu;
+                if (!vmod_patch_avcam_mapped(r + 0x7Eu, address, wh, sizeof(wh)))
+                    goto row_write_failed;
+            }
+        } else if ((w == 1920u && h == 1080u) || (w == 1536u && h == 1024u)) {
+            if (n1080 < 96u) cids_1080[n1080] = cid;
+            n1080++;
+            if (w == fhd_w && h == fhd_h) {
+                u8 wh[4];
+                pm_wr_u16(wh, 0u, thd_w);
+                pm_wr_u16(wh, 2u, thd_h);
+                u64 address = AVCAM_BASE_PHYS + map_off + (u64)(r - base) + 0x7Eu;
+                if (!vmod_patch_avcam_mapped(r + 0x7Eu, address, wh, sizeof(wh)))
+                    goto row_write_failed;
+            }
+        }
+    }
+    if (n720 != 50u || n1080 != 75u) {
+        munmap(m, map_len);
+        close(fd);
+        return "PROXY_CC_COUNT_ERR";
+    }
+
+    u32 avc720 = 0u, avc1080 = 0u;
+    for (u32 idx = 0; idx < 374u; ++idx) {
+        u32 off = 0x3ABA78u + idx * ES_ROW_LEN;
+        u8 *r = base + (off - (u32)map_off);
+        u32 cid = pm_rd_u32(r, 0x20u);
+        int is720 = cid_in_list(cid, cids_720, n720);
+        int is1080 = !is720 && cid_in_list(cid, cids_1080, n1080);
+        if (!is720 && !is1080) continue;
+
+        u16 fw = is720 ? f720_w : fhd_w, fh = is720 ? f720_h : fhd_h;
+        u16 tw = is720 ? t720_w : thd_w, th = is720 ? t720_h : thd_h;
+        u16 w = pm_rd_u16(r, 0x04u), h = pm_rd_u16(r, 0x06u);
+        if (w == fw && h == fh) {
+            u8 row[ES_ROW_LEN];
+            memcpy(row, r, sizeof(row));
+            if (pm_rd_u32(row, 0x34u) != fw || pm_rd_u32(row, 0x38u) != fh ||
+                pm_rd_u16(row, 0x8Eu) != fw || pm_rd_u16(row, 0x90u) != fh)
+                goto row_write_failed;
+            pm_wr_u16(row, 0x04u, tw);
+            pm_wr_u16(row, 0x06u, th);
+            pm_wr_u32(row, 0x34u, (u32)tw);
+            pm_wr_u32(row, 0x38u, (u32)th);
+            pm_wr_u16(row, 0x8Eu, tw);
+            pm_wr_u16(row, 0x90u, th);
+            if (is720) {
+                if (pm_rd_u16(row, 0x56u) == (enable ? 0x0160u : 0x0180u))
+                    pm_wr_u16(row, 0x56u, enable ? 0x0180u : 0x0160u);
+            } else {
+                if (pm_rd_u16(row, 0x56u) == (enable ? 0x0220u : 0x0200u))
+                    pm_wr_u16(row, 0x56u, enable ? 0x0200u : 0x0220u);
+            }
+            if (!vmod_patch_avcam_mapped(r, AVCAM_BASE_PHYS + off, row, sizeof(row)))
+                goto row_write_failed;
+        }
+        if (is720) avc720++; else avc1080++;
+    }
+
+    u32 hevc1080 = 0u;
+    for (u32 idx = 0; idx < 317u; ++idx) {
+        u32 off = 0x3C3078u + idx * ES_ROW_LEN;
+        u8 *r = base + (off - (u32)map_off);
+        u32 cid = pm_rd_u32(r, 0x20u);
+        if (!cid_in_list(cid, cids_1080, n1080)) continue;
+
+        u16 w = pm_rd_u16(r, 0x04u), h = pm_rd_u16(r, 0x06u);
+        if (w == fhd_w && h == fhd_h) {
+            u8 row[ES_ROW_LEN];
+            memcpy(row, r, sizeof(row));
+            if (pm_rd_u32(row, 0x34u) != fhd_w || pm_rd_u32(row, 0x38u) != fhd_h ||
+                pm_rd_u16(row, 0x8Au) != fhd_w || pm_rd_u16(row, 0x8Cu) != fhd_h)
+                goto row_write_failed;
+            pm_wr_u16(row, 0x04u, thd_w);
+            pm_wr_u16(row, 0x06u, thd_h);
+            pm_wr_u32(row, 0x34u, (u32)thd_w);
+            pm_wr_u32(row, 0x38u, (u32)thd_h);
+            pm_wr_u16(row, 0x8Au, thd_w);
+            pm_wr_u16(row, 0x8Cu, thd_h);
+            if (pm_rd_u16(row, 0x56u) == (enable ? 0x0220u : 0x0200u))
+                pm_wr_u16(row, 0x56u, enable ? 0x0200u : 0x0220u);
+            if (!vmod_patch_avcam_mapped(r, AVCAM_BASE_PHYS + off, row, sizeof(row)))
+                goto row_write_failed;
+        }
+        hevc1080++;
+    }
+
+    munmap(m, map_len);
+    close(fd);
+
+    u32 rc_code = 0u;
+    const char *rc_err = apply_large_og_avcam_rc_code(enable, &rc_code);
+    if (rc_err) return rc_err;
+
+    char diag[160];
+    snprintf(diag, sizeof(diag),
+             "VMOD_OG_PROXY_NOCP en=%d cc=%u/%u avc=%u/%u hevc=%u rc=%u",
+             enable, n720, n1080, avc720, avc1080, hevc1080, rc_code);
+    pm_emit_log(api, diag);
+    if (avc720 != 50u || avc1080 != 45u || hevc1080 != 30u)
+        return "PROXY_ES_COUNT_ERR";
+    return "APPLY_OK";
+
+row_write_failed:
+    munmap(m, map_len);
+    close(fd);
+    return "AVCAM_ROW_WRITE_FAIL";
 }
 
 static const char *apply_og_avcam_ex(const PilotApi *api, int enable, int include_fhd_avc) {
@@ -1682,85 +2397,6 @@ static int run_1080os(const PilotApi *api, int enable) {
     return strcmp(u, "APPLY_OK") == 0;
 }
 
-static const char *apply_og_cp_pins(const PilotApi *api, int enable, u32 *applied, u32 *skipped) {
-    /* Patch CP .text 0x2001:0xF016 senders + VdfYcPinManager_init so 4->3 and format
-     * switches emit 1920x1280 (#0x500) instead of resetting VdfYcPinManager[0] to 1080 (#0x438). */
-    static const struct {
-        u32 va;
-        u8 stock[4];
-        u8 patch[4];
-    } kOgCpVdfRo[6] = {
-        { 0x006B6828u, {0x4f, 0xf4, 0x87, 0x61}, {0x4f, 0xf4, 0xa0, 0x61} },
-        { 0x006B1A0Eu, {0x4f, 0xf4, 0x87, 0x60}, {0x4f, 0xf4, 0xa0, 0x60} },
-        { 0x006B1CC2u, {0x4f, 0xf4, 0x87, 0x60}, {0x4f, 0xf4, 0xa0, 0x60} },
-        { 0x006B1CE0u, {0x4f, 0xf4, 0x87, 0x62}, {0x4f, 0xf4, 0xa0, 0x62} },
-        { 0x001F1E8Au, {0x4f, 0xf4, 0x87, 0x62}, {0x4f, 0xf4, 0xa0, 0x62} },
-        { 0x006CA770u, {0x4f, 0xf4, 0x87, 0x6e}, {0x4f, 0xf4, 0xa0, 0x6e} },
-    };
-    const size_t ro_cnt = sizeof(kOgCpVdfRo) / sizeof(kOgCpVdfRo[0]);
-    if (enable) {
-        for (size_t i = 0; i < ro_cnt; ++i) {
-            if (vmod_patch_cp((u64)kOgCpVdfRo[i].va, kOgCpVdfRo[i].stock,
-                              kOgCpVdfRo[i].patch, 4u, 1, applied, skipped) != PILOT_STATUS_OK)
-                return "CP_VDF_RO_FAIL";
-        }
-    }
-
-    static const u8 h_stock[4] = {0x38, 0x04, 0x00, 0x00}; /* 1080 */
-    static const u8 h_patch[4] = {0x00, 0x05, 0x00, 0x00}; /* 1280 */
-    static const u32 pin_vas[12] = {
-        (u32)CP_PIN1_REQ_WH_VA,
-        (u32)CP_PIN2_REQ_WH_VA,
-        (u32)CP_PIN3_REQ_WH_VA,
-        (u32)CP_SLOT1_IMG_WH_VA,
-        (u32)CP_SLOT2_IMG_WH_VA,
-        (u32)CP_SLOT3_IMG_WH_VA,
-        (u32)CP_SYNCTGT_S1_WH_VA,
-        (u32)CP_SYNCTGT_S2_WH_VA,
-        (u32)CP_SYNCTGT_S3_WH_VA,
-        (u32)CP_VDF_YC0_WH_VA,
-        (u32)CP_VDF_YC1_WH_VA,
-        (u32)CP_VDF_YC2_WH_VA,
-    };
-    const u8 *h_exp = enable ? h_stock : h_patch;
-    const u8 *h_rep = enable ? h_patch : h_stock;
-    u32 vals[12];
-    u32 hit_mask = 0;
-    for (size_t i = 0; i < 12u; ++i) {
-        u32 wh[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
-        vals[i] = 0xFFFFFFFFu;
-        if (api->cp_mem->read(pin_vas[i], (u8 *)wh, sizeof(wh)) == PILOT_STATUS_OK) {
-            vals[i] = wh[1];
-            if (wh[0] == 1920u && (wh[1] == 1080u || wh[1] == 1280u)) {
-                if (vmod_patch_cp(pin_vas[i] + 4u, h_exp, h_rep, 4u, 0, applied, skipped) != PILOT_STATUS_OK)
-                    return "CP_PIN_FAIL";
-                vals[i] = enable ? 1280u : 1080u;
-                hit_mask |= (1u << i);
-            }
-        }
-    }
-
-    if (!enable) {
-        for (size_t k = 0; k < ro_cnt; ++k) {
-            size_t i = ro_cnt - 1u - k;
-            if (vmod_patch_cp((u64)kOgCpVdfRo[i].va, kOgCpVdfRo[i].patch,
-                              kOgCpVdfRo[i].stock, 4u, 1, applied, skipped) != PILOT_STATUS_OK)
-                return "CP_VDF_RO_FAIL";
-        }
-    }
-
-    char diag[208];
-    snprintf(diag, sizeof(diag),
-             "VMOD_OG_CP_PINS en=%d ro=%u mask=0x%03x pin=%x/%x/%x slot=%x/%x/%x sync=%x/%x/%x vdf=%x/%x/%x",
-             enable, (unsigned)ro_cnt, hit_mask,
-             vals[0], vals[1], vals[2],
-             vals[3], vals[4], vals[5],
-             vals[6], vals[7], vals[8],
-             vals[9], vals[10], vals[11]);
-    pm_emit_log(api, diag);
-    return "APPLY_OK";
-}
-
 static const char *apply_og2k_cp_idx5(const PilotApi *api, int enable, u32 *applied, u32 *skipped) {
     static const u8 hd_stock[4] = {0x80, 0x07, 0x38, 0x04};
     static const u8 hd_patch[4] = {0x80, 0x07, 0x00, 0x05};
@@ -1775,15 +2411,44 @@ static const char *apply_og2k_cp_idx5(const PilotApi *api, int enable, u32 *appl
                 return "CP_IDX5_FAIL";
         }
     }
-    return apply_og_cp_pins(api, enable, applied, skipped);
+    static const u8 h_stock[4] = {0x38, 0x04, 0x00, 0x00}; /* 1080 */
+    static const u8 h_patch[4] = {0x00, 0x05, 0x00, 0x00}; /* 1280 */
+    static const u32 pin1_vas[3] = {
+        (u32)CP_PIN1_REQ_WH_VA,
+        (u32)CP_SLOT1_IMG_WH_VA,
+        (u32)CP_SYNCTGT_S1_WH_VA,
+    };
+    const u8 *h_exp = enable ? h_stock : h_patch;
+    const u8 *h_rep = enable ? h_patch : h_stock;
+    u32 pin1_vals[3] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    for (size_t i = 0; i < 3u; ++i) {
+        u32 wh[2];
+        if (api->cp_mem->read(pin1_vas[i], (u8 *)wh, sizeof(wh)) == PILOT_STATUS_OK) {
+            pin1_vals[i] = wh[1];
+            if (wh[0] == 1920u && (wh[1] == 1080u || wh[1] == 1280u)) {
+                if (vmod_patch_cp(pin1_vas[i] + 4u, h_exp, h_rep, 4u, 0, applied, skipped) != PILOT_STATUS_OK)
+                    return "CP_PIN1_FAIL";
+                pin1_vals[i] = enable ? 1280u : 1080u;
+            }
+        }
+    }
+    char diag[128];
+    snprintf(diag, sizeof(diag),
+             "VMOD_OG2K_CP_PIN1 en=%d p1=0x%08x s1=0x%08x t1=0x%08x",
+             enable, pin1_vals[0], pin1_vals[1], pin1_vals[2]);
+    pm_emit_log(api, diag);
+    return "APPLY_OK";
 }
 
 static int run_og2k(const PilotApi *api, int enable) {
     u32 w = 0, sk = 0;
-    if (!enable && __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE)) {
-        (void)apply_og2k_320m_raw(0, NULL);
-        __atomic_store_n(&g_og2k_320m_applied, 0, __ATOMIC_RELEASE);
-        update_og2k_320m_rids(0);
+    if (!enable) {
+        int cur_100p = __atomic_load_n(&g_og2k_100p_applied, __ATOMIC_ACQUIRE);
+        if (cur_100p != OG2K_100P_STOCK) {
+            (void)apply_og2k_100p_raw(cur_100p, 0, NULL);
+            __atomic_store_n(&g_og2k_100p_applied, OG2K_100P_STOCK, __ATOMIC_RELEASE);
+            update_og2k_100p_rids(OG2K_100P_STOCK);
+        }
     }
     const char *ap = apply_og2k_ap(enable);
     const char *av = strcmp(ap, "APPLY_OK") == 0 ? apply_og_avcam_ex(api, enable, 1) : "SKIP";
@@ -1792,16 +2457,38 @@ static int run_og2k(const PilotApi *api, int enable) {
         goto done;
     if (!api || !api->cp_mem || !api->cp_mem->read || !api->cp_mem->write || !api->cp_mem->patch) {
         cp = "CP_API_MISSING";
-    } else if (enable) {
-        /* Patch cold UIPC tables & idx5 FIRST, live DRVREC_idx10 DMA LAST right before 0xCA
-         * so LiveView never runs with mismatched DMA readout vs ISP demosaic geometry. */
-        cp = apply_og2k_cp_uipc(api, 1, &w, &sk);
-        if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_idx5(api, 1, &w, &sk);
-        if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_dma(api, 1, &w, &sk);
     } else {
-        cp = apply_og2k_cp_idx5(api, 0, &w, &sk);
-        if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_uipc(api, 0, &w, &sk);
-        if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_dma(api, 0, &w, &sk);
+        static const VmodCpSpan og2k_pre[3] = {
+            { (uint32_t)CP_SYNCTGT_S1_WH_VA, (uint32_t)CP_SYNCTGT_S1_WH_VA + 8u },
+            { (uint32_t)CP_IDX5_VA0, (uint32_t)CP_IDX5_VA1 + 4u },
+            { 0x025DB922u, 0x025DBD08u },
+        };
+        (void)vmod_cp_dcache_flush_spans(api, og2k_pre, 3u);
+        if (enable) {
+            /* Patch cold UIPC tables & idx5 FIRST, live DRVREC_idx10 DMA LAST right before 0xCA
+             * so LiveView never runs with mismatched DMA readout vs ISP demosaic geometry. */
+            cp = apply_og2k_cp_uipc(api, 1, &w, &sk);
+            if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_idx5(api, 1, &w, &sk);
+            if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_dma(api, 1, &w, &sk);
+        } else {
+            cp = apply_og2k_cp_idx5(api, 0, &w, &sk);
+            if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_uipc(api, 0, &w, &sk);
+            if (strcmp(cp, "APPLY_OK") == 0) cp = apply_og2k_cp_dma(api, 0, &w, &sk);
+        }
+    }
+    if (enable && strcmp(cp, "APPLY_OK") == 0) {
+        int want = __atomic_load_n(&g_og2k_100p_desired, __ATOMIC_ACQUIRE);
+        if (want != OG2K_100P_STOCK) {
+            u32 w100 = 0;
+            const char *rc100 = apply_og2k_100p_raw(want, 1, &w100);
+            char bmsg[96];
+            snprintf(bmsg, sizeof(bmsg), "VMOD_OG2K_100P mode=%d rc=%s w=%u", want, rc100, w100);
+            pm_emit_log(api, bmsg);
+            if (strcmp(rc100, "APPLY_OK") == 0) {
+                __atomic_store_n(&g_og2k_100p_applied, want, __ATOMIC_RELEASE);
+                update_og2k_100p_rids(want);
+            }
+        }
     }
 done:;
     char line[192];
@@ -1860,8 +2547,21 @@ static const char *apply_6k_ap(int enable, int pal) {
         ++found;
     }
     if (found != 9u) return "6K_WRITER_SITE_COUNT";
-    if (enable && !pal) return "APPLY_OK";
-    return apply_hs50_bitrate(base, enable);
+    static int g_hs_applied_pal = -1;
+    if (enable) {
+        const char *rc2 = pal ? apply_hs50_bitrate(base, 1) : apply_hs24_bitrate(base, 1);
+        if (strcmp(rc2, "APPLY_OK") == 0) g_hs_applied_pal = pal ? 1 : 0;
+        return rc2;
+    }
+    if (g_hs_applied_pal == 1) {
+        g_hs_applied_pal = -1;
+        return apply_hs50_bitrate(base, 0);
+    }
+    if (g_hs_applied_pal == 0) {
+        g_hs_applied_pal = -1;
+        return apply_hs24_bitrate(base, 0);
+    }
+    return "APPLY_OK";
 }
 
 static const char *apply_6k_avcam(int enable, int pal) {
@@ -1903,6 +2603,20 @@ static const char *apply_6k_avcam(int enable, int pal) {
                          pm_rd_u32(es_buf, 0xbc), pm_rd_u32(es_buf, 0xc0));
                 pm_emit_log(g_api, msg);
                 if (!ok) { close(fd); return "HS50_SOURCE_RATE_MISMATCH"; }
+            }
+            if (!pal && (p->src_cc_off == 0x3A5AD8u || p->src_cc_off == 0x3A5B68u ||
+                         p->src_cc_off == 0x3A5BF8u || p->src_cc_off == 0x3A55C8u ||
+                         p->src_cc_off == 0x3A5658u || p->src_cc_off == 0x3A56E8u)) {
+                int ok = set_hs24_rows(p->src_cc_off, cc_buf, es_buf);
+                char msg[192];
+                snprintf(msg, sizeof(msg),
+                         "VMOD_HS24_ES dst=%x ok=%d cc=%u es=%u target=%u/%u hrd=%u/%u cpb=%u/%u",
+                         p->dst_es_off, ok, pm_rd_u32(cc_buf, 0x10), pm_rd_u32(es_buf, 0x14),
+                         pm_rd_u32(es_buf, 0xac), pm_rd_u32(es_buf, 0xb0),
+                         pm_rd_u32(es_buf, 0xb4), pm_rd_u32(es_buf, 0xb8),
+                         pm_rd_u32(es_buf, 0xbc), pm_rd_u32(es_buf, 0xc0));
+                pm_emit_log(g_api, msg);
+                if (!ok) { close(fd); return "HS24_SOURCE_RATE_MISMATCH"; }
             }
             pm_wr_u32(cc_buf, 0x28u, p->dst_id);
             pm_wr_u32(cc_buf, 0x38u, 2u);
@@ -2009,6 +2723,13 @@ static const char *apply_6k_cp(const PilotApi *api, int enable) {
     pm_wr_u32(row446, 4u, enable ? g_cp6k_kp498 : g_cp6k_orig_kp446);
 
     u8 rec46[60], rec8a[60];
+    const VmodCpSpan cp6k_pre[4] = {
+        { (uint32_t)CP_IDX3_VA, (uint32_t)CP_SCALER_UNITS + 4u },
+        { (uint32_t)CP_UNIT_ROW_446, (uint32_t)CP_UNIT_ROW_446 + 8u },
+        { g_cp6k_rec46_va, g_cp6k_rec46_va + 60u },
+        { g_cp6k_rec8a_va, g_cp6k_rec8a_va + 60u },
+    };
+    (void)vmod_cp_dcache_flush_spans(api, cp6k_pre, 4u);
     if (enable) {
         for (int i = 0; i < 3; ++i)
             make_cp_rec(rec46 + i * 20, 7u, 0x05F2u, CP_5F2_NEW_SIZE, 0x0000010Fu);
@@ -2051,8 +2772,7 @@ static int run_6k(const PilotApi *api, int enable) {
 
 /* =========================================================================
  *  PART 4: 4K OpenGate (3840x2560) & 5.76K OpenGate (5760x3840)
- *          OpenGate research: @ArcaneLantern
- *          Initial A6700 port: @resaviewsgit (Instagram @resaviews)
+ *          Credits: GitHub @resaviewsgit, Instagram @resaviews
  * ========================================================================= */
 #define AL6K_DMM_WS_PTR_VA    0x019D8058ULL
 #define AL6K_DMM_UNITS_PTR_VA 0x019D7BACULL
@@ -2224,7 +2944,7 @@ static const char *apply_al_cp_ram_items(const PilotApi *api, const al6k_cp_patc
     return "APPLY_OK";
 }
 
-static int run_al_og(const PilotApi *api, int is_4k, int enable) {
+static int run_al_og(const PilotApi *api, int kind, int enable) {
     if (!vmod_ddx_apply(api, enable)) return 0;
     u32 w_cp = 0, sk_cp = 0, w_mp = 0, sk_mp = 0, w_av = 0, sk_av = 0;
     const char *rc_mp = "SKIP", *rc_av = "SKIP", *rc_lcd = "SKIP";
@@ -2234,15 +2954,23 @@ static int run_al_og(const PilotApi *api, int is_4k, int enable) {
     const char *rc_px_ap = "SKIP", *rc_px_av = "SKIP", *rc_pins = "SKIP";
 
     int pal = detect_timing_pal(api);
-    int use_50p = is_4k && pal;
+    int use_50p = (kind == 1 || kind == 2) && pal;
     const al6k_cp_patch_t *srec_ptr = pal ? AL6K_SREC_PAL_CP_RAM : AL6K_SREC_NTSC_CP_RAM;
     size_t srec_n = pal ? AL6K_SREC_PAL_CP_RAM_COUNT : AL6K_SREC_NTSC_CP_RAM_COUNT;
-    const al6k_cp_patch_t *mode_cp = is_4k ? AL6K_4K_CP_RAM : AL6K_57K_CP_RAM;
-    size_t mode_cp_n = is_4k ? AL6K_4K_CP_RAM_COUNT : AL6K_57K_CP_RAM_COUNT;
-    const al6k_ap_patch_t *mode_mp = is_4k ? AL6K_4K_LIBMPR : AL6K_57K_LIBMPR;
-    size_t mode_mp_n = is_4k ? AL6K_4K_LIBMPR_COUNT : AL6K_57K_LIBMPR_COUNT;
-    const al6k_ap_patch_t *mode_av = is_4k ? AL6K_4K_AVCAM : AL6K_57K_AVCAM;
-    size_t mode_av_n = is_4k ? AL6K_4K_AVCAM_COUNT : AL6K_57K_AVCAM_COUNT;
+    const al6k_cp_patch_t *mode_cp = kind == 2 ? AL3K_CP_RAM : (kind == 1 ? AL6K_4K_CP_RAM : AL6K_57K_CP_RAM);
+    size_t mode_cp_n = kind == 2 ? AL3K_CP_RAM_COUNT : (kind == 1 ? AL6K_4K_CP_RAM_COUNT : AL6K_57K_CP_RAM_COUNT);
+    const al6k_ap_patch_t *mode_mp = kind == 2 ? AL3K_LIBMPR : (kind == 1 ? AL6K_4K_LIBMPR : AL6K_57K_LIBMPR);
+    size_t mode_mp_n = kind == 2 ? AL3K_LIBMPR_COUNT : (kind == 1 ? AL6K_4K_LIBMPR_COUNT : AL6K_57K_LIBMPR_COUNT);
+    const al6k_ap_patch_t *mode_av = kind == 2 ? AL3K_AVCAM : (kind == 1 ? AL6K_4K_AVCAM : AL6K_57K_AVCAM);
+    size_t mode_av_n = kind == 2 ? AL3K_AVCAM_COUNT : (kind == 1 ? AL6K_4K_AVCAM_COUNT : AL6K_57K_AVCAM_COUNT);
+
+    const VmodCpSpan al_pre[4] = {
+        { 0x0199ECC4u, 0x0199EEB4u },
+        { 0x02580CD8u, 0x02580DF4u },
+        { 0x025DAEB2u, 0x025DB747u },
+        { 0x025B71D8u, 0x025B71E0u },
+    };
+    (void)vmod_cp_dcache_flush_spans(api, al_pre, kind == 0 ? 4u : 3u);
 
     if (enable) {
         /* Cold AP + AV-CAM + CP RO tables first; live DMM/Sensor/idx3 RAM last right before 0xCA.
@@ -2275,15 +3003,14 @@ static int run_al_og(const PilotApi *api, int is_4k, int enable) {
         if (strcmp(rc_50sr, "APPLY_OK") == 0)
             rc_cp = apply_al_cp_ram_items(api, mode_cp, mode_cp_n, 1, &w_cp, &sk_cp);
         if (strcmp(rc_cp, "APPLY_OK") == 0)
-            rc_px_ap = apply_og_proxy_ap(1);
+            rc_px_ap = apply_large_og_proxy_ap(1);
         if (strcmp(rc_px_ap, "APPLY_OK") == 0)
-            rc_px_av = apply_og_avcam_ex(api, 1, 0);
+            rc_px_av = apply_large_og_proxy_avcam(api, 1);
         if (strcmp(rc_px_av, "APPLY_OK") == 0)
-            rc_pins = apply_og_cp_pins(api, 1, &w_cp, &sk_cp);
+            rc_pins = "NOCP";
     } else {
-        rc_pins = apply_og_cp_pins(api, 0, &w_cp, &sk_cp);
-        if (strcmp(rc_pins, "APPLY_OK") == 0)
-            rc_cp = apply_al_cp_ram_items(api, mode_cp, mode_cp_n, 0, &w_cp, &sk_cp);
+        rc_pins = "NOCP";
+        rc_cp = apply_al_cp_ram_items(api, mode_cp, mode_cp_n, 0, &w_cp, &sk_cp);
         if (strcmp(rc_cp, "APPLY_OK") == 0)
             rc_50sr = use_50p
                 ? apply_al_cp_ram_items(api, AL6K_50P_SREC_PAL_CP_RAM, AL6K_50P_SREC_PAL_CP_RAM_COUNT, 0, &w_cp, &sk_cp)
@@ -2311,15 +3038,15 @@ static int run_al_og(const PilotApi *api, int is_4k, int enable) {
         if (strcmp(rc_mp, "APPLY_OK") == 0)
             rc_av = apply_al_avcam_items(mode_av, mode_av_n, 0, &w_av, &sk_av);
         if (strcmp(rc_av, "APPLY_OK") == 0)
-            rc_px_ap = apply_og_proxy_ap(0);
+            rc_px_ap = apply_large_og_proxy_ap(0);
         if (strcmp(rc_px_ap, "APPLY_OK") == 0)
-            rc_px_av = apply_og_avcam_ex(api, 0, 0);
+            rc_px_av = apply_large_og_proxy_avcam(api, 0);
     }
 
     char line[384];
     snprintf(line, sizeof(line),
              "%s en=%d pal=%d dmm=%s sro=%s sram=%s srec=%s s50=%s/%s/%s cp=%s lcd=%s mpr=%s av=%s px=%s/%s/%s w=%u/%u/%u sk=%u/%u/%u",
-             is_4k ? "VMOD_OG4K" : "VMOD_OG57K", enable, pal,
+             kind == 2 ? "VMOD_OG3K" : (kind == 1 ? "VMOD_OG4K" : "VMOD_OG57K"), enable, pal,
              rc_dmm, rc_sen_ro, rc_sen_ram, rc_srec, rc_50ro, rc_50ram, rc_50sr,
              rc_cp, rc_lcd, rc_mp, rc_av, rc_px_ap, rc_px_av, rc_pins,
              w_cp, w_mp, w_av, sk_cp, sk_mp, sk_av);
@@ -2338,33 +3065,42 @@ static int run_al_og(const PilotApi *api, int is_4k, int enable) {
            (strcmp(rc_av, "APPLY_OK") == 0) &&
            (strcmp(rc_px_ap, "APPLY_OK") == 0) &&
            (strcmp(rc_px_av, "APPLY_OK") == 0) &&
-           (strcmp(rc_pins, "APPLY_OK") == 0);
+           (strcmp(rc_pins, "NOCP") == 0);
 }
 
 /* Direct swap between 4K OG and 5.76K OG without tearing down shared L13/L5/S16
  * (avoids 640+ UIPC calls and keeps DMM 0x57f untouched). On PAL, also toggles
  * Q5 (50p sensor mode 0x830) since 4K OG supports 50p while 5.76K OG does not. */
-static int swap_al_og(const PilotApi *api, int from_is_4k, int to_is_4k) {
+static int swap_al_og(const PilotApi *api, int from_kind, int to_kind) {
     u32 w_cp = 0, sk_cp = 0, w_mp = 0, sk_mp = 0, w_av = 0, sk_av = 0;
     int pal = detect_timing_pal(api);
-    const al6k_cp_patch_t *old_cp   = from_is_4k ? AL6K_4K_CP_RAM : AL6K_57K_CP_RAM;
-    size_t                 old_cp_n = from_is_4k ? AL6K_4K_CP_RAM_COUNT : AL6K_57K_CP_RAM_COUNT;
-    const al6k_ap_patch_t *old_mp   = from_is_4k ? AL6K_4K_LIBMPR : AL6K_57K_LIBMPR;
-    size_t                 old_mp_n = from_is_4k ? AL6K_4K_LIBMPR_COUNT : AL6K_57K_LIBMPR_COUNT;
-    const al6k_ap_patch_t *old_av   = from_is_4k ? AL6K_4K_AVCAM : AL6K_57K_AVCAM;
-    size_t                 old_av_n = from_is_4k ? AL6K_4K_AVCAM_COUNT : AL6K_57K_AVCAM_COUNT;
+    const al6k_cp_patch_t *old_cp   = from_kind == 2 ? AL3K_CP_RAM : (from_kind == 1 ? AL6K_4K_CP_RAM : AL6K_57K_CP_RAM);
+    size_t                 old_cp_n = from_kind == 2 ? AL3K_CP_RAM_COUNT : (from_kind == 1 ? AL6K_4K_CP_RAM_COUNT : AL6K_57K_CP_RAM_COUNT);
+    const al6k_ap_patch_t *old_mp   = from_kind == 2 ? AL3K_LIBMPR : (from_kind == 1 ? AL6K_4K_LIBMPR : AL6K_57K_LIBMPR);
+    size_t                 old_mp_n = from_kind == 2 ? AL3K_LIBMPR_COUNT : (from_kind == 1 ? AL6K_4K_LIBMPR_COUNT : AL6K_57K_LIBMPR_COUNT);
+    const al6k_ap_patch_t *old_av   = from_kind == 2 ? AL3K_AVCAM : (from_kind == 1 ? AL6K_4K_AVCAM : AL6K_57K_AVCAM);
+    size_t                 old_av_n = from_kind == 2 ? AL3K_AVCAM_COUNT : (from_kind == 1 ? AL6K_4K_AVCAM_COUNT : AL6K_57K_AVCAM_COUNT);
 
-    const al6k_cp_patch_t *new_cp   = to_is_4k ? AL6K_4K_CP_RAM : AL6K_57K_CP_RAM;
-    size_t                 new_cp_n = to_is_4k ? AL6K_4K_CP_RAM_COUNT : AL6K_57K_CP_RAM_COUNT;
-    const al6k_ap_patch_t *new_mp   = to_is_4k ? AL6K_4K_LIBMPR : AL6K_57K_LIBMPR;
-    size_t                 new_mp_n = to_is_4k ? AL6K_4K_LIBMPR_COUNT : AL6K_57K_LIBMPR_COUNT;
-    const al6k_ap_patch_t *new_av   = to_is_4k ? AL6K_4K_AVCAM : AL6K_57K_AVCAM;
-    size_t                 new_av_n = to_is_4k ? AL6K_4K_AVCAM_COUNT : AL6K_57K_AVCAM_COUNT;
+    const al6k_cp_patch_t *new_cp   = to_kind == 2 ? AL3K_CP_RAM : (to_kind == 1 ? AL6K_4K_CP_RAM : AL6K_57K_CP_RAM);
+    size_t                 new_cp_n = to_kind == 2 ? AL3K_CP_RAM_COUNT : (to_kind == 1 ? AL6K_4K_CP_RAM_COUNT : AL6K_57K_CP_RAM_COUNT);
+    const al6k_ap_patch_t *new_mp   = to_kind == 2 ? AL3K_LIBMPR : (to_kind == 1 ? AL6K_4K_LIBMPR : AL6K_57K_LIBMPR);
+    size_t                 new_mp_n = to_kind == 2 ? AL3K_LIBMPR_COUNT : (to_kind == 1 ? AL6K_4K_LIBMPR_COUNT : AL6K_57K_LIBMPR_COUNT);
+    const al6k_ap_patch_t *new_av   = to_kind == 2 ? AL3K_AVCAM : (to_kind == 1 ? AL6K_4K_AVCAM : AL6K_57K_AVCAM);
+    size_t                 new_av_n = to_kind == 2 ? AL3K_AVCAM_COUNT : (to_kind == 1 ? AL6K_4K_AVCAM_COUNT : AL6K_57K_AVCAM_COUNT);
 
     const char *rc_ocp = "SKIP", *rc_omp = "SKIP", *rc_oav = "SKIP";
     const char *rc_ncp = "SKIP", *rc_nmp = "SKIP", *rc_nav = "SKIP";
     const char *rc_50ro = "APPLY_OK", *rc_50ram = "APPLY_OK", *rc_50sr = "APPLY_OK";
     const char *rc_pins = "SKIP";
+
+    VmodCpSpan swap_pre[3];
+    size_t swap_pre_n = 0u;
+    swap_pre[swap_pre_n++] = (VmodCpSpan){ 0x0199ECC4u, 0x0199EEB4u };
+    if (from_kind == 0 || to_kind == 0)
+        swap_pre[swap_pre_n++] = (VmodCpSpan){ 0x025B71D8u, 0x025B71E0u };
+    if (pal && ((from_kind == 0) != (to_kind == 0)))
+        swap_pre[swap_pre_n++] = (VmodCpSpan){ 0x025DB022u, 0x025DB188u };
+    (void)vmod_cp_dcache_flush_spans(api, swap_pre, swap_pre_n);
 
     rc_omp = apply_al_libmpr_items(old_mp, old_mp_n, 0, &w_mp, &sk_mp);
     if (strcmp(rc_omp, "APPLY_OK") == 0)
@@ -2373,13 +3109,13 @@ static int swap_al_og(const PilotApi *api, int from_is_4k, int to_is_4k) {
         rc_nmp = apply_al_libmpr_items(new_mp, new_mp_n, 1, &w_mp, &sk_mp);
     if (strcmp(rc_nmp, "APPLY_OK") == 0)
         rc_nav = apply_al_avcam_items(new_av, new_av_n, 1, &w_av, &sk_av);
-    if (strcmp(rc_nav, "APPLY_OK") == 0 && pal && from_is_4k && !to_is_4k) {
+    if (strcmp(rc_nav, "APPLY_OK") == 0 && pal && (from_kind == 1 || from_kind == 2) && to_kind == 0) {
         rc_50sr = apply_al_cp_ram_items(api, AL6K_50P_SREC_PAL_CP_RAM, AL6K_50P_SREC_PAL_CP_RAM_COUNT, 0, &w_cp, &sk_cp);
         if (strcmp(rc_50sr, "APPLY_OK") == 0)
             rc_50ram = apply_al_cp_ram_items(api, AL6K_50P_SENSOR_CP_RAM, AL6K_50P_SENSOR_CP_RAM_COUNT, 0, &w_cp, &sk_cp);
         if (strcmp(rc_50ram, "APPLY_OK") == 0)
             rc_50ro = apply_al_cp_ro_items(api, AL6K_50P_SENSOR_CP_RO, AL6K_50P_SENSOR_CP_RO_COUNT, 0, &w_cp, &sk_cp);
-    } else if (strcmp(rc_nav, "APPLY_OK") == 0 && pal && !from_is_4k && to_is_4k) {
+    } else if (strcmp(rc_nav, "APPLY_OK") == 0 && pal && from_kind == 0 && (to_kind == 1 || to_kind == 2)) {
         rc_50ro = apply_al_cp_ro_items(api, AL6K_50P_SENSOR_CP_RO, AL6K_50P_SENSOR_CP_RO_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_50ro, "APPLY_OK") == 0)
             rc_50ram = apply_al_cp_ram_items(api, AL6K_50P_SENSOR_CP_RAM, AL6K_50P_SENSOR_CP_RAM_COUNT, 1, &w_cp, &sk_cp);
@@ -2394,12 +3130,13 @@ static int swap_al_og(const PilotApi *api, int from_is_4k, int to_is_4k) {
     if (strcmp(rc_ocp, "APPLY_OK") == 0)
         rc_ncp = apply_al_cp_ram_items(api, new_cp, new_cp_n, 1, &w_cp, &sk_cp);
     if (strcmp(rc_ncp, "APPLY_OK") == 0)
-        rc_pins = apply_og_cp_pins(api, 1, &w_cp, &sk_cp);
+        rc_pins = "NOCP";
 
     char line[320];
     snprintf(line, sizeof(line),
              "VMOD_AL_SWAP %s->%s pal=%d ocp=%s omp=%s oav=%s ncp=%s nmp=%s nav=%s pins=%s s50=%s/%s/%s w=%u/%u/%u sk=%u/%u/%u",
-             from_is_4k ? "4K" : "57K", to_is_4k ? "4K" : "57K", pal,
+             from_kind == 2 ? "3K" : (from_kind == 1 ? "4K" : "57K"),
+             to_kind == 2 ? "3K" : (to_kind == 1 ? "4K" : "57K"), pal,
              rc_ocp, rc_omp, rc_oav, rc_ncp, rc_nmp, rc_nav, rc_pins, rc_50ro, rc_50ram, rc_50sr,
              w_cp, w_mp, w_av, sk_cp, sk_mp, sk_av);
     pm_emit_log(api, line);
@@ -2410,7 +3147,7 @@ static int swap_al_og(const PilotApi *api, int from_is_4k, int to_is_4k) {
            (strcmp(rc_ncp, "APPLY_OK") == 0) &&
            (strcmp(rc_nmp, "APPLY_OK") == 0) &&
            (strcmp(rc_nav, "APPLY_OK") == 0) &&
-           (strcmp(rc_pins, "APPLY_OK") == 0) &&
+           (strcmp(rc_pins, "NOCP") == 0) &&
            (strcmp(rc_50ro, "APPLY_OK") == 0) &&
            (strcmp(rc_50ram, "APPLY_OK") == 0) &&
            (strcmp(rc_50sr, "APPLY_OK") == 0);
@@ -2571,12 +3308,20 @@ static int apply_movie_settings(const PilotApi *api, int mode, int *restore_ok) 
  * ========================================================================= */
 static void update_format_labels(int mode) {
     u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
-    int hs50 = mode == VMODE_6K && appfw &&
-        read_movie_setting(appfw, VMOD_REGION_GETTER_OFF) == 1u;
+    int hs_pal = appfw ? (int)read_movie_setting(appfw, VMOD_REGION_GETTER_OFF) : -1;
+    int hs50 = mode == VMODE_6K && hs_pal == 1;
+    int hs24 = mode == VMODE_6K && hs_pal == 0;
     (void)pilot_ui_set_rid_override(0x02008326u, hs50 ? "250M 4:2:0 10bit" : NULL);
     (void)pilot_ui_set_rid_override(0x020089DAu, hs50 ? "250M" : NULL);
     (void)pilot_ui_set_rid_override(0x02008B68u, hs50 ? "300M 4:2:0 10bit" : NULL);
     (void)pilot_ui_set_rid_override(0x02008F4Du, hs50 ? "300M" : NULL);
+    (void)pilot_ui_set_rid_override(0x0200804Fu, hs24 ? "150M 4:2:0 10bit" : NULL);
+    (void)pilot_ui_set_rid_override(0x020085B4u, hs24 ? "150M" : NULL);
+    (void)pilot_ui_set_rid_override(0x0200832Au, hs24 ? "200M 4:2:0 10bit" : NULL);
+    (void)pilot_ui_set_rid_override(0x02008743u, hs24 ? "200M" : NULL);
+    update_og2k_100p_rids(mode == VMODE_OG2K
+                          ? __atomic_load_n(&g_og2k_100p_applied, __ATOMIC_ACQUIRE)
+                          : OG2K_100P_STOCK);
     if (native_fmt_ext_active())
         mode = VMODE_STOCK;
     if (mode == VMODE_6K) {
@@ -2589,37 +3334,38 @@ static void update_format_labels(int mode) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, 0);
-        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S 2K OG (24-100p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S/SI 2K OG (24-100p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, "S-I 2K OG (24-60p)");
-        update_og2k_320m_rids(__atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE));
     } else if (mode == VMODE_1080OS) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S HD 6KOS (24-60p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, "S-I HD 6KOS (24-60p)");
-        update_og2k_320m_rids(0);
     } else if (mode == VMODE_OG4K) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 4K OG (24/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 4K OG (24/25/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 4K OG (24/25/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
-        update_og2k_320m_rids(0);
+    } else if (mode == VMODE_OG3K) {
+        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 3K OG (24/50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 3K OG (24/25/50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 3K OG (24/25/50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
+        (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
     } else if (mode == VMODE_OG57K) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 5.76K OG (24p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
-        update_og2k_320m_rids(0);
     } else {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, 0);
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
-        update_og2k_320m_rids(0);
     }
 }
 
@@ -2657,6 +3403,9 @@ static const char *vmod_lv_spec_label(int mode, u32 fmt) {
     if (mode == VMODE_OG4K &&
         (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
         return "4G";
+    if (mode == VMODE_OG3K &&
+        (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
+        return "3G";
     if (mode == VMODE_OG57K &&
         (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
         return "5G";
@@ -2771,7 +3520,7 @@ static void set_lv_spec_mode(const PilotApi *api, int mode) {
  * ========================================================================= */
 static int mode_uses_uipc(int mode) {
     return mode == VMODE_OG2K || mode == VMODE_1080OS ||
-           mode == VMODE_OG4K || mode == VMODE_OG57K;
+           vmod_is_large_og(mode);
 }
 
 static int check_mode_uipc(const PilotApi *api, int from_mode, int to_mode) {
@@ -2822,6 +3571,7 @@ static int apply_video_mode(const PilotApi *api, int mode, int enable) {
     case VMODE_1080OS: return run_1080os(api, enable);
     case VMODE_OG4K: return run_al_og(api, 1, enable);
     case VMODE_OG57K: return run_al_og(api, 0, enable);
+    case VMODE_OG3K: return run_al_og(api, 2, enable);
     default: return 0;
     }
 }
@@ -2922,6 +3672,43 @@ static u32 read_idle_capture_mode(const PilotApi *api) {
     return mode;
 }
 
+static void run_movie_disp_setup_once(const PilotApi *api, int mode, const char *reason) {
+    if (!vmod_is_large_og(mode) || !lcd_refresh_mode_current(mode))
+        return;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw)
+        return;
+
+    typedef void *(*get_mgr_fn)(void);
+    void *mgr = ((get_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF))();
+    if (!mgr)
+        return;
+    find_pending_seq_fn queued = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
+    /* sysmode_req fires before APPFW_SYSMODE_OFF flips 2->3 and before 0x25 settles. */
+    for (int w = 0; w < 30; ++w) {
+        if (read_appfw_sysmode(api) == VMOD_CAPTURE_MOVIE)
+            break;
+        usleep(10000);
+    }
+    if (!wait_appfw_reload_stage(api, queued, mgr, APPFW_SEQ_ID_MODE_TRANS))
+        return;
+    if (!lcd_refresh_mode_current(mode) ||
+        read_appfw_panel_output(api, appfw) != 1u ||
+        read_idle_capture_mode(api) != VMOD_CAPTURE_MOVIE ||
+        is_sq_context(api, NULL, NULL))
+        return;
+
+    typedef void (*start_disp_fn)(void *mgr, u32 seq_id, const void *arg, u32 flag);
+    start_disp_fn start_update = (start_disp_fn)(uintptr_t)(appfw + APPFW_SEQ_DISP_UPDATE_OFF);
+    (void)mark_cp_vdf_lcd_dirty(api);
+    start_update(mgr, APPFW_SEQ_ID_DISP_UPDATE, NULL, 1u);
+    int disp_ok = wait_appfw_reload_stage(api, queued, mgr, APPFW_SEQ_ID_DISP_UPDATE);
+    char line[128];
+    snprintf(line, sizeof(line), "VMOD_LV_REBUILD reason=%s og=%d ca=0 disp=%d sm=%u panel=%u",
+             reason, mode, disp_ok, read_appfw_sysmode(api), read_appfw_panel_output(api, appfw));
+    pm_emit_log(api, line);
+}
+
 /* The native display-setup constructor reads the selected panel itself. */
 static void service_dial_lcd_setup(const PilotApi *api, struct vmod_dial_setup *dial,
                                    int mode, u32 capture) {
@@ -2971,6 +3758,41 @@ static void service_dial_lcd_setup(const PilotApi *api, struct vmod_dial_setup *
     pm_emit_log(api, line);
 }
 
+/* SetParamIPIif (0x0025BBBC) skips reprogramming IifPre/IifCam/IifClv when
+ * [ctrl+0x108] matches the current sensor drive mode ID (e.g. 0x820 PAL 25p),
+ * and SplitEEController::vtable+0x74 / Close never clear +0x108.
+ * Temporarily NOP the beq at 0x0025BC06 via UIPC V4 around mode-switch reload
+ * so V-OB/Active lines always match the sensor readout. */
+#define CP_SETPARAM_IPIIF_SKIP_VA 0x0025BC06ULL
+
+static int set_cp_iif_force_reload(const PilotApi *api, int enable) {
+    if (!api || !api->cp_mem || !api->cp_mem->read || !api->cp_mem->patch)
+        return 0;
+    static const u8 stock[2] = {0x52u, 0xD0u}; /* beq #0x25bcae */
+    static const u8 nop[2]   = {0x00u, 0xBFu}; /* nop */
+    u8 cur[2] = {0u, 0u};
+    char line[96];
+    if (api->cp_mem->read(CP_SETPARAM_IPIIF_SKIP_VA, cur, sizeof(cur)) != PILOT_STATUS_OK) {
+        snprintf(line, sizeof(line), "VMOD_IIF_FORCE en=%d err=RD_FAIL", enable);
+        pm_emit_log(api, line);
+        return 0;
+    }
+    const u8 *exp = enable ? stock : nop;
+    const u8 *rep = enable ? nop : stock;
+    if (memcmp(cur, rep, 2u) == 0)
+        return 1;
+    if (memcmp(cur, exp, 2u) != 0) {
+        snprintf(line, sizeof(line), "VMOD_IIF_FORCE en=%d mismatch=%02x%02x",
+                 enable, cur[0], cur[1]);
+        pm_emit_log(api, line);
+        return 0;
+    }
+    PilotStatus rc = api->cp_mem->patch(CP_SETPARAM_IPIIF_SKIP_VA, exp, rep, 2u);
+    snprintf(line, sizeof(line), "VMOD_IIF_FORCE en=%d rc=%d", enable, (int)rc);
+    pm_emit_log(api, line);
+    return rc == PILOT_STATUS_OK;
+}
+
 static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_mode,
                                      int is_boot, int suspend_for_still) {
     if (from_mode == to_mode)
@@ -2999,39 +3821,77 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
 
     struct timespec start, finish;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    int from_al = from_mode == VMODE_OG4K || from_mode == VMODE_OG57K;
-    int to_al = to_mode == VMODE_OG4K || to_mode == VMODE_OG57K;
+    int from_al = vmod_is_large_og(from_mode);
+    int to_al = vmod_is_large_og(to_mode);
     int direct_swap = from_al && to_al;
     int needs_pb = (from_al != to_al) || (from_mode == VMODE_OG2K) || (to_mode == VMODE_OG2K);
     u32 original_sysmode = suspend_for_still ? VMOD_CAPTURE_STILL : read_appfw_sysmode(api);
     int did_ps = !is_boot && original_sysmode == 3u &&
                  (direct_swap ||
-                  (!from_al && !to_al && (from_mode == VMODE_1080OS || to_mode == VMODE_1080OS)));
+                  (!needs_pb && (from_mode == VMODE_1080OS || to_mode == VMODE_1080OS)));
     int in_playback = 0;
     int left_playback = 0;
+    int pb_guard_active = 0;
+    int iif_forced = 0;
+    int need_iif_force = mode_uses_uipc(from_mode) || mode_uses_uipc(to_mode);
     size_t playback_writes = 0;
     int ok = 1;
     int rollback_ok = 1;
     int settings_restore_ok = 1;
+    int prev_100p_applied = __atomic_load_n(&g_og2k_100p_applied, __ATOMIC_ACQUIRE);
 
+    vmod_rec_block_enter();
     vmod_acquire_switch_lock();
     vmod_patch_begin(api);
-    if (needs_pb && !suspend_for_still)
+    if (needs_pb && !suspend_for_still) {
+        vmod_pb_guard_begin_enter();
+        pb_guard_active = 1;
         ok = prepare_al_dmm(api, original_sysmode, &in_playback);
+        if (ok && in_playback) {
+            vmod_pb_guard_lock_0x25();
+            if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
+                pm_emit_log(api, "VMOD_PB_GUARD_RETRY reason=ESCAPED_PB");
+                __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
+                ok = prepare_al_dmm(api, original_sysmode, &in_playback);
+                if (ok && in_playback) {
+                    vmod_pb_guard_lock_0x25();
+                    if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
+                        pm_emit_log(api, "VMOD_PB_GUARD_FAIL reason=NOT_IN_PB");
+                        ok = 0;
+                    }
+                }
+            }
+        }
+        if (!ok || !in_playback) {
+            vmod_pb_guard_end();
+            pb_guard_active = 0;
+        }
+    }
     if (did_ps && !run_appfw_seq(api, APPFW_SEQ_ID_PS_START)) {
+        if (pb_guard_active) {
+            vmod_pb_guard_end();
+            pb_guard_active = 0;
+        }
         vmod_patch_end();
         __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
         block_mode_switches(api);
+        vmod_rec_block_leave();
         return SWITCH_RESTART;
     }
 
     if (ok && direct_swap) {
-        ok = swap_al_og(api, from_mode == VMODE_OG4K, to_mode == VMODE_OG4K);
+        ok = swap_al_og(api, from_mode == VMODE_OG3K ? 2 : (from_mode == VMODE_OG4K ? 1 : 0), to_mode == VMODE_OG3K ? 2 : (to_mode == VMODE_OG4K ? 1 : 0));
     } else if (ok) {
         ok = apply_video_mode(api, from_mode, 0);
         if (ok && in_playback && !to_al && to_mode != VMODE_OG2K) {
             playback_writes = vmod_patch_checkpoint();
-            ok = leave_playback_mode(api, original_sysmode);
+            ok = vmod_patch_flush_cp_dcache("pre_leave_pb");
+            if (ok && need_iif_force && !iif_forced)
+                iif_forced = set_cp_iif_force_reload(api, 1);
+            if (ok) {
+                vmod_pb_guard_release_and_log(api, &pb_guard_active);
+                ok = leave_playback_mode(api, original_sysmode);
+            }
             if (ok) {
                 in_playback = 0;
                 left_playback = 1;
@@ -3043,12 +3903,15 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     }
     if (ok)
         ok = apply_movie_settings(api, to_mode, &settings_restore_ok);
+    if (ok)
+        ok = vmod_patch_flush_cp_dcache("commit");
 
     int wrote = vmod_patch_checkpoint() != 0;
     if (!ok) {
         if (left_playback) {
             rollback_ok = vmod_patch_rollback(playback_writes);
             if (playback_writes) {
+                __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
                 in_playback = run_mode_transition(api, 4u);
                 rollback_ok = in_playback && vmod_patch_rollback(0) && rollback_ok;
             }
@@ -3057,20 +3920,37 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         } else {
             rollback_ok = 0;
         }
+        int restored_100p = rollback_ok ? prev_100p_applied : OG2K_100P_STOCK;
+        __atomic_store_n(&g_og2k_100p_applied, restored_100p, __ATOMIC_RELEASE);
+        update_og2k_100p_rids(restored_100p);
     }
     vmod_patch_end();
     __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
 
     if (did_ps && !run_appfw_seq(api, APPFW_SEQ_ID_PS_END)) {
+        if (pb_guard_active) {
+            vmod_pb_guard_end();
+            pb_guard_active = 0;
+        }
+        if (iif_forced) {
+            (void)set_cp_iif_force_reload(api, 0);
+            iif_forced = 0;
+        }
         block_mode_switches(api);
+        vmod_rec_block_leave();
         return SWITCH_RESTART;
     }
     if (ok) {
         update_format_labels(to_mode);
         set_lv_spec_mode(api, to_mode);
-        __atomic_store_n(&g_active_og_lcd, (to_mode == VMODE_OG4K || to_mode == VMODE_OG57K) ? 1 : 0,
+        __atomic_store_n(&g_active_og_lcd, vmod_is_large_og(to_mode) ? 1 : 0,
                          __ATOMIC_RELEASE);
+        if (vmod_is_large_og(to_mode) && read_appfw_sysmode(api) == VMOD_CAPTURE_STILL)
+            __atomic_store_n(&g_saw_still_sysmode, 1, __ATOMIC_RELEASE);
     }
+    if (need_iif_force && !iif_forced && (ok || (rollback_ok && settings_restore_ok && wrote)))
+        iif_forced = set_cp_iif_force_reload(api, 1);
+    vmod_pb_guard_release_and_log(api, &pb_guard_active);
     int movie_ready = 1;
     if (in_playback || (!left_playback && needs_pb && original_sysmode == 3u &&
                         read_appfw_sysmode(api) != original_sysmode))
@@ -3090,6 +3970,8 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     } else if (!suspend_for_still && rollback_ok && settings_restore_ok && movie_ready && wrote) {
         rollback_ok = reload_movie_pipeline(api, from_mode, is_boot);
     }
+    if (iif_forced)
+        (void)set_cp_iif_force_reload(api, 0);
 
     clock_gettime(CLOCK_MONOTONIC, &finish);
     long ms = (finish.tv_sec - start.tv_sec) * 1000L + (finish.tv_nsec - start.tv_nsec) / 1000000L;
@@ -3101,16 +3983,20 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
 
     if (!rollback_ok || !settings_restore_ok || !movie_ready || (ok && !reload_ok)) {
         block_mode_switches(api);
+        vmod_rec_block_leave();
         return SWITCH_RESTART;
     }
-    if (suspend_for_still)
+    if (suspend_for_still) {
+        vmod_rec_block_leave();
         return ok ? SWITCH_OK : SWITCH_FAILED;
+    }
     char toast[96];
     if (ok)
         snprintf(toast, sizeof(toast), "Video Mode: %s", kModeNames[to_mode]);
     else
         snprintf(toast, sizeof(toast), "Video Mode err (%s)", kModeNames[to_mode]);
     show_toast(toast, 4000u);
+    vmod_rec_block_leave();
     return ok ? SWITCH_OK : SWITCH_FAILED;
 }
 
@@ -3147,9 +4033,7 @@ static void vmod_request_mode(int next, PilotUiOption *opt) {
                                : "Video Mode: disable module and restart", 6000u);
         return;
     }
-    need_switch = g_cp_ready && next != g_applied_mode &&
-                  (VMOD_STOCK_BOOT_DIAGNOSTIC ||
-                   (!vmod_is_large_og(next) && !vmod_is_large_og(g_applied_mode)));
+    need_switch = g_cp_ready && next != g_applied_mode;
     pthread_mutex_unlock(&g_state_lock);
 
     char line[112];
@@ -3186,7 +4070,6 @@ static void on_vmode_changed(PilotUiOption *opt, void *user) {
     vmod_request_mode(opt->value, opt);
 }
 
-#if 0
 static const char *const kNativeMenuChoices[] = {"Off", "On"};
 
 static void on_native_menu_changed(PilotUiOption *opt, void *user) {
@@ -3215,6 +4098,7 @@ static const uint32_t kNativeFmtExtraValues[VMODE_COUNT - 1] = {
     VMOD_NATIVE_EXT_VAL_BASE + VMODE_1080OS,
     VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG4K,
     VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG57K,
+    VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG3K,
 };
 
 static int vmod_native_fmt_is_visible(size_t extra_idx, void *user) {
@@ -3268,7 +4152,6 @@ static int vmod_native_fmt_on_apply(uint32_t item_key, int is_extra,
     vmod_request_mode(VMODE_STOCK, NULL);
     return 1; /* Intercepted: switch back to Stock first, then apply stock_fmt */
 }
-#endif
 
 #include "video_nr.h"
 
@@ -3298,65 +4181,85 @@ static void on_spatial_changed(PilotUiOption *opt, void *user) {
     set_nr_option(opt, NR_SPACE);
 }
 
-static const char *const kOg2k100pChoices[] = {"100M 4:2:0 8b", "320M 4:2:2 10b"};
+static const char *const kOg2k100pChoices[OG2K_100P_COUNT] = {
+    "100M 4:2:0 8b",
+    "320M 4:2:2 10b",
+    "SI 375Mbps + 100M",
+};
 
-static void on_og2k_320m_changed(PilotUiOption *opt, void *user) {
-    (void)user;
-    if (!opt) return;
-    pthread_mutex_lock(&g_state_lock);
-    g_og2k_320m_desired = opt->value ? 1 : 0;
-    g_og2k_320m_toast = 1;
-    pthread_cond_signal(&g_state_cond);
-    pthread_mutex_unlock(&g_state_lock);
+static const char *og2k_100p_toast_label(int mode) {
+    if (mode == OG2K_100P_375M) return "2K 100p: SI 375Mbps + 100M";
+    if (mode == OG2K_100P_320M) return "2K 100p: 320M 4:2:2 10bit";
+    return "2K 100p: 100M 4:2:0 8bit";
 }
 
-static void service_og2k_320m(const PilotApi *api) {
+static void on_og2k_100p_changed(PilotUiOption *opt, void *user) {
+    (void)user;
+    if (!opt) return;
+    int val = opt->value;
+    if (val < 0 || val >= OG2K_100P_COUNT) val = OG2K_100P_375M;
+    pthread_mutex_lock(&g_state_lock);
+    __atomic_store_n(&g_og2k_100p_desired, val, __ATOMIC_RELEASE);
+    g_og2k_100p_toast = 1;
+    int mode = g_applied_mode;
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
+    if (!VMOD_STOCK_BOOT_DIAGNOSTIC)
+        (void)save_config_mode(g_api, mode);
+}
+
+static void service_og2k_100p(const PilotApi *api) {
     pthread_mutex_lock(&g_state_lock);
     int cur_mode = g_applied_mode;
-    int desired = g_og2k_320m_desired;
-    int applied = __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE);
-    int want = (cur_mode == VMODE_OG2K) && desired;
-    int do_toast = g_og2k_320m_toast;
-    g_og2k_320m_toast = 0;
+    int desired = __atomic_load_n(&g_og2k_100p_desired, __ATOMIC_ACQUIRE);
+    int applied = __atomic_load_n(&g_og2k_100p_applied, __ATOMIC_ACQUIRE);
+    int want = (cur_mode == VMODE_OG2K) ? desired : OG2K_100P_STOCK;
+    int do_toast = g_og2k_100p_toast;
+    g_og2k_100p_toast = 0;
     pthread_mutex_unlock(&g_state_lock);
 
     if (want == applied) {
-        if (do_toast && cur_mode != VMODE_OG2K && desired)
-            show_toast("2K 100p 320M: active in 2K OG", 3000u);
+        if (do_toast && cur_mode != VMODE_OG2K && desired != OG2K_100P_STOCK)
+            show_toast("2K 100p bitrate: active in 2K OG", 3000u);
         return;
     }
 
     vmod_acquire_switch_lock();
     vmod_patch_begin(api);
     u32 writes = 0;
-    const char *rc = apply_og2k_320m_raw(want, &writes);
+    const char *rc = "APPLY_OK";
+    if (applied != OG2K_100P_STOCK)
+        rc = apply_og2k_100p_raw(applied, 0, &writes);
+    if (strcmp(rc, "APPLY_OK") == 0 && want != OG2K_100P_STOCK)
+        rc = apply_og2k_100p_raw(want, 1, &writes);
     int ok = strcmp(rc, "APPLY_OK") == 0;
     if (!ok)
         (void)vmod_patch_rollback(0);
     vmod_patch_end();
     __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
 
-    char line[96];
-    snprintf(line, sizeof(line), "VMOD_OG2K_320M en=%d rc=%s w=%u", want, rc, writes);
+    char line[112];
+    snprintf(line, sizeof(line), "VMOD_OG2K_100P from=%d to=%d rc=%s w=%u", applied, want, rc, writes);
     pm_emit_log(api, line);
 
     if (ok) {
-        __atomic_store_n(&g_og2k_320m_applied, want, __ATOMIC_RELEASE);
-        update_og2k_320m_rids(want);
+        __atomic_store_n(&g_og2k_100p_applied, want, __ATOMIC_RELEASE);
+        update_og2k_100p_rids(want);
         if (do_toast && read_appfw_sysmode(api) == 3u)
             (void)run_appfw_seq(api, APPFW_SEQ_ID_MOVIE_FMT);
         if (do_toast)
-            show_toast(want ? "2K 100p: 320M 4:2:2 10bit" : "2K 100p: 100M 4:2:0 8bit", 3500u);
+            show_toast(og2k_100p_toast_label(want), 3500u);
     } else {
         pthread_mutex_lock(&g_state_lock);
-        g_og2k_320m_desired = applied;
+        __atomic_store_n(&g_og2k_100p_desired, applied, __ATOMIC_RELEASE);
         g_vmode_options[1].value = applied;
         pthread_mutex_unlock(&g_state_lock);
+        if (!VMOD_STOCK_BOOT_DIAGNOSTIC)
+            (void)save_config_mode(api, cur_mode);
         if (do_toast)
-            show_toast("2K 100p 320M: patch failed", 3000u);
+            show_toast("2K 100p bitrate: patch failed", 3000u);
     }
 }
-
 static PilotUiOption g_vmode_options[] = {
     {
         .label = "Video Mode",
@@ -3371,10 +4274,10 @@ static PilotUiOption g_vmode_options[] = {
     {
         .label = "2K 100p Bitrate",
         .kind = PILOT_UI_OPT_ENUM,
-        .value = 0,
+        .value = OG2K_100P_375M,
         .choices = kOg2k100pChoices,
-        .choice_count = 2,
-        .on_change = on_og2k_320m_changed,
+        .choice_count = OG2K_100P_COUNT,
+        .on_change = on_og2k_100p_changed,
     },
     {
         .label = "Temporal NR",
@@ -3390,7 +4293,6 @@ static PilotUiOption g_vmode_options[] = {
         .choice_count = 2,
         .on_change = on_spatial_changed,
     },
-#if 0
     {
         .label = "Native Format Menu",
         .kind = PILOT_UI_OPT_ENUM,
@@ -3399,7 +4301,6 @@ static PilotUiOption g_vmode_options[] = {
         .choice_count = 2,
         .on_change = on_native_menu_changed,
     },
-#endif
 };
 
 static const char *const kModeNamesZh[VMODE_COUNT] = {
@@ -3409,26 +4310,30 @@ static const char *const kModeNamesZh[VMODE_COUNT] = {
     "1080p (6K 超采)",
     "4K OpenGate (24/25/50p)",
     "5.76K OpenGate (24/25p)",
+    "3K OpenGate (24/25/50p)",
 };
 static const char *const kNrChoicesZh[] = {"原厂", "关闭"};
+static const char *const kNativeMenuChoicesZh[] = {"关闭", "开启"};
 
-static const PilotUiOptionText kVmodeMenuEn[4] = {
-    { .label = "Video Mode",      .choices = kModeNames },
-    { .label = "2K 100p Bitrate", .choices = kOg2k100pChoices },
-    { .label = "Temporal NR",     .choices = nr_choices },
-    { .label = "Spatial NR",      .choices = nr_choices },
+static const PilotUiOptionText kVmodeMenuEn[5] = {
+    { .label = "Video Mode",         .choices = kModeNames },
+    { .label = "2K 100p Bitrate",    .choices = kOg2k100pChoices },
+    { .label = "Temporal NR",        .choices = nr_choices },
+    { .label = "Spatial NR",         .choices = nr_choices },
+    { .label = "Native Format Menu", .choices = kNativeMenuChoices },
 };
 
-static const PilotUiOptionText kVmodeMenuZh[4] = {
+static const PilotUiOptionText kVmodeMenuZh[5] = {
     { .label = "视频模式",      .choices = kModeNamesZh },
     { .label = "2K 100p 码率", .choices = kOg2k100pChoices },
     { .label = "时域降噪",      .choices = kNrChoicesZh },
     { .label = "空域降噪",      .choices = kNrChoicesZh },
+    { .label = "原生格式菜单",  .choices = kNativeMenuChoicesZh },
 };
 
 static const PilotUiLangTexts kVmodeLangs[2] = {
-    { .language = "en", .items = kVmodeMenuEn, .item_count = 4u },
-    { .language = "zh", .items = kVmodeMenuZh, .item_count = 4u },
+    { .language = "en", .items = kVmodeMenuEn, .item_count = 5u },
+    { .language = "zh", .items = kVmodeMenuZh, .item_count = 5u },
 };
 
 /* Only the Video Modes worker accesses CP. Off expires on leaving Movie. */
@@ -3534,7 +4439,7 @@ static int check_cp_reset_to_stock(const PilotApi *api, int mode) {
         return 0;
     }
 
-    if (mode == VMODE_OG4K || mode == VMODE_OG57K) {
+    if (vmod_is_large_og(mode)) {
         static const u8 idx3_4k[4] = {0x00, 0x0F, 0x70, 0x08};
         u8 cur[4] = {0};
         if (api->cp_mem->read(0x0199ECC4ULL, cur, 4u) == PILOT_STATUS_OK &&
@@ -3566,7 +4471,7 @@ static int reapply_mode_after_wake(const PilotApi *api, int cur) {
         snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s preflight_retry ready=%d",
                  kModeNames[cur], (int)ready);
         pm_emit_log(api, line);
-        /* Nothing was written yet; let the deferred wake check retry once CP/UIPC settles. */
+        /* Nothing was written yet; let the wake watchdog retry once CP/UIPC settles. */
         if (!pilot_pm_is_suspending(g_pm_hub))
             usleep(500000);
         return 0;
@@ -3579,13 +4484,15 @@ static int reapply_mode_after_wake(const PilotApi *api, int cur) {
     vmod_patch_begin(api);
     u32 original_sysmode = read_appfw_sysmode(api);
     int in_playback = 0;
-    int uses_al = cur == VMODE_OG4K || cur == VMODE_OG57K;
+    int uses_al = vmod_is_large_og(cur);
     int uses_pb = uses_al || cur == VMODE_OG2K;
     int ok = (!uses_pb || prepare_al_dmm(api, original_sysmode, &in_playback)) &&
              apply_video_mode(api, cur, 1);
     int settings_restore_ok = 1;
     if (ok)
         ok = apply_movie_settings(api, cur, &settings_restore_ok);
+    if (ok)
+        ok = vmod_patch_flush_cp_dcache("wake_commit");
     if (!ok)
         (void)vmod_patch_rollback(0);
     vmod_patch_end();
@@ -3598,10 +4505,13 @@ static int reapply_mode_after_wake(const PilotApi *api, int cur) {
         __atomic_store_n(&g_active_og_lcd, uses_al ? 1 : 0, __ATOMIC_RELEASE);
     }
     vmod_pb_reapply(api, "wake");
+    int iif_forced = (ok && mode_uses_uipc(cur)) ? set_cp_iif_force_reload(api, 1) : 0;
     int movie_ready = !restore_mode || leave_playback_mode(api, original_sysmode);
     int reload_ok = 0;
     if (ok && movie_ready)
         reload_ok = reload_movie_pipeline(api, cur, 1);
+    if (iif_forced)
+        (void)set_cp_iif_force_reload(api, 0);
     int cp_still_stock = reload_ok && check_cp_reset_to_stock(api, cur);
     snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s ok=%d reload=%d cp_still_stock=%d",
              kModeNames[cur], ok, reload_ok, cp_still_stock);
@@ -3622,8 +4532,6 @@ static int reapply_mode_after_wake(const PilotApi *api, int cur) {
 static void on_vmod_pm_suspend(uint32_t suspend_count, void *user_data) {
     (void)suspend_count;
     (void)user_data;
-    /* PM Hub already set suspending=1 atomically before invoking on_suspend;
-     * worker/OG-lifecycle/NR loops immediately pause CP access with zero locks. */
 }
 
 static void on_vmod_pm_resume(const PilotPmResumeInfo *info, void *user_data) {
@@ -3656,7 +4564,9 @@ static void on_vmod_pm_resume(const PilotPmResumeInfo *info, void *user_data) {
                     vmod_pb_reapply(g_api, "wake");
                 __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
             } else if (!pilot_pm_is_interrupted(info->hub, info->epoch)) {
+                vmod_rec_block_enter();
                 int done = reapply_mode_after_wake(g_api, cur);
+                vmod_rec_block_leave();
                 __atomic_store_n(&g_pm_resume_pending, done ? 0 : 1, __ATOMIC_RELEASE);
             } else {
                 __atomic_store_n(&g_pm_resume_pending, 1, __ATOMIC_RELEASE);
@@ -3714,6 +4624,7 @@ static const char *diagnostic_og_readiness(const PilotApi *api, int target) {
     return reason;
 }
 
+#if VMOD_EXPERIMENTAL_LCD_REFRESH
 /* Selection survives the Stock fallback; no in-photo movie reload. */
 static void service_experimental_lcd(const PilotApi *api, int cur,
                                      struct vmod_lcd_refresh_state *lcd) {
@@ -3733,133 +4644,17 @@ static void service_experimental_lcd(const PilotApi *api, int cur,
     }
     pm_emit_log(api, line);
 }
-
-static void service_og_lifecycle(const PilotApi *api, struct vmod_og_lifecycle *state,
-                                 struct vmod_lcd_refresh_state *lcd, int cur, int selected) {
-    if (__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&g_in_vmod_switch, __ATOMIC_ACQUIRE) ||
-        pilot_pm_is_suspending(g_pm_hub)) {
-        vmod_og_reset(state);
-        usleep(VMOD_OG_SAMPLE_US);
-        return;
-    }
-    u32 sq_sm = 0, sq_em = 0;
-    if (is_sq_context(api, &sq_sm, &sq_em)) {
-        if (cur != VMODE_STOCK) {
-            char line[96];
-            snprintf(line, sizeof(line), "VMOD_FOREIGN_REVERT sm=%u em=%u active=%d", sq_sm, sq_em, cur);
-            pm_emit_log(api, line);
-            show_toast("Video Mode: reverted to Stock (S&Q)", 4000u);
-            vmod_lcd_cancel(lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE));
-            vmod_og_reset(state);
-            enum SwitchResult result = switch_mode(api, cur, VMODE_STOCK, 0, 0);
-            pthread_mutex_lock(&g_state_lock);
-            if (result == SWITCH_OK)
-                g_applied_mode = VMODE_STOCK;
-            g_desired_mode = g_applied_mode;
-            g_vmode_options[0].value = g_applied_mode;
-            if (result == SWITCH_OK)
-                save_config_mode(api, VMODE_STOCK);
-            __atomic_store_n(&g_active_og_lcd, vmod_is_large_og(g_applied_mode), __ATOMIC_RELEASE);
-            pthread_mutex_unlock(&g_state_lock);
-            return;
-        }
-        if (selected != VMODE_STOCK) {
-            vmod_sync_menu_stock();
-            return;
-        }
-    }
-
-    u32 capture = read_idle_capture_mode(api);
-    enum vmod_og_action action = vmod_og_observe(state, capture,
-                                                  vmod_is_large_og(cur),
-                                                  vmod_is_large_og(selected),
-                                                  cur == selected);
-    if (action == VMOD_OG_WAIT) {
-        /* Deferred PM wake recovery (or fallback watchdog if PM hooks unavailable). */
-        if (state->stable >= VMOD_OG_MOVIE_SAMPLES && capture == VMOD_CAPTURE_MOVIE &&
-            vmod_is_large_og(cur) && cur == selected &&
-            (!g_pm_hooks_active || __atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) &&
-            ++state->wake_tick >= 6u) {
-            state->wake_tick = 0u;
-            if (check_cp_reset_to_stock(api, cur)) {
-                usleep(50000);
-                if (!pilot_pm_is_suspending(g_pm_hub) &&
-                    read_idle_capture_mode(api) == VMOD_CAPTURE_MOVIE &&
-                    check_cp_reset_to_stock(api, cur)) {
-                    if (reapply_mode_after_wake(api, cur))
-                        __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
-                }
-            } else {
-                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
-            }
-        }
-        if (VMOD_EXPERIMENTAL_LCD_REFRESH && capture == VMOD_CAPTURE_MOVIE &&
-            state->stable >= VMOD_OG_MOVIE_SAMPLES && vmod_is_large_og(cur) && cur == selected)
-            service_experimental_lcd(api, cur, lcd);
-        usleep(VMOD_OG_SAMPLE_US);
-        return;
-    }
-
-    pthread_mutex_lock(&g_state_lock);
-    int current = g_desired_mode == selected && g_applied_mode == cur;
-    pthread_mutex_unlock(&g_state_lock);
-    if (!current || read_idle_capture_mode(api) != capture) {
-        vmod_og_reset(state);
-        return;
-    }
-    int suspend = action == VMOD_OG_SUSPEND;
-    int target = suspend ? VMODE_STOCK : selected;
-    vmod_lcd_cancel(lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE));
-    if (!suspend) {
-        char busy[128];
-        snprintf(busy, sizeof(busy), "Switching to %s...\nPlease wait", kModeNames[target]);
-        (void)pilot_ui_show_busy(busy);
-    }
-    enum SwitchResult result = switch_mode(api, cur, target, 0, suspend);
-    if (!suspend)
-        (void)pilot_ui_hide_busy();
-    if (result == SWITCH_DEFERRED) {
-        /* Never force a transition or overwrite live Movie buffers. */
-        if (!state->suspend_defer_logged) {
-            pm_emit_log(api, "VMOD_OG_LIFECYCLE action=suspend_still result=deferred reason=native_or_buffers_busy");
-            state->suspend_defer_logged = 1u;
-        }
-        usleep(120000);
-        return;
-    }
-    vmod_og_reset(state);
-    char line[128];
-    snprintf(line, sizeof(line), "VMOD_OG_LIFECYCLE action=%s selected=%d from=%d to=%d result=%d",
-             suspend ? "suspend_still" : "apply_movie", selected, cur, target, (int)result);
-    pm_emit_log(api, line);
-
-    if (suspend && result == SWITCH_FAILED) {
-        /* Keep the existing restart-to-Stock recovery rather than looping with
-         * partially restored state or forcing a foreign camera mode. */
-        block_mode_switches(api);
-        return;
-    }
-    pthread_mutex_lock(&g_state_lock);
-    if (result == SWITCH_OK) {
-        g_applied_mode = target;
-        if (!suspend || g_desired_mode == VMODE_STOCK)
-            save_config_mode(api, target);
-    } else if (result == SWITCH_FAILED && g_desired_mode == selected) {
-        g_desired_mode = g_applied_mode;
-        g_vmode_options[0].value = g_applied_mode;
-    }
-    __atomic_store_n(&g_active_og_lcd, vmod_is_large_og(g_applied_mode), __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_state_lock);
-}
+#endif
 
 /* --- Single Background Worker --- */
+#include "og3k_record_diag.h"
+
 static void *vmode_worker(void *unused) {
     (void)unused;
     const PilotApi *api = g_api;
     char line[128];
 
-    pm_emit_log(api, "VMOD_START unified=1 modes=Stock|2K_OG|6K_HS|1080p_6K_OS|4K_OG|5.76K_OG");
+    pm_emit_log(api, "VMOD_START unified=1 modes=Stock|2K_OG|6K_HS|1080p_6K_OS|4K_OG|5.76K_OG|3K_OG");
 
     /* Wait until CP output table (idx3/idx5) is initialized & /dev/pcidma ready */
     PilotStatus prc = pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 150u, 100u);
@@ -3877,6 +4672,8 @@ static void *vmode_worker(void *unused) {
 
     vmod_pb_init(api);
     install_sysmode_hook(api);
+    install_seq_0x25_hook(api);
+    install_seq_start_rec_hook(api);
     install_sysmode_commit_hooks(api);
     install_setting_write_hook(api);
 
@@ -3924,12 +4721,8 @@ static void *vmode_worker(void *unused) {
         }
     }
 
-    if (vmod_is_large_og(init_mode)) {
-        pm_emit_log(api, "VMOD_OG_LIFECYCLE boot=stock_until_movie");
-        init_mode = VMODE_STOCK;
-    } else if (init_mode != VMODE_STOCK) {
+    if (init_mode != VMODE_STOCK)
         wait_appfw_settle(api, 0u);
-    }
     if (!VMOD_STOCK_BOOT_DIAGNOSTIC && VMOD_EXPERIMENTAL_LCD_REFRESH)
         install_vdf_call_hook(api);
 
@@ -3952,7 +4745,7 @@ static void *vmode_worker(void *unused) {
             if (result != SWITCH_RESTART)
                 save_config_mode(api, g_applied_mode);
             __atomic_store_n(&g_active_og_lcd,
-                             (g_applied_mode == VMODE_OG4K || g_applied_mode == VMODE_OG57K) ? 1 : 0,
+                             vmod_is_large_og(g_applied_mode) ? 1 : 0,
                              __ATOMIC_RELEASE);
             pthread_mutex_unlock(&g_state_lock);
         }
@@ -3961,12 +4754,19 @@ static void *vmode_worker(void *unused) {
     }
 
     struct vmod_lcd_refresh_state lcd = {0};
-    struct vmod_og_lifecycle og = {0};
     u32 last_diag_capture = UINT32_MAX;
     struct vmod_dial_setup dial = {0};
     while (!__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE)) {
+        service_og2k_100p(api);
         service_nr(api, 0);
-        service_og2k_320m(api);
+        if (__atomic_exchange_n(&g_pending_sq_toast, 0, __ATOMIC_ACQ_REL))
+            show_toast("Video Mode: reverted to Stock (S&Q)", 4000u);
+        if (__atomic_exchange_n(&g_pending_movie_disp_setup, 0, __ATOMIC_ACQ_REL)) {
+            pthread_mutex_lock(&g_state_lock);
+            int cur_mode = g_applied_mode;
+            pthread_mutex_unlock(&g_state_lock);
+            run_movie_disp_setup_once(api, cur_mode, "still_to_movie");
+        }
         if (__atomic_exchange_n(&g_refresh_menu_filter, 0, __ATOMIC_ACQ_REL)) {
             u64 appfw = pm_find_so_base("appFw.so");
             if (appfw) {
@@ -3984,18 +4784,9 @@ static void *vmode_worker(void *unused) {
             }
         }
         pthread_mutex_lock(&g_state_lock);
-        int initial_cur = g_applied_mode;
-        int initial_target = g_desired_mode;
-        if (!VMOD_STOCK_BOOT_DIAGNOSTIC &&
-            (vmod_is_large_og(initial_cur) || vmod_is_large_og(initial_target))) {
-            pthread_mutex_unlock(&g_state_lock);
-            service_og_lifecycle(api, &og, &lcd, initial_cur, initial_target);
-            continue;
-        }
-        vmod_og_reset(&og);
         int do_wake_reapply = 0;
         if (!VMOD_STOCK_BOOT_DIAGNOSTIC &&
-            g_applied_mode != VMODE_OG4K && g_applied_mode != VMODE_OG57K) {
+            !vmod_is_large_og(g_applied_mode)) {
             u32 event = __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE);
             if (vmod_lcd_pending(&lcd, event)) {
                 char line[96];
@@ -4006,10 +4797,12 @@ static void *vmode_worker(void *unused) {
         }
         while (pilot_pm_is_suspending(g_pm_hub) ||
                (g_desired_mode == g_applied_mode &&
+                ((g_applied_mode == VMODE_OG2K ? __atomic_load_n(&g_og2k_100p_desired, __ATOMIC_ACQUIRE) : OG2K_100P_STOCK) ==
+                 __atomic_load_n(&g_og2k_100p_applied, __ATOMIC_ACQUIRE)) &&
+                !g_og2k_100p_toast &&
                 !__atomic_load_n(&g_refresh_menu_filter, __ATOMIC_ACQUIRE) &&
-                ((g_applied_mode == VMODE_OG2K && g_og2k_320m_desired) ==
-                 __atomic_load_n(&g_og2k_320m_applied, __ATOMIC_ACQUIRE)) &&
-                !g_og2k_320m_toast &&
+                !__atomic_load_n(&g_pending_sq_toast, __ATOMIC_ACQUIRE) &&
+                !__atomic_load_n(&g_pending_movie_disp_setup, __ATOMIC_ACQUIRE) &&
                 (VMOD_STOCK_BOOT_DIAGNOSTIC ||
                  !vmod_lcd_pending(&lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE))))) {
             if (pilot_pm_is_suspending(g_pm_hub)) {
@@ -4027,7 +4820,7 @@ static void *vmode_worker(void *unused) {
             } else {
                 struct timespec ts;
                 clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_nsec += 250000000L; /* 250ms S&Q / deferred-wake monitor */
+                ts.tv_nsec += 250000000L; /* 250ms wake watchdog */
                 if (ts.tv_nsec >= 1000000000L) {
                     ts.tv_sec += 1;
                     ts.tv_nsec -= 1000000000L;
@@ -4045,6 +4838,8 @@ static void *vmode_worker(void *unused) {
                      !vmod_lcd_pending(&lcd, __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE)))) {
                     int active = g_applied_mode;
                     pthread_mutex_unlock(&g_state_lock);
+                    vmod_pb_trace_tick(api);
+                    if (active == VMODE_OG3K) observe_og3k_rec(api);
                     u32 sm = 0, em = 0;
                     if (is_sq_context(api, &sm, &em)) {
                         snprintf(line, sizeof(line), "VMOD_FOREIGN_REVERT sm=%u em=%u active=%d", sm, em, active);
@@ -4094,14 +4889,13 @@ static void *vmode_worker(void *unused) {
         pthread_mutex_unlock(&g_state_lock);
 
         if (do_wake_reapply && target == cur && cur != VMODE_STOCK) {
+            vmod_rec_block_enter();
             if (reapply_mode_after_wake(api, cur))
                 __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+            vmod_rec_block_leave();
             continue;
         }
         if (cur == target)
-            continue;
-
-        if (!VMOD_STOCK_BOOT_DIAGNOSTIC && (vmod_is_large_og(cur) || vmod_is_large_og(target)))
             continue;
 
         if (target != VMODE_STOCK && read_sq_guard(api, NULL, NULL) == VMOD_GUARD_TRANSIENT) {
@@ -4116,6 +4910,7 @@ static void *vmode_worker(void *unused) {
         if (VMOD_STOCK_BOOT_DIAGNOSTIC && (vmod_is_large_og(cur) || vmod_is_large_og(target)))
             diag_rejection = diagnostic_og_readiness(api, target);
         enum SwitchResult result;
+        int rec_blocked = 0;
         if (diag_rejection) {
             snprintf(line, sizeof(line),
                      "VMOD_DIAG_SWITCH result=not_ready target=%d reason=%s config=preserved",
@@ -4124,6 +4919,8 @@ static void *vmode_worker(void *unused) {
             show_toast("Video Mode: enter Movie, wait for live view, then reselect", 4000u);
             result = SWITCH_FAILED;
         } else {
+            vmod_rec_block_enter();
+            rec_blocked = 1;
             usleep(80000); /* Allow native 0x2A7 picker to close before showing 0x260 busy */
             {
                 char busy[128];
@@ -4134,6 +4931,10 @@ static void *vmode_worker(void *unused) {
         }
         if (result == SWITCH_DEFERRED) {
             (void)pilot_ui_hide_busy();
+            if (rec_blocked) {
+                vmod_rec_block_leave();
+                rec_blocked = 0;
+            }
             usleep(100000);
             continue;
         }
@@ -4149,7 +4950,7 @@ static void *vmode_worker(void *unused) {
         if (result == SWITCH_OK && !VMOD_STOCK_BOOT_DIAGNOSTIC)
             save_config_mode(api, g_applied_mode);
         __atomic_store_n(&g_active_og_lcd,
-                         (g_applied_mode == VMODE_OG4K || g_applied_mode == VMODE_OG57K) ? 1 : 0,
+                         vmod_is_large_og(g_applied_mode) ? 1 : 0,
                          __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_state_lock);
 
@@ -4158,6 +4959,10 @@ static void *vmode_worker(void *unused) {
         if (ms < 280L)
             usleep((useconds_t)((280L - ms) * 1000L));
         (void)pilot_ui_hide_busy();
+        if (rec_blocked) {
+            vmod_rec_block_leave();
+            rec_blocked = 0;
+        }
     }
     service_nr(api, 1);
     return 0;
@@ -4182,7 +4987,10 @@ PilotStatus pilot_module_init(const PilotApi *api) {
     int boot_mode = vmod_boot_target(saved, VMOD_STOCK_BOOT_DIAGNOSTIC);
     g_desired_mode = boot_mode;
     g_vmode_options[0].value = boot_mode;
-    __atomic_store_n(&g_native_menu_enabled, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_native_menu_enabled, cfg.native_menu ? 1 : 0, __ATOMIC_RELEASE);
+    g_vmode_options[4].value = cfg.native_menu ? 1 : 0;
+    __atomic_store_n(&g_og2k_100p_desired, cfg.og2k_100p, __ATOMIC_RELEASE);
+    g_vmode_options[1].value = cfg.og2k_100p;
     if (VMOD_STOCK_BOOT_DIAGNOSTIC) {
         char msg[128];
         snprintf(msg, sizeof(msg),
@@ -4212,7 +5020,6 @@ PilotStatus pilot_module_init(const PilotApi *api) {
         pm_emit_log(api, msg);
     }
 
-#if 0
     const PilotUiNativeOptionExt fmt_ext = {
         .struct_size = sizeof(PilotUiNativeOptionExt),
         .group_id = VMOD_NATIVE_FMT_GROUP_ID,
@@ -4229,7 +5036,6 @@ PilotStatus pilot_module_init(const PilotApi *api) {
         update_format_labels(VMODE_STOCK);
         pm_emit_log(api, "VMOD_NATIVE_FMT_EXT ok=1 group=0x22 extra=5");
     }
-#endif
     pthread_mutex_unlock(&g_init_lock);
 
     pthread_t tid;

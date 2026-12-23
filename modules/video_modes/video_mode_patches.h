@@ -3,10 +3,19 @@
 
 #include "pilot_mod_util.h"
 
+typedef struct {
+    uint32_t start_va;
+    uint32_t end_va;
+} VmodCpSpan;
+
 void vmod_patch_begin(const PilotApi *api);
 size_t vmod_patch_checkpoint(void);
 int vmod_patch_rollback(size_t checkpoint);
+int vmod_patch_flush_cp_dcache(const char *phase);
 void vmod_patch_end(void);
+
+int vmod_cp_dcache_flush_spans(const PilotApi *api, const VmodCpSpan *spans, size_t count);
+int vmod_cp_dcache_flush_range(const PilotApi *api, uint32_t start_va, uint32_t end_va);
 
 int vmod_patch_ap(uint64_t address, const uint8_t *after, size_t len, int protection);
 int vmod_patch_avcam(int fd, uint64_t address, const uint8_t *after, size_t len);
