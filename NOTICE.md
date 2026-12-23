@@ -15,6 +15,7 @@ Pilot 与 [FireHydrant](https://github.com/Himpq/FireHydrant) 分仓维护，许
 | xyzhangxin | [Powerful6700](https://github.com/xyzhangxin/sony-a6700-powerful). [Pilot Utils](modules/utils/util_shutter_off.c) draws on Powerful6700's research into how Silent Mode interacts with Shutter Close on Power Off on the A6700. Pilot Utils 的 A6700 关机快门帘功能及其与静音模式的联动参考了 Powerful6700 的研究。 |
 | Mehanna98 | [Project-Wildcard-a6700](https://github.com/Mehanna98/Project-Wildcard-a6700). A6700 Shutter Close on Off research referenced by [Pilot Utils](modules/utils/README.md), and film simulation filter binary presets in [filters/](filters/catalog.json) (GPL-3.0). A6700 关机快门帘研究参考，以及 [filters/](filters/catalog.json) 中的胶片模拟滤镜预设二进制权重来源（GPL-3.0）。 |
 | Aestate | [A7R5-Toolbox](https://github.com/Aestate/A7R5-Toolbox). Auto Subject Recognition function list (`auto.txt`) and A7CR/A7R5 auto-recognition research that helped locate and cross-reference factory scheduling, multi-box grouping, and subject arbitration routines. 自动主体识别移植函数清单（`auto.txt`）与 A7CR/A7R5 自动识别研究，为定位与交叉验证原厂调度、多目标框分组及主体仲裁逻辑提供了重要参考。 |
+| kmod-midori | [CatShare](https://github.com/kmod-midori/CatShare). Open-source Mutual Transfer Alliance (MTA) protocol implementation referenced by [Pilot Share](modules/pilot_share/README.md) for BLE discovery, GATT handshake, and Wi-Fi Direct HTTPS/WebSocket photo transfer. 开源互传联盟（MTA）协议实现，为 [Pilot Share](modules/pilot_share/README.md) 的 BLE 发现、GATT 握手及 Wi-Fi Direct HTTPS/WebSocket 照片直传提供参考。 |
 
 ### Missing a reference?
 
