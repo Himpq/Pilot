@@ -110,13 +110,22 @@ Copy-CleanTree (Join-Path $VendorRoot "tools\vendor\pmca-re") (Join-Path $PilotO
 # patch/ (runtime scripts + prebuilt flasher .so only)
 $patchDst = Join-Path $PilotOutDir "patch"
 New-Item -ItemType Directory -Force -Path $patchDst | Out-Null
-foreach ($f in @("on_camera.py", "on_camera_config.py", "cp_flash.py", "prepare_ap.py", "cpload_run.py", "pilot_ap_flash.so", "pilot_cp_flash.so")) {
+foreach ($f in @("on_camera.py", "on_camera_config.py", "on_camera_profiles.py", "cp_flash.py", "prepare_ap.py", "cpload_run.py", "pilot_ap_flash.so", "pilot_cp_flash.so")) {
     Copy-Item (Join-Path $VendorRoot "patch\$f") (Join-Path $patchDst $f)
 }
 
 # targets/, build/pilot.so, metadata JSONs
-New-Item -ItemType Directory -Force -Path (Join-Path $PilotOutDir "targets\a6700"), (Join-Path $PilotOutDir "build"), (Join-Path $PilotOutDir "modules") | Out-Null
-Copy-Item (Join-Path $VendorRoot "targets\a6700\patch.json") (Join-Path $PilotOutDir "targets\a6700\patch.json")
+New-Item -ItemType Directory -Force -Path (Join-Path $PilotOutDir "build"), (Join-Path $PilotOutDir "modules") | Out-Null
+Get-ChildItem -Path (Join-Path $VendorRoot "targets") -Directory | ForEach-Object {
+    $modelDst = Join-Path $PilotOutDir "targets\$($_.Name)"
+    foreach ($jf in @("patch.json", "pilot.json")) {
+        $srcFile = Join-Path $_.FullName $jf
+        if (Test-Path $srcFile) {
+            New-Item -ItemType Directory -Force -Path $modelDst | Out-Null
+            Copy-Item $srcFile (Join-Path $modelDst $jf)
+        }
+    }
+}
 Copy-Item (Join-Path $VendorRoot "build\pilot.so") (Join-Path $PilotOutDir "build\pilot.so")
 Copy-Item (Join-Path $VendorRoot "community.json") (Join-Path $PilotOutDir "community.json")
 Copy-Item (Join-Path $VendorRoot "models.json") (Join-Path $PilotOutDir "models.json")
@@ -129,6 +138,13 @@ if (Test-Path $wdiExe) {
     New-Item -ItemType Directory -Force -Path $drvOut | Out-Null
     Copy-Item $wdiExe (Join-Path $drvOut "wdi-simple.exe") -Force
 }
+
+Write-Host "[4.5/5] Verifying bundled Python runtime imports..." -ForegroundColor Cyan
+$bundledPy = Join-Path $PyOutDir "python.exe"
+& $bundledPy -I -c "import on_camera, on_camera_config, on_camera_profiles, cp_flash, prepare_ap, cpload_run, pilot_tool.cli; print('Portable runtime imports OK')"
+if ($LASTEXITCODE -ne 0) { throw "Bundled Python runtime import check failed" }
+& $bundledPy -I (Join-Path $PilotOutDir "patch\on_camera.py") --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Bundled on_camera.py --help check failed" }
 
 Write-Host "[5/5] Creating portable zip archive..." -ForegroundColor Cyan
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
