@@ -13,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-PILOT_MODULE_META("sigma_ui", "0.1.0-test.2", "live_ui=1")
+PILOT_MODULE_META("sigma_ui", "0.1.0-test.6", "live_ui=1 playback=1")
 
 #ifdef PILOT_MODEL_A7C2
 __attribute__((visibility("default"), used))
@@ -114,6 +114,7 @@ static void on_opt_mode(PilotUiOption *opt, void *user)
     g_cfg.mode = next;
     pthread_mutex_unlock(&g_cfg_lock);
     if (next != SIGMA_MODE_MENU) {
+        sigma_pb_request_close();
         sigma_menu_close();
         sigma_input_set_menu_open(0, 0u);
     }
@@ -405,15 +406,19 @@ static void *sigma_worker(void *arg)
     for (;;) {
         SigmaInputEvent ev;
         int mode = sigma_input_get_mode();
-        if (mode == SIGMA_MODE_MENU && !sigma_menu_is_open() &&
-            sigma_input_poll_hold_trigger()) {
-            sigma_menu_open();
-            mlogf("SIGMA_MENU open (hold)");
+        if (mode == SIGMA_MODE_MENU && !sigma_menu_is_open() && !sigma_pb_opened()) {
+            int hold = sigma_input_poll_hold_trigger();
+            if (hold == 2) sigma_pb_open();
+            else if (hold == 1) {
+                sigma_menu_open();
+                mlogf("SIGMA_MENU open (hold)");
+            }
         }
         while (sigma_input_pop(&ev)) {
             if (mode == SIGMA_MODE_MENU) {
                 if (sigma_menu_get_sniffer_log())
                     log_event(&ev);
+                if (sigma_pb_opened()) { sigma_pb_event(&ev); continue; }
                 if (!sigma_menu_is_open()) {
                     int trig = sigma_input_get_trigger();
                     uint32_t tap_key = 0u;
@@ -442,6 +447,7 @@ static void *sigma_worker(void *arg)
             sigma_menu_tick();
         }
 
+        sigma_pb_tick();
         uint64_t dropped = sigma_input_dropped_count();
         if (dropped != last_dropped) {
             last_dropped = dropped;

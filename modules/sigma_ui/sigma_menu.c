@@ -479,12 +479,13 @@ void sigma_ui_request_redraw_v1(const char *page_id)
 __attribute__((visibility("default")))
 int sigma_ui_is_open_v1(void)
 {
-    return g_menu.open ? 1 : 0;
+    return g_menu.open || sigma_pb_opened();
 }
 
 __attribute__((visibility("default")))
 void sigma_ui_close_v1(void)
 {
+    sigma_pb_request_close();
     if (g_menu.open)
         sigma_menu_close();
 }

@@ -25,3 +25,7 @@ gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
 gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/test_input_wait.c -ldl -pthread -o "$tmp/input_wait"
 "$tmp/input_wait"
+
+gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/test_playback.c -ldl -pthread -o "$tmp/playback"
+"$tmp/playback"

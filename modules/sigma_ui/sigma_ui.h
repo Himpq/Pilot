@@ -3,6 +3,7 @@
 
 #include "../../patch/pilot.h"
 #include "targets/target.h"
+#include "pilot_a6700_playback_keys.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -98,6 +99,17 @@ void        sigma_menu_set_sniffer_log(int enabled);
 /* sigma_lv_hide.c */
 int         sigma_lv_hide_install(const PilotApi *api);
 void        sigma_lv_set_hidden(int hidden);
+
+/* sigma_playback.c */
+void sigma_pb_init(const PilotApi *api, uintptr_t base);
+int sigma_pb_in_playback(void);
+int sigma_pb_available(void);
+int sigma_pb_opened(void);
+int sigma_pb_exit_key(uint32_t code);
+void sigma_pb_open(void);
+void sigma_pb_event(const SigmaInputEvent *event);
+void sigma_pb_tick(void);
+void sigma_pb_request_close(void);
 
 /* sigma_cam.c */
 void        sigma_cam_init(void);

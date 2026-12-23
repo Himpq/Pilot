@@ -1,0 +1,7 @@
+{
+  "name": "pilot_share",
+  "version": "0.3.8",
+  "requires": ["pilot_sigma_ui.so"],
+  "title": "Pilot Share (CatShare)",
+  "description": "SigmaUI playback camera-to-phone photo sharing via Mutual Transfer Alliance (hold C2 next to the movie record button during playback)"
+}

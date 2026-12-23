@@ -1,9 +1,13 @@
 {
   "name": "sigma_ui",
-  "description": "Custom quick-access Pilot overlay and full-screen Live UI menu (hold Fn / MENU / C3 / AF-ON or tap C1): dynamic module controls, live status descriptions (including SDB), SD Benchmark, EN/ZH i18n, and physical key / dial / touch routing",
-  "version": "0.1.0-test.2",
+  "description": "Playback tools on A6700, custom quick-access Pilot overlay and full-screen Live UI menu (hold Fn / MENU / C3 / AF-ON or tap C1): dynamic module controls, live status descriptions (including SDB), SD Benchmark, and physical key / dial / touch routing",
+  "version": "0.1.0-test.6",
   "abi": 2,
-  "devices": ["a6700"],
+  "devices": ["a6700", "a7c2"],
   "modules": ["pilot_sigma_ui.so"],
+  "artifacts": {
+    "a6700": "pilot_sigma_ui.so",
+    "a7c2": "pilot_sigma_ui_a7c2.so"
+  },
   "requires": ["pilot_menu_ui.so", "pilot_canvas.so"]
 }

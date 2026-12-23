@@ -2,6 +2,38 @@
 
 面向 Sony ILCE-6700（FW 2.00）与 ILCE-7CM2（FW 2.01）的自绘快捷菜单与 Live UI 大菜单模块。
 
+## 回放工具（A6700 FW 2.00）
+
+加载顺序为 `pilot_menu_ui.so`、`pilot_canvas.so`、`pilot_sigma_ui.so`，再加载 `pilot_share.so`。SigmaUI 需启用菜单模式。回放工具只在有插件注册时接管长按。替换启动模块后需重启一次，随后可用 SDB 单独热更新 Share。
+
+- 回放时长按录制键旁的 C2 约 350 ms 打开工具列表。短按 C2 交给原厂处理。
+- 上下键或拨轮选中，右键、中心键或点按进入工具。左键、MENU 或点按标题栏返回上一级，在顶层退出。点按面板外直接退出。
+- Pilot Share 自动搜索附近设备。点按设备只选中，按中心键发送。发送成功后再按中心键，直接关闭菜单回到照片。列表为空时按中心键重新搜索。
+- Fn、C1、C2、AEL、AF-ON 等功能键首次按下只关闭工具。快门和回放键关闭工具并执行原厂操作。
+- 已确认发送的任务在后台继续。重新进入 Share 可以查看当前进度。
+
+### 注册工具
+
+接入接口见 [pilot_sigma_playback.h](../../sdk/pilot_sigma_playback.h)，完整示例见 [Share 页面](../pilot_share/share_ui.h)。
+
+```c
+static const SigmaPbTool tool = {
+    sizeof(SigmaPbTool), "photo_info", "Photo Info",
+    info_enter, info_leave, info_snapshot, info_activate
+};
+
+// 初始化时保存 host，检查注册结果。
+const SigmaPbHost *host = sigma_pb_host();
+if (!host || host->add(&tool) != 0) return -1;
+
+// 模块卸载前调用。
+host->remove(&tool);
+```
+
+工具表及字符串在注册期间保持有效。进入页面时收到当前照片 UID。回调只复制状态或提交后台任务，耗时操作放在模块工作线程中。卸载前先注销，再等待工作线程结束。
+
+`snapshot` 收到强制更新或数据变更时填写完整的 `SigmaPbView` 并返回 1，其余时间返回 0。列表最多 16 行，每屏 5 行。进度页每 150 ms 检查一次更新，仅重绘阶段、进度和字节数。选择列表项时 `activate` 收到从 0 开始的序号，空列表确认时收到 -1。
+
 ## 核心功能
 
 1. **双层自绘菜单**

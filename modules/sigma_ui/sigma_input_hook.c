@@ -51,6 +51,7 @@ static int                g_hold_state = HOLD_IDLE;
 static void              *g_held_msg = NULL;
 static void              *g_replay_msg = NULL;
 static uint64_t           g_hold_start_ms = 0;
+static int                g_hold_playback;
 static uint32_t           g_hold_key = 0;
 
 static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -322,8 +323,25 @@ static void trigger_key_info(int trig, uint32_t *key_out, int *is_hold_out)
     if (is_hold_out) *is_hold_out = hold;
 }
 
+int sigma_pb_exit_key(uint32_t code)
+{
+    switch (code) {
+    case SIGMA_KEY_FN:
+    case SIGMA_KEY_C1:
+    case SIGMA_KEY_C2:
+    case PILOT_A6700_PLAYBACK_C2:
+    case SIGMA_KEY_AEL:
+    case SIGMA_KEY_AF_ON:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
 {
+    /* Owned by the app input queue, including the release after the panel closes. */
+    static uint32_t exit_key;
     for (;;) {
         if (queue == SIGMA_APP_INPUT_QUEUE && message) {
             if (g_replay_msg) {
@@ -375,6 +393,12 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                     push = 1;
                 } else if (mode == SIGMA_MODE_MENU) {
                     int menu_open = __atomic_load_n(&g_menu_open, __ATOMIC_ACQUIRE);
+                    if (exit_key && words[0] == exit_key && g_free_msg) {
+                        if (!words[2]) exit_key = 0;
+                        (void)g_free_msg(queue, *message);
+                        *message = NULL;
+                        continue;
+                    }
                     if (!menu_open) {
                         uint32_t sw_rel = __atomic_load_n(&g_swallow_release_key, __ATOMIC_ACQUIRE);
                         uint32_t trig_key = 0u;
@@ -382,6 +406,13 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                         trigger_key_info(__atomic_load_n(&g_trigger_mode, __ATOMIC_ACQUIRE),
                                          &trig_key, &is_hold);
 
+                        int pb = 0;
+                        if (words[0] == PILOT_A6700_PLAYBACK_C2) {
+                            int pending = __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE);
+                            pb = pending != HOLD_IDLE ? __atomic_load_n(&g_hold_playback, __ATOMIC_ACQUIRE)
+                                                      : words[2] == 1u && sigma_pb_available();
+                            if (pb) { trig_key = PILOT_A6700_PLAYBACK_C2; is_hold = 1; }
+                        }
                         if (is_hold && words[0] == trig_key) {
                             if (words[2] == 1u) {
                                 int hs = __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE);
@@ -390,6 +421,7 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                                         (void)g_free_msg(queue, g_held_msg);
                                         g_held_msg = NULL;
                                     }
+                                    __atomic_store_n(&g_hold_playback, pb, __ATOMIC_RELEASE);
                                     g_held_msg = *message;
                                     __atomic_store_n(&g_hold_key, trig_key, __ATOMIC_RELEASE);
                                     __atomic_store_n(&g_hold_start_ms, now_ms(), __ATOMIC_RELEASE);
@@ -466,7 +498,12 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                             }
                             return result;
                         }
-                        if (words[0] == SIGMA_KEY_SHUTTER_HALF && words[2] == 1u) {
+                        if (sigma_pb_opened() && sigma_pb_exit_key(words[0]) && g_free_msg) {
+                            swallow = 1;
+                            push = words[2] == 1u;
+                            if (push) exit_key = words[0];
+                        } else if ((words[0] == SIGMA_KEY_SHUTTER_HALF || (words[0] == SIGMA_KEY_SHUTTER_FULL && sigma_pb_opened()) ||
+                             (words[0] == SIGMA_KEY_PLAYBACK && sigma_pb_opened())) && words[2] == 1u) {
                             /* Half-press shutter immediately exits SigmaUI back to LiveView
                              * and passes S1 straight through so AF locks with zero delay. */
                             __atomic_store_n(&g_menu_open, 0, __ATOMIC_RELEASE);
@@ -603,6 +640,7 @@ int sigma_input_install(const PilotApi *api, uintptr_t *next_fn_out)
 
     /* Chain safely over whatever is currently in GOT (e.g. pilot_canvas observe_input
      * or raw osal_rcv_msg_tmo). */
+    sigma_pb_init(api, base);
     uintptr_t cur = chain_got_slot(api, base + SIGMA_APP_INPUT_RECEIVE_GOT,
                                    (void *)sigma_receive_hook,
                                    (void **)&g_next_receive);
@@ -678,7 +716,7 @@ int sigma_input_poll_hold_trigger(void)
                 uint32_t hk = __atomic_load_n(&g_hold_key, __ATOMIC_ACQUIRE);
                 __atomic_store_n(&g_menu_open, 1, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_swallow_release_key, hk, __ATOMIC_RELEASE);
-                return 1;
+                return __atomic_load_n(&g_hold_playback, __ATOMIC_ACQUIRE) ? 2 : 1;
             }
         }
     }
@@ -718,6 +756,8 @@ const char *sigma_key_name(uint32_t code, uint8_t source)
         default: return "WRAP";
         }
     }
+    if (code == PILOT_A6700_PLAYBACK_C2 && sigma_pb_in_playback())
+        return "PB_C2";
     switch (code) {
     case SIGMA_KEY_POWER_OFF:    return "PWR_OFF";
     case SIGMA_KEY_UP:           return "UP";
@@ -733,7 +773,7 @@ const char *sigma_key_name(uint32_t code, uint8_t source)
     case SIGMA_KEY_AEL:          return "AEL";
     case SIGMA_KEY_SHUTTER_HALF: return "S1_HALF";
     case SIGMA_KEY_C1:           return "C1";
-    case SIGMA_KEY_C2:           return "C2_REC";
+    case SIGMA_KEY_C2:           return "C2";
     case SIGMA_KEY_FN:           return "FN";
     case SIGMA_KEY_DELETE:       return "DEL_C3";
     case SIGMA_KEY_AF_ON:        return "AF_ON";

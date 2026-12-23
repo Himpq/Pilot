@@ -695,6 +695,16 @@ static inline int pilot_wifi_run_iw(const char *arguments)
     return 0;
 }
 
+#define PILOT_WIFI_BRCM_WL_BIN       "/usr/bin/wl"
+
+/* Return 1 if Broadcom's wl CLI is available on this target. */
+static inline int pilot_wifi_brcm_available(void)
+{
+    return access(PILOT_WIFI_BRCM_WL_BIN, X_OK) == 0;
+}
+
+/* Set Wi-Fi regulatory domain (e.g. "CN", "US") via iw + Broadcom wl firmware country.
+ * Must be called before wpa_supplicant associates (wl country resets active STA). */
 static inline int pilot_wifi_set_regdom(const char *country)
 {
     if (!pilot_wifi_is_country_code(country))
@@ -703,15 +713,14 @@ static inline int pilot_wifi_set_regdom(const char *country)
     int n = snprintf(arguments, sizeof(arguments), "reg set %s", country);
     if (n <= 0 || (size_t)n >= sizeof(arguments))
         return -1;
-    return pilot_wifi_run_iw(arguments) ? 0 : -1;
-}
-
-#define PILOT_WIFI_BRCM_WL_BIN       "/usr/bin/wl"
-
-/* Return 1 if Broadcom's wl CLI is available on this target. */
-static inline int pilot_wifi_brcm_available(void)
-{
-    return access(PILOT_WIFI_BRCM_WL_BIN, X_OK) == 0;
+    int ok = pilot_wifi_run_iw(arguments);
+    if (pilot_wifi_brcm_available()) {
+        char wl_cmd[128];
+        int wn = snprintf(wl_cmd, sizeof(wl_cmd), "%s -i %s country %s >/dev/null 2>&1",
+                          PILOT_WIFI_BRCM_WL_BIN, PILOT_WIFI_DEFAULT_IFACE, country);
+        if (wn > 0 && (size_t)wn < sizeof(wl_cmd) && system(wl_cmd) != 0) {}
+    }
+    return ok ? 0 : -1;
 }
 
 /* Read an integer iovar via /usr/bin/wl (avoids system()/ECHILD false failures).
