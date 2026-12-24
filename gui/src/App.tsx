@@ -33,6 +33,7 @@ import {
   toggleModule,
 } from "./api";
 import { type Lang, MESSAGES, loadInitialLang } from "./i18n";
+import { catalogText } from "./catalogI18n";
 import {
   type CompatCheckResult,
   type CompatIssue,
@@ -78,12 +79,12 @@ const APP_VERSION = "0.1.6";
 const PILOT_REPO_URL = "https://github.com/Himpq/Pilot";
 
 const BUILD_STACK = [
-  { name: "Tauri v2", desc: "Desktop application shell & WebView2 runtime", url: "https://tauri.app" },
-  { name: "React 19 + TypeScript + Vite", desc: "Frontend user interface", url: "https://react.dev" },
-  { name: "Rust", desc: "Native Win32 disk/USB scanning, SHA-256 & process bridge", url: "https://www.rust-lang.org" },
-  { name: "Python 3.13 Embeddable", desc: "Portable runtime for official Pilot flash toolchain", url: "https://www.python.org" },
-  { name: "Sony-PMCA-RE + pyusb + libusb", desc: "USB MSC / service mode authentication & Jiritsu transport", url: "https://github.com/ma1co/Sony-PMCA-RE" },
-  { name: "libwdi", desc: "Built-in Windows WinUSB driver installer (LGPL)", url: "https://github.com/pbatard/libwdi" },
+  { name: "Tauri v2", desc: "Desktop application shell & WebView2 runtime", descDe: "Desktop-Framework und WebView2-Laufzeitumgebung", url: "https://tauri.app" },
+  { name: "React 18 + TypeScript + Vite", desc: "Frontend user interface", descDe: "Benutzeroberfläche", url: "https://react.dev" },
+  { name: "Rust", desc: "Native Win32 disk/USB scanning, SHA-256 & process bridge", descDe: "Native Win32-Datenträger- und USB-Erkennung, SHA-256 und Prozessschnittstelle", url: "https://www.rust-lang.org" },
+  { name: "Python 3.13 Embeddable", desc: "Portable runtime for official Pilot flash toolchain", descDe: "Portable Python-Laufzeitumgebung für die offiziellen Pilot-Schreibwerkzeuge", url: "https://www.python.org" },
+  { name: "Sony-PMCA-RE + pyusb + libusb", desc: "USB MSC / service mode authentication & Jiritsu transport", descDe: "USB-Massenspeicher-/Service-Modus-Authentifizierung und Jiritsu-Transport", url: "https://github.com/ma1co/Sony-PMCA-RE" },
+  { name: "libwdi", desc: "Built-in Windows WinUSB driver installer (LGPL)", descDe: "Integriertes Installationsprogramm für Windows-WinUSB-Treiber (LGPL)", url: "https://github.com/pbatard/libwdi" },
 ];
 
 function fmtSize(bytes: number): string {
@@ -121,7 +122,7 @@ function FilterCompare({
   labelRight,
   photographer,
   license,
-  chinese = false,
+  lang = "en",
   showLabels = false,
   onZoom,
 }: {
@@ -131,14 +132,15 @@ function FilterCompare({
   labelRight: string;
   photographer?: string;
   license?: string;
-  chinese?: boolean;
+  lang?: Lang;
   showLabels?: boolean;
   onZoom?: () => void;
 }) {
   const creditName = photographer?.trim().replace(/^[@©\s]+/, "");
+  const t = MESSAGES[lang];
   const creditTitle = [
-    (chinese ? "摄影师：" : "Photographer: ") + creditName,
-    license?.trim() && (chinese ? "授权：" : "License: ") + license.trim(),
+    t.filterPhotographer + creditName,
+    license?.trim() && t.filterLicense + license.trim(),
   ].filter(Boolean).join("\n");
   const [pct, setPct] = useState(50);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -207,7 +209,7 @@ function FilterCompare({
         }
       }}
     >
-      <img className="compare-img" src={beforeSrc} alt={`${alt} (Stock)`} />
+      <img className="compare-img" src={beforeSrc} alt={`${alt} (${t.filterStock})`} />
       <img
         className="compare-img"
         src={afterSrc}
@@ -215,13 +217,13 @@ function FilterCompare({
         style={{ clipPath: `inset(0 0 0 ${pct}%)` }}
       />
       <div className="compare-divider" style={{ left: `${pct}%` }}>
-        <div className="compare-handle" title="Drag to compare">
+        <div className="compare-handle" title={t.filterDragCompare}>
           ↔
         </div>
       </div>
       {showLabels && (
         <>
-          <span className="compare-label left">Stock</span>
+          <span className="compare-label left">{t.filterStock}</span>
           <span className="compare-label right">{labelRight}</span>
         </>
       )}
@@ -1206,7 +1208,7 @@ export function App() {
   };
 
   return (
-    <div className="shell">
+    <div className="shell" lang={lang}>
       {/* Left navigation */}
       <aside className="nav">
         <div className="nav-brand">
@@ -1310,7 +1312,7 @@ export function App() {
             onClick={() => setPage("settings")}
           >
             <span>{t.navSettings}</span>
-            <span className="nav-pill">
+            <span className="nav-pill nav-version">
               {guiUpdate?.hasUpdate ? t.updateBadge : `v${APP_VERSION}`}
             </span>
           </button>
@@ -1714,12 +1716,15 @@ export function App() {
                     const list = (catalog?.officialModules ?? []).filter((m) => {
                       if (!isOfficialModelSupported(m, selectedModelId)) return false;
                       const zh = m.i18n?.["zh-CN"];
+                      const de = m.i18n?.de;
                       const hay = [
                         m.name,
                         m.id,
                         m.description,
                         zh?.name ?? "",
                         zh?.description ?? "",
+                        de?.name ?? "",
+                        catalogText(m.description, "de", de?.description),
                         ...m.modules,
                       ]
                         .join(" ")
@@ -1740,10 +1745,10 @@ export function App() {
                       const verState = resolveModuleVersionState(m, localItem);
                       const upToDate = verState.status === "up_to_date";
                       const updateAvail = verState.status === "update_available";
-                      const loc = lang === "zh-CN" ? m.i18n?.["zh-CN"] : undefined;
+                      const loc = m.i18n?.[lang];
                       const displayName = loc?.name || m.name;
                       const preview = m.previewUrl || modulePreviews[m.id];
-                      const displayDesc = loc?.description || m.description;
+                      const displayDesc = catalogText(m.description, lang, loc?.description);
                       return (
                         <div className="comm-row" key={m.id}>
                           <div style={{ display: "flex", gap: 12, minWidth: 0, alignItems: "flex-start" }}>
@@ -1907,6 +1912,8 @@ export function App() {
                         m.name.toLowerCase().includes(q) ||
                         m.author.toLowerCase().includes(q) ||
                         m.description.toLowerCase().includes(q) ||
+                        catalogText(m.description, "de").toLowerCase().includes(q) ||
+                        catalogText(m.notes ?? "", "de").toLowerCase().includes(q) ||
                         m.models.some((x) => x.toLowerCase().includes(q))
                     );
                     if (list.length === 0) {
@@ -1930,17 +1937,17 @@ export function App() {
                             <div className="comm-title">
                               <strong>{m.name}</strong>
                               <span className="tag muted">@{m.author}</span>
-                              {m.status && <span className="tag warn">{m.status}</span>}
+                              {m.status && <span className="tag warn">{catalogText(m.status, lang)}</span>}
                               {upToDate ? (
                                 <span className="tag ok">{t.tagUpToDate}</span>
                               ) : installed ? (
                                 <span className="tag warn">{t.tagUpdateAvail}</span>
                               ) : null}
                             </div>
-                            <div className="comm-desc">{m.description}</div>
+                            <div className="comm-desc">{catalogText(m.description, lang)}</div>
                             {m.notes && (
                               <div className="comm-desc" style={{ color: "var(--warn)" }}>
-                                {t.labelNote}: {m.notes}
+                                {t.labelNote}: {catalogText(m.notes, lang)}
                               </div>
                             )}
                             <div className="comm-meta mono">
@@ -2040,7 +2047,8 @@ export function App() {
                         p.name.toLowerCase().includes(q) ||
                         p.camera.toLowerCase().includes(q) ||
                         p.author.toLowerCase().includes(q) ||
-                        p.description.toLowerCase().includes(q)
+                        p.description.toLowerCase().includes(q) ||
+                        catalogText(p.description, "de").toLowerCase().includes(q)
                     );
                     if (list.length === 0) {
                       return <div className="info-row muted">{t.noPortsMatch}</div>;
@@ -2051,9 +2059,9 @@ export function App() {
                           <div className="comm-title">
                             <strong>{p.name}</strong>
                             <span className="tag muted">@{p.author}</span>
-                            {p.status && <span className="tag warn">{p.status}</span>}
+                            {p.status && <span className="tag warn">{catalogText(p.status, lang)}</span>}
                           </div>
-                          <div className="comm-desc">{p.description}</div>
+                          <div className="comm-desc">{catalogText(p.description, lang)}</div>
                           <div className="comm-meta mono">
                             <span>{p.camera}</span>
                             <span>FW: {p.firmware.join(", ")}</span>
@@ -2093,7 +2101,7 @@ export function App() {
                       <button key={String(featured)} type="button" aria-pressed={featuredMode === featured}
                         className={featuredMode === featured ? "seg-tab active" : "seg-tab"}
                         onClick={() => setFeaturedMode(featured)}>
-                        {lang === "zh-CN" ? (featured ? "特色预览" : "统一对比") : (featured ? "Featured" : "Compare")}
+                        {featured ? t.filterFeatured : t.filterCompare}
                       </button>
                     ))}
                   </div>
@@ -2105,14 +2113,14 @@ export function App() {
                 <div className="seg-tabs" style={{ flexWrap: "wrap" }}>
                   <button type="button" className={series === "" ? "seg-tab active" : "seg-tab"}
                     aria-pressed={series === ""} onClick={() => setSeries("")}>
-                    {lang === "zh-CN" ? "全部" : "All"} · {filterCatalog?.filters.length}
+                    {t.filterAll} · {filterCatalog?.filters.length}
                   </button>
                   {Array.from(seriesCounts, ([key, count]) => {
                     const value = key || " ";
                     return <button key={value} type="button" aria-pressed={series === value}
                       className={series === value ? "seg-tab active" : "seg-tab"}
                       onClick={() => setSeries(value)}>
-                      {key || (lang === "zh-CN" ? "其他" : "Other")} · {count}
+                      {key || t.filterOther} · {count}
                     </button>;
                   })}
                 </div>
@@ -2133,6 +2141,7 @@ export function App() {
                 const list = (filterCatalog?.filters ?? []).filter((f) => {
                   if (series && series !== (f.series?.trim() || " ")) return false;
                   const zh = f.i18n?.["zh-CN"];
+                  const de = f.i18n?.de;
                   const hay = [
                     f.name,
                     f.id,
@@ -2140,8 +2149,11 @@ export function App() {
                     f.description,
                     zh?.name ?? "",
                     zh?.description ?? "",
+                    de?.name ?? "",
+                    catalogText(f.description, "de", de?.description),
                     f.series ?? "",
                     ...f.tags,
+                    ...f.tags.map((tag) => catalogText(tag, "de")),
                   ]
                     .join(" ")
                     .toLowerCase();
@@ -2157,9 +2169,9 @@ export function App() {
                 return (
                   <div className="filter-grid">
                     {list.map((f) => {
-                      const loc = lang === "zh-CN" ? f.i18n?.["zh-CN"] : undefined;
+                      const loc = f.i18n?.[lang];
                       const displayName = loc?.name || f.name;
-                      const displayDesc = loc?.description || f.description;
+                      const displayDesc = catalogText(f.description, lang, loc?.description);
                       const isInstalled = installedFilters.some((x) => x.name === f.name);
                       const isBusy = filterBusyId === f.id;
                       const pair = previewPair(f);
@@ -2174,7 +2186,7 @@ export function App() {
                               labelRight={f.name}
                               photographer={pair.photographer}
                               license={pair.license}
-                              chinese={lang === "zh-CN"}
+                              lang={lang}
                               onZoom={
                                 pair.afterDataUrl
                                   ? () => setZoomedFilter(f)
@@ -2194,7 +2206,7 @@ export function App() {
                                 <span className="filter-card-author" title={byline}>{byline}</span>
                               )}
                               {typeof f.downloadCount === "number" && (
-                                <span className="filter-card-author" style={{ marginLeft: "auto" }}>
+                                <span className="filter-card-count">
                                   {t.filterDownloads(f.downloadCount)}
                                 </span>
                               )}
@@ -2205,7 +2217,7 @@ export function App() {
                             <div className="filter-card-tags">
                               {f.tags.slice(0, 2).map((tg) => (
                                 <span className="tag muted" key={tg}>
-                                  {tg}
+                                  {catalogText(tg, lang)}
                                 </span>
                               ))}
                             </div>
@@ -2249,9 +2261,7 @@ export function App() {
               <div className="lightbox-head">
                 <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                   <strong>
-                    {(lang === "zh-CN"
-                      ? zoomedFilter.i18n?.["zh-CN"]?.name
-                      : undefined) || zoomedFilter.name}
+                    {zoomedFilter.i18n?.[lang]?.name || zoomedFilter.name}
                   </strong>
                   {zoomedFilter.author && (
                     <span className="muted" style={{ fontSize: 12 }}>
@@ -2279,7 +2289,7 @@ export function App() {
                   labelRight={zoomedFilter.name}
                   photographer={previewPair(zoomedFilter).photographer}
                   license={previewPair(zoomedFilter).license}
-                  chinese={lang === "zh-CN"}
+                  lang={lang}
                   showLabels
                 />
               </div>
@@ -2505,7 +2515,7 @@ export function App() {
           <>
             <header className="page-header">
               <div className="page-title">
-                {t.navPilotDso}
+                {lang === "de" ? "Pilot-Kernkomponente" : t.navPilotDso}
                 {apResult && (
                   <span className={`tag ${apBadge.cls}`} style={{ marginLeft: 8 }}>
                     {apBadge.text}
@@ -2779,6 +2789,12 @@ export function App() {
                     >
                       English
                     </button>
+                    <button
+                      className={`seg-tab ${lang === "de" ? "active" : ""}`}
+                      onClick={() => changeLang("de")}
+                    >
+                      Deutsch
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2848,7 +2864,7 @@ export function App() {
                   <div className="info-row" key={item.name}>
                     <div>
                       <div>{item.name}</div>
-                      <div className="info-sub">{item.desc}</div>
+                      <div className="info-sub">{lang === "de" ? item.descDe : item.desc}</div>
                     </div>
                     <button className="btn ghost" onClick={() => openUrl(item.url)}>
                       Link
