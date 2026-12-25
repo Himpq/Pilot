@@ -48,3 +48,12 @@ echo "SDB host startup gate: ${#SCENARIOS[@]}/${#SCENARIOS[@]} passed"
     "$MODULE_DIR/tests/test_wifi_adapter.c" \
     -pthread -ldl -o "$TMP/test_wifi_adapter"
 "$TMP/test_wifi_adapter"
+
+"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror \
+    -DPILOT_MODEL_A7C2 \
+    -I"$ROOT/sdk" -I"$ROOT/patch" -I"$ROOT/modules/menu_ui" \
+    -I"$ROOT/tools/runtime" -I"$MODULE_DIR" \
+    "$MODULE_DIR/tests/test_sdb_restart.c" \
+    "$ROOT/tools/runtime/pilot_sha256.c" \
+    -Wl,--wrap=pthread_create -pthread -ldl -o "$TMP/test_sdb_restart"
+"$TMP/test_sdb_restart"

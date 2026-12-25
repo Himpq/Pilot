@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -73,8 +74,10 @@ static int g_conf_loaded = 0;
 static int g_conf_ready = 0;
 static const PilotApi *g_api = NULL;
 static void sdb_do_reboot(void);
+static void sdb_request_restart(void);
+static volatile int g_restart_in_progress = 0;
 
-static PilotUiOption g_sdb_options[5];
+static PilotUiOption g_sdb_options[6];
 static const char *const k_wifi_mode_choices[] = {
     "Default", "Force wifi.conf", "System Wi-Fi only"
 };
@@ -86,6 +89,7 @@ static const PilotUiOptionText k_sdb_option_text_en[] = {
     {"Debug Exec", NULL, NULL, NULL, 0},
     {"Remote Reboot", NULL, NULL, NULL, 0},
     {"WiFi Configuration", k_wifi_mode_choices, NULL, NULL, 0},
+    {"Restart SDB", NULL, "Restart now", NULL, 0},
     {"Restart Camera", NULL, "Restart now", NULL, 0},
 };
 static const PilotUiOptionText k_sdb_option_text_zh[] = {
@@ -93,11 +97,12 @@ static const PilotUiOptionText k_sdb_option_text_zh[] = {
     {"调试模块执行", NULL, NULL, NULL, 0},
     {"远程重启", NULL, NULL, NULL, 0},
     {"WiFi 配置", k_wifi_mode_choices_zh, NULL, NULL, 0},
+    {"重启 SDB", NULL, "立即重启", NULL, 0},
     {"重启相机", NULL, "立即重启", NULL, 0},
 };
 static const PilotUiLangTexts k_sdb_langs[] = {
-    {"en", k_sdb_option_text_en, 5},
-    {"zh", k_sdb_option_text_zh, 5},
+    {"en", k_sdb_option_text_en, 6},
+    {"zh", k_sdb_option_text_zh, 6},
 };
 
 static void sdb_save_config(void)
@@ -131,6 +136,9 @@ static void sdb_option_changed(PilotUiOption *option, void *user)
     } else if (option == &g_sdb_options[3]) {
         g_wifi_mode = option->value;
     } else if (option == &g_sdb_options[4]) {
+        sdb_request_restart();
+        return;
+    } else if (option == &g_sdb_options[5]) {
         if (!g_allow_reboot)
             return;
         sdb_do_reboot();
@@ -156,11 +164,14 @@ static void sdb_register_ui_options(void)
         .value = g_wifi_mode, .choices = k_wifi_mode_choices,
         .choice_count = 3, .on_change = sdb_option_changed};
     g_sdb_options[4] = (PilotUiOption){
+        .label = "Restart SDB", .kind = PILOT_UI_OPT_ACTION,
+        .action_text = "Restart now", .on_change = sdb_option_changed};
+    g_sdb_options[5] = (PilotUiOption){
         .label = "Restart Camera", .kind = PILOT_UI_OPT_ACTION,
         .action_text = "Restart now", .on_change = sdb_option_changed};
     PilotUiMenuSpec spec = {
         .struct_size = sizeof(spec), .options = g_sdb_options,
-        .option_count = 5, .langs = k_sdb_langs, .lang_count = 2};
+        .option_count = 6, .langs = k_sdb_langs, .lang_count = 2};
     (void)pilot_ui_register_menu("pilot_sdb.so", &spec);
 }
 
@@ -950,6 +961,28 @@ static pthread_mutex_t g_sdb_mem_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_exec_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_cli_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_cli_active = 0;
+static int g_cli_slots[SDB_MAX_CLIENTS] = {-1, -1, -1, -1};
+static volatile int g_service_stop = 0;
+static unsigned g_service_thread_mask = 0;
+static pthread_t g_monitor_thread;
+static pthread_t g_tcp_thread;
+static pthread_t g_discover_thread;
+static pthread_mutex_t g_service_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int sdb_service_stopping(void)
+{
+    return __atomic_load_n(&g_service_stop, __ATOMIC_ACQUIRE) != 0;
+}
+
+/* Stay responsive to the restart action while sleeping between polls. */
+static void sdb_service_sleep_ms(int ms)
+{
+    while (ms > 0 && !sdb_service_stopping()) {
+        int chunk = ms > 100 ? 100 : ms;
+        usleep((useconds_t)chunk * 1000u);
+        ms -= chunk;
+    }
+}
 
 static void ensure_wifi_awake(int64_t now_s)
 {
@@ -1048,15 +1081,17 @@ static void *monitor(void *arg)
 {
     (void)arg;
     if (!g_conf_ready || !g_token[0]) return NULL;
-    sleep(5);
+    sdb_service_sleep_ms(5000);
     char previous[128] = "", text[128];
     for (;;) {
+        if (sdb_service_stopping()) break;
         if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) {
-            sleep(2);
+            sdb_service_sleep_ms(2000);
             continue;
         }
         if (__atomic_exchange_n(&g_resume_pending, 0, __ATOMIC_ACQ_REL)) {
-            sleep(3);
+            sdb_service_sleep_ms(3000);
+            if (sdb_service_stopping()) break;
             if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE))
                 continue;
         }
@@ -1065,7 +1100,7 @@ static void *monitor(void *arg)
             pilot_ui_set_module_desc("pilot_sdb.so", text) == PILOT_STATUS_OK) {
             snprintf(previous, sizeof(previous), "%s", text);
         }
-        sleep(3);
+        sdb_service_sleep_ms(3000);
     }
     return NULL;
 }
@@ -2130,15 +2165,22 @@ static void *sdb_discover_server(void *arg)
     }
 
     char buf[256];
-    for (;;) {
+    while (!sdb_service_stopping()) {
+        struct pollfd pfd = {.fd = srv, .events = POLLIN};
+        int ready = poll(&pfd, 1, 200);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) continue;
+        if (sdb_service_stopping()) break;
         struct sockaddr_in peer;
         socklen_t plen = sizeof(peer);
         ssize_t n = recvfrom(srv, buf, sizeof(buf) - 1, 0,
                              (struct sockaddr *)&peer, &plen);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
-            sleep(1);
-            continue;
+            break;
         }
         buf[n] = 0;
         if (strncmp(buf, "SDB_DISCOVER", 12) != 0) continue;
@@ -2158,27 +2200,42 @@ static void *sdb_discover_server(void *arg)
             sendto(srv, reply, (size_t)rn, 0, (struct sockaddr *)&peer, plen);
         }
     }
+    close(srv);
     return NULL;
 }
 
 struct sdb_client_ctx {
     int fd;
+    int slot;
 };
 
 static void *sdb_client_thread(void *arg)
 {
     struct sdb_client_ctx *ctx = (struct sdb_client_ctx *)arg;
     int cli = ctx->fd;
+    int slot = ctx->slot;
     free(ctx);
 
     handle_sdb_client(cli);
     close(cli);
 
     pthread_mutex_lock(&g_cli_lock);
+    if (slot >= 0 && slot < SDB_MAX_CLIENTS && g_cli_slots[slot] == cli)
+        g_cli_slots[slot] = -1;
     if (g_cli_active > 0)
         --g_cli_active;
     pthread_mutex_unlock(&g_cli_lock);
     return NULL;
+}
+
+static void sdb_disconnect_clients(void)
+{
+    pthread_mutex_lock(&g_cli_lock);
+    for (int i = 0; i < SDB_MAX_CLIENTS; ++i) {
+        if (g_cli_slots[i] >= 0)
+            shutdown(g_cli_slots[i], SHUT_RDWR);
+    }
+    pthread_mutex_unlock(&g_cli_lock);
 }
 
 static void *sdb_server(void *arg)
@@ -2199,60 +2256,257 @@ static void *sdb_server(void *arg)
         close(srv);
         return NULL;
     }
-    for (;;) {
+    /* Non-blocking accept avoids a join race if a connection disappears
+     * between poll() and accept() while a restart is pending. */
+    int flags = fcntl(srv, F_GETFL, 0);
+    if (flags >= 0)
+        (void)fcntl(srv, F_SETFL, flags | O_NONBLOCK);
+    while (!sdb_service_stopping()) {
+        struct pollfd pfd = {.fd = srv, .events = POLLIN};
+        int ready = poll(&pfd, 1, 200);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) continue;
+        if (sdb_service_stopping()) break;
         int cli = accept(srv, NULL, NULL);
         if (cli < 0) {
             if (errno == EINTR) continue;
-            sleep(1);
+            if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            usleep(100000);
             continue;
         }
         pilot_wifi_tune_tcp_socket(cli, SDB_TCP_BUF_SIZE, 1);
         pilot_wifi_set_tcp_keepalive(cli, 10, 3, 3);
 
         pthread_mutex_lock(&g_cli_lock);
-        if (g_cli_active >= SDB_MAX_CLIENTS) {
+        int slot = -1;
+        for (int i = 0; i < SDB_MAX_CLIENTS; ++i) {
+            if (g_cli_slots[i] < 0) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0 || g_cli_active >= SDB_MAX_CLIENTS) {
             pthread_mutex_unlock(&g_cli_lock);
             set_socket_timeouts(cli, 1);
             send_err(cli, "busy");
             close(cli);
             continue;
         }
+        g_cli_slots[slot] = cli;
         ++g_cli_active;
         pthread_mutex_unlock(&g_cli_lock);
 
         struct sdb_client_ctx *ctx = (struct sdb_client_ctx *)malloc(sizeof(*ctx));
         if (!ctx) {
             pthread_mutex_lock(&g_cli_lock);
+            if (g_cli_slots[slot] == cli)
+                g_cli_slots[slot] = -1;
             if (g_cli_active > 0) --g_cli_active;
             pthread_mutex_unlock(&g_cli_lock);
             close(cli);
             continue;
         }
         ctx->fd = cli;
+        ctx->slot = slot;
         pthread_t th;
         if (pthread_create(&th, NULL, sdb_client_thread, ctx) == 0) {
             pthread_detach(th);
         } else {
             free(ctx);
             pthread_mutex_lock(&g_cli_lock);
+            if (g_cli_slots[slot] == cli)
+                g_cli_slots[slot] = -1;
             if (g_cli_active > 0) --g_cli_active;
             pthread_mutex_unlock(&g_cli_lock);
             close(cli);
         }
     }
+    close(srv);
     return NULL;
+}
+
+static int sdb_start_services(const PilotApi *api)
+{
+    unsigned mask = 0u;
+    __atomic_store_n(&g_service_stop, 0, __ATOMIC_RELEASE);
+    if (pthread_create(&g_monitor_thread, NULL, monitor, (void *)api) == 0)
+        mask |= 1u;
+    if (pthread_create(&g_tcp_thread, NULL, sdb_server, (void *)api) == 0)
+        mask |= 2u;
+    if (pthread_create(&g_discover_thread, NULL, sdb_discover_server, (void *)api) == 0)
+        mask |= 4u;
+    if (mask != 7u) {
+        __atomic_store_n(&g_service_stop, 1, __ATOMIC_RELEASE);
+        if (mask & 1u) pthread_join(g_monitor_thread, NULL);
+        if (mask & 2u) pthread_join(g_tcp_thread, NULL);
+        if (mask & 4u) pthread_join(g_discover_thread, NULL);
+        mask = 0u;
+    }
+    g_service_thread_mask = mask;
+    return mask == 7u;
+}
+
+static void sdb_join_services(void)
+{
+    unsigned mask = g_service_thread_mask;
+    g_service_thread_mask = 0u;
+    if (mask & 1u) pthread_join(g_monitor_thread, NULL);
+    if (mask & 2u) pthread_join(g_tcp_thread, NULL);
+    if (mask & 4u) pthread_join(g_discover_thread, NULL);
+}
+
+static void sdb_stop_services(void)
+{
+    __atomic_store_n(&g_service_stop, 1, __ATOMIC_RELEASE);
+    sdb_disconnect_clients();
+    sdb_join_services();
+}
+
+struct sdb_config_backup {
+    char ssid[sizeof(g_ssid)];
+    char psk[sizeof(g_psk)];
+    char token[sizeof(g_token)];
+    char country[sizeof(g_country)];
+    int allow_shell;
+    int allow_exec;
+    int allow_reboot;
+    int reboot_explicit;
+    int fs_all;
+    int wifi_mode;
+    int conf_loaded;
+    int conf_ready;
+};
+
+static void sdb_config_backup_save(struct sdb_config_backup *b)
+{
+    memcpy(b->ssid, g_ssid, sizeof(b->ssid));
+    memcpy(b->psk, g_psk, sizeof(b->psk));
+    memcpy(b->token, g_token, sizeof(b->token));
+    memcpy(b->country, g_country, sizeof(b->country));
+    b->allow_shell = g_allow_shell;
+    b->allow_exec = g_allow_exec;
+    b->allow_reboot = g_allow_reboot;
+    b->reboot_explicit = g_reboot_explicit;
+    b->fs_all = g_fs_all;
+    b->wifi_mode = g_wifi_mode;
+    b->conf_loaded = g_conf_loaded;
+    b->conf_ready = g_conf_ready;
+}
+
+static void sdb_config_backup_restore(const struct sdb_config_backup *b)
+{
+    memcpy(g_ssid, b->ssid, sizeof(g_ssid));
+    memcpy(g_psk, b->psk, sizeof(g_psk));
+    memcpy(g_token, b->token, sizeof(g_token));
+    memcpy(g_country, b->country, sizeof(g_country));
+    g_allow_shell = b->allow_shell;
+    g_allow_exec = b->allow_exec;
+    g_allow_reboot = b->allow_reboot;
+    g_reboot_explicit = b->reboot_explicit;
+    g_fs_all = b->fs_all;
+    g_wifi_mode = b->wifi_mode;
+    g_conf_loaded = b->conf_loaded;
+    g_conf_ready = b->conf_ready;
+}
+
+static void sdb_config_clear(void)
+{
+    g_ssid[0] = '\0';
+    g_psk[0] = '\0';
+    g_token[0] = '\0';
+    snprintf(g_country, sizeof(g_country), "CN");
+    g_allow_shell = 0;
+    g_allow_exec = 0;
+    g_allow_reboot = 0;
+    g_reboot_explicit = 0;
+    g_fs_all = 0;
+    g_wifi_mode = 0;
+    g_conf_loaded = 0;
+    g_conf_ready = 0;
+}
+
+static void sdb_sync_ui_options(void)
+{
+    g_sdb_options[0].value = g_allow_shell;
+    g_sdb_options[1].value = g_allow_exec;
+    g_sdb_options[2].value = g_allow_reboot;
+    g_sdb_options[3].value = g_wifi_mode;
+}
+
+static void *sdb_restart_worker(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_service_lock);
+    sdb_logf("SDB_RESTART begin");
+
+    sdb_stop_services();
+    unload_all_mods();
+
+    int was_started = __atomic_load_n(&g_wifi_started, __ATOMIC_ACQUIRE);
+    int was_system = __atomic_load_n(&g_system_wifi, __ATOMIC_ACQUIRE);
+    if (was_started && !was_system) {
+        int stop_rc = pilot_wifi_stop_sta(DEVICE, CONTROL, &g_sdb_wpa_pid, &g_sdb_dhcp_pid);
+        sdb_logf("SDB_RESTART_STOP rc=%d", stop_rc);
+    }
+    __atomic_store_n(&g_wifi_started, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_system_wifi, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_tried_bringup, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_resume_pending, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_last_dhcp_sec, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ps_disabled, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_last_ps_off_sec, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_shutting_down, 0, __ATOMIC_RELEASE);
+
+    struct sdb_config_backup old;
+    sdb_config_backup_save(&old);
+    sdb_config_clear();
+    if (!g_api || !g_api->file || !load_wifi_conf(g_api->file)) {
+        sdb_config_backup_restore(&old);
+        sdb_logf("SDB_RESTART config invalid; keeping previous config");
+    }
+    sdb_sync_ui_options();
+
+    if (g_wifi_mode == 1) {
+        __atomic_store_n(&g_tried_bringup, 1, __ATOMIC_RELEASE);
+        bring_up_wifi();
+    }
+    if (sdb_start_services(g_api)) {
+        sdb_logf("SDB_RESTART ok");
+    } else {
+        sdb_logf("SDB_RESTART failed to start service threads");
+        (void)pilot_ui_set_module_desc("pilot_sdb.so", "SDB restart failed");
+    }
+    pthread_mutex_unlock(&g_service_lock);
+    __atomic_store_n(&g_restart_in_progress, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void sdb_request_restart(void)
+{
+    if (__atomic_exchange_n(&g_restart_in_progress, 1, __ATOMIC_ACQ_REL)) {
+        sdb_logf("SDB_RESTART already in progress");
+        return;
+    }
+    pthread_t th;
+    if (pthread_create(&th, NULL, sdb_restart_worker, NULL) != 0) {
+        __atomic_store_n(&g_restart_in_progress, 0, __ATOMIC_RELEASE);
+        sdb_logf("SDB_RESTART spawn failed");
+        return;
+    }
+    pthread_detach(th);
 }
 
 __attribute__((visibility("default")))
 PilotStatus pilot_module_init(const PilotApi *api)
 {
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    static int started;
     const PilotFileApi *file = pm_file_api(api);
     if (!file) return PILOT_STATUS_UNSUPPORTED;
-    pthread_mutex_lock(&lock);
+    pthread_mutex_lock(&g_service_lock);
     if (!load_wifi_conf(file)) {
-        pthread_mutex_unlock(&lock);
+        pthread_mutex_unlock(&g_service_lock);
         const char *message = "SDB_DISABLED: wifi.conf needs valid ssid, psk and token";
         if (pm_api_compatible(api, offsetof(PilotApi, mlog) + sizeof(api->mlog))) {
             pm_emit_log(api, message);
@@ -2272,21 +2526,11 @@ PilotStatus pilot_module_init(const PilotApi *api)
         g_cp_mem = api->cp_mem;
         pthread_mutex_unlock(&g_cp_lock);
     }
-    if (!started) {
-        pthread_t thread, sdb_thread, disc_thread;
-        if (pthread_create(&thread, NULL, monitor, (void *)api) == 0) {
-            pthread_detach(thread);
-            started = 1;
-        }
-        if (pthread_create(&sdb_thread, NULL, sdb_server, (void *)api) == 0) {
-            pthread_detach(sdb_thread);
-        }
-        if (pthread_create(&disc_thread, NULL, sdb_discover_server, (void *)api) == 0) {
-            pthread_detach(disc_thread);
-        }
-    }
-    PilotStatus result = started ? PILOT_STATUS_OK : PILOT_STATUS_SYSTEM;
-    pthread_mutex_unlock(&lock);
+    int ok = g_service_thread_mask != 0u;
+    if (!ok)
+        ok = sdb_start_services(api);
+    PilotStatus result = ok ? PILOT_STATUS_OK : PILOT_STATUS_SYSTEM;
+    pthread_mutex_unlock(&g_service_lock);
     return result;
 }
 

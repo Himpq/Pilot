@@ -30,6 +30,10 @@ socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`
   `wpa_supplicant`/`dhcpcd`。此时 suspend 时不触碰原厂 Wi-Fi 进程和接口。
 - **WiFi 配置模式**：模块菜单提供 `默认`、`强制使用 wifi.conf`、`仅使用系统
   Wi-Fi` 三种模式，选择会持久化为 `wifi_mode=0|1|2`。
+- **进程内重启 SDB**：模块菜单中的 `重启 SDB` / `Restart SDB` 只重启 SDB
+  服务，不重启相机。它会停止 TCP/UDP 监听和现有客户端、卸载 SDB 调试模块、
+  停止 SDB 自己拉起的 Wi-Fi helper（不会触碰原厂 Wi-Fi）、重新读取
+  `wifi.conf` 并启动新的服务线程。重启期间现有 SDB 连接会断开。
 - **休眠/唤醒生命周期**：通过近地址 trampoline inline-hook
   `wlanResource_sus` 与 `wlanResource_res`，重放原厂指令后再继续原流程；
   SDB 在挂起前停止自己拉起的 `wpa_supplicant`/`dhcpcd` 并拉下 `wlan0`，
