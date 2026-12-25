@@ -57,6 +57,42 @@ static inline int pilot_appfw_is_s1_or_afon_held(const PilotApi *api,
     return (tu == 1u || ta == 1u);
 }
 
+static inline uint32_t pilot_appfw_read_exposure_mode(const PilotApi *api,
+                                                      uintptr_t appfw_base)
+{
+    return pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_EXPOSURE_MODE_OFF);
+}
+
+static inline int pilot_appfw_is_sq_or_tl_exposure_mode(uint32_t em)
+{
+    return ((em >= 17u && em <= 26u) || em == 28u || em == 29u) ? 1 : 0;
+}
+
+static inline int pilot_appfw_is_normal_movie_exposure_mode(uint32_t em)
+{
+    return ((em >= 12u && em <= 16u) || em == 27u) ? 1 : 0;
+}
+
+/* Pure movie-recording active check (ignores exposure_mode so movie standby reads 0).
+ * movie_recording_state_haita (r2): 2=STANDBY, 1=RECORDING. */
+static inline int pilot_appfw_is_movie_rec_busy(const PilotApi *api,
+                                                uintptr_t appfw_base,
+                                                uint32_t *out_r0,
+                                                uint32_t *out_r1,
+                                                uint32_t *out_r2,
+                                                uint32_t *out_r3)
+{
+    uint32_t r0 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_STATE_OFF);
+    uint32_t r1 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_STATE2_OFF);
+    uint32_t r2 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_HAITA_OFF);
+    uint32_t r3 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_STARTED_OFF);
+    if (out_r0) *out_r0 = r0;
+    if (out_r1) *out_r1 = r1;
+    if (out_r2) *out_r2 = r2;
+    if (out_r3) *out_r3 = r3;
+    return (r0 != 0u || r1 != 0u || (r2 != 0u && r2 != 2u) || r3 != 0u) ? 1 : 0;
+}
+
 static inline int pilot_appfw_is_movie_recording_active(const PilotApi *api,
                                                         uintptr_t appfw_base,
                                                         uint32_t *out_em,
@@ -65,19 +101,12 @@ static inline int pilot_appfw_is_movie_recording_active(const PilotApi *api,
                                                         uint32_t *out_r2,
                                                         uint32_t *out_r3)
 {
-    uint32_t em = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_EXPOSURE_MODE_OFF);
-    uint32_t r0 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_STATE_OFF);
-    uint32_t r1 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_STATE2_OFF);
-    uint32_t r2 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_HAITA_OFF);
-    uint32_t r3 = pilot_appfw_read_u32(api, appfw_base, PILOT_APPFW_MOVIE_REC_STARTED_OFF);
+    uint32_t em = pilot_appfw_read_exposure_mode(api, appfw_base);
+    int rec_busy = pilot_appfw_is_movie_rec_busy(api, appfw_base,
+                                                 out_r0, out_r1, out_r2, out_r3);
     if (out_em) *out_em = em;
-    if (out_r0) *out_r0 = r0;
-    if (out_r1) *out_r1 = r1;
-    if (out_r2) *out_r2 = r2;
-    if (out_r3) *out_r3 = r3;
-    /* A6700 live camera: idle still mode reads em=2, rec=0/0/2/0.
-     * movie_recording_state_haita (r2): 2=STANDBY, 1=RECORDING. */
-    if (em > 11u || r0 != 0u || r1 != 0u || (r2 != 0u && r2 != 2u) || r3 != 0u)
+    /* A6700 live camera: idle still mode reads em=2, rec=0/0/2/0. */
+    if (em > 11u || rec_busy)
         return 1;
     return 0;
 }

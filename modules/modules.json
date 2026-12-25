@@ -507,8 +507,8 @@
     {
       "id": "auto_recog",
       "name": "Auto Subject Recognition",
-      "version": "0.1.0-test.1",
-      "release_tag": "auto-recog-v0.1.0-test.1",
+      "version": "0.2.0",
+      "release_tag": "auto-recog-v0.2.0",
       "abi": 2,
       "devices": [
         "a6700"
@@ -520,18 +520,18 @@
         "pilot_menu_ui.so"
       ],
       "repo": "https://github.com/Himpq/Pilot/tree/main/modules/auto_recog",
-      "releases": "https://github.com/Himpq/Pilot/releases/tag/auto-recog-v0.1.0-test.1",
-      "download_url": "https://github.com/Himpq/Pilot/releases/download/auto-recog-v0.1.0-test.1/pilot_auto_recog.so",
-      "size_bytes": 38648,
-      "sha256": "9aa5db31859f63a3900c8156eff83c58f4a7a292bd2ae7b956a559f46a1a8eff",
-      "description": "Automatic 6-subject recognition switching (Human / Animal / Bird / Insect / Car-Train / Airplane) running natively on the stock Adam NPU with zero external weights and Half-Press Only (S1/AF-ON) power-saving mode",
+      "releases": "https://github.com/Himpq/Pilot/releases/tag/auto-recog-v0.2.0",
+      "download_url": "https://github.com/Himpq/Pilot/releases/download/auto-recog-v0.2.0/pilot_auto_recog.so",
+      "size_bytes": 100432,
+      "sha256": "3b9b7ac679388863c4ba08eeca0b9156555cf30adfeab4fd0f3e64b23c44d9b9",
+      "description": "Automatic 6-subject recognition switching (Human / Animal / Bird / Insect / Car-Train / Airplane) running natively on the stock Adam NPU with zero external weights, Video Auto, 3-mode AF trigger (Always / AF-On Only / Idle Only), Pause on Lock, and Subject presets",
       "i18n": {
         "zh-CN": {
           "name": "自动主体识别 (Auto Subject Recognition)",
-          "description": "基于原厂 Adam NPU 实现 6 类主体（人/动物/鸟/昆虫/车/飞机）自动识别切换，零外部权重单文件即装即用，支持半按快门/AF-ON 省电模式与 OSD 提示开关"
+          "description": "基于原厂 Adam NPU 实现 6 类主体（人/动物/鸟/昆虫/车/飞机）自动识别切换，零外部权重即装即用；支持视频自动识别、3 档对焦触发模式（始终/仅对焦时/仅未对焦时）、锁定时暂停切换与主体预设"
         }
       },
-      "updated_at": "2026-12-19T18:16:23Z",
+      "updated_at": "2026-12-25T05:10:00Z",
       "preview_url": "https://raw.githubusercontent.com/Himpq/Pilot/main/modules/auto_recog/assets/auto_recog.jpg"
     },
     {
