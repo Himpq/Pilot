@@ -25,8 +25,9 @@ def gen_target_header(cfg: dict) -> str:
     dmm = cfg["ap_appfw"]["dmm"]
     mdb = cfg["ap_appfw"]["media_db"]
     pm = cfg["ap_appfw"].get("pm")
+    st = cfg["ap_appfw"].get("state")
 
-    pm_block = ""
+    extra_blocks = []
     if pm:
         pm_lines = ["\n/* AP lib_appFw.so WBI suspend/resume lifecycle hooks & engine readiness */"]
         if all(k in pm for k in ("suspend_bl_off", "suspend_orig_insn", "suspend_tgt_off")):
@@ -47,7 +48,25 @@ def gen_target_header(cfg: dict) -> str:
                 f"#define PILOT_PM_APPFW_ENGINE_MGR_PTR_OFF    {pm['engine_mgr_ptr_off']}ULL",
             ])
         if len(pm_lines) > 1:
-            pm_block = "\n".join(pm_lines) + "\n"
+            extra_blocks.append("\n".join(pm_lines) + "\n")
+    if st:
+        st_lines = [
+            "\n/* AP lib_appFw.so runtime shooting / AF / movie-rec / playback state offsets */",
+            f"#define PILOT_TARGET_APPFW_SYSMODE_OFF           {st['sysmode_off']}u",
+            f"#define PILOT_TARGET_APPFW_EXPOSURE_MODE_OFF     {st['exposure_mode_off']}u",
+            f"#define PILOT_TARGET_APPFW_MOVIE_REC_STATE_OFF   {st['movie_rec_state_off']}u",
+            f"#define PILOT_TARGET_APPFW_MOVIE_REC_STATE2_OFF  {st['movie_rec_state2_off']}u",
+            f"#define PILOT_TARGET_APPFW_MOVIE_REC_HAITA_OFF   {st['movie_rec_haita_off']}u",
+            f"#define PILOT_TARGET_APPFW_MOVIE_REC_STARTED_OFF {st['movie_rec_started_off']}u",
+            f"#define PILOT_TARGET_APPFW_AF_TRIG_AFON_OFF      {st['af_trig_afon_off']}u",
+            f"#define PILOT_TARGET_APPFW_AF_TRIG_USER_OFF      {st['af_trig_user_off']}u",
+        ]
+        if "pb_cur_uid_off" in st:
+            st_lines.append(f"#define PILOT_TARGET_APPFW_PB_CUR_UID_OFF        {st['pb_cur_uid_off']}u")
+        if "pb_play_uid_off" in st:
+            st_lines.append(f"#define PILOT_TARGET_APPFW_PB_PLAY_UID_OFF       {st['pb_play_uid_off']}u")
+        extra_blocks.append("\n".join(st_lines) + "\n")
+    pm_block = "".join(extra_blocks)
 
     return f"""/*
  * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors

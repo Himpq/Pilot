@@ -12,7 +12,8 @@ enum {
     VMODE_1080OS = 3,
     VMODE_OG4K   = 4,
     VMODE_OG57K  = 5,
-    VMODE_COUNT  = 6
+    VMODE_OG3K   = 6,
+    VMODE_COUNT  = 7
 };
 
 #define VMOD_DIAG_SAMPLE_US 40000u
@@ -24,7 +25,7 @@ static inline int vmod_boot_target(int saved, int diagnostic) {
 }
 
 static inline int vmod_is_large_og(int mode) {
-    return mode == VMODE_OG4K || mode == VMODE_OG57K;
+    return mode == VMODE_OG4K || mode == VMODE_OG57K || mode == VMODE_OG3K;
 }
 
 static inline int vmod_diag_steady_sample(unsigned *stable, int ready) {

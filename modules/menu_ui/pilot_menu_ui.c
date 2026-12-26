@@ -6,7 +6,7 @@
 #include "targets/a6700_fn.h"
 #include "localization.h"
 
-PILOT_MODULE_META("menu_ui", "0.5.0-fn60.1.cjk.4", "ui_registry=1")
+PILOT_MODULE_META("menu_ui", "0.6.0", "ui_registry=1")
 
 #include <dlfcn.h>
 #include <link.h>

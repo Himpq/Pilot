@@ -106,17 +106,23 @@ Ensure `pilot_menu_ui.so` appears **before** your module in `/pilot/modules.json
 
 Instead of swapping the SD card and power-cycling for every test build, enable [`pilot_sdb.so`](../modules/sdb/README.md) on a **trusted private LAN or dedicated hotspot**:
 
-1. Create `/pilot/modules/pilot_sdb/wifi.conf` on the SD card:
+1. Create the module's `wifi.conf` on the SD card (the data directory matches the
+   module filename stem: `/pilot/modules/pilot_sdb/wifi.conf` for A6700, or
+   `/pilot/modules/pilot_sdb_a7c2/wifi.conf` for the A7 C II artifact):
 
    ```ini
    ssid=YOUR_WIFI_SSID
    psk=YOUR_WIFI_PASSWORD
+   token=YOUR_LONG_RANDOM_TOKEN
    ```
 
-2. Enable `pilot_menu_ui.so` followed by `pilot_sdb.so` in `/pilot/modules.json` and cold-boot the camera. The camera's IP appears under `Pilot -> pilot_sdb.so` as `<SSID> | <IP>:5555`.
+2. Enable `pilot_menu_ui.so` followed by `pilot_sdb.so` (or `pilot_sdb_a7c2.so` on
+   A7 C II) in `/pilot/modules.json` and cold-boot the camera. The camera's IP
+   appears under the matching module name as `<SSID> | <IP>:5555 [LOCK]`.
 3. Use [`tools/sdb.py`](../tools/sdb.py) to push new builds, inspect logs, and probe CP memory:
 
    ```sh
+   export SDB_TOKEN='the-token-from-wifi.conf'   # or pass -t <token> to every command
    python tools/sdb.py <camera_ip> ping
    python tools/sdb.py <camera_ip> push build/pilot_sample.so sd:/pilot/pilot_sample.so
    python tools/sdb.py <camera_ip> pull sd:/pilot/log.txt log.txt
@@ -126,7 +132,7 @@ Instead of swapping the SD card and power-cycling for every test build, enable [
    ```
 
 4. Power-cycle the camera (remove the battery for >= 5 seconds if `pilot_sample.so` was already loaded) so `pilot.so` reloads the updated `.so` from `/pilot/`.
-5. See [`modules/sdb/README.md`](../modules/sdb/README.md) ([中文](../modules/sdb/README.zh-CN.md)) for protocol details (`APMEM BASE/READ/WRITE`, `CPMEM`, `Fsys`) and security notices.
+5. See [`modules/sdb/README.md`](../modules/sdb/README.md) ([中文](../modules/sdb/README.zh-CN.md)) for token/auth setup, the interactive shell, protocol details (`APMEM BASE/READ/WRITE`, `CPMEM`, `Fsys`) and security notices. SDB is token-authenticated and has no anonymous mode.
 
 ## 6. Building & Testing the Core Framework
 

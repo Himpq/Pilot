@@ -397,11 +397,9 @@ pub fn fetch_community_catalog() -> CommunityCatalog {
 
     let t_official = thread::spawn(move || load_json_with_fallback(OFFICIAL_MODULES_URL, local_official));
     let t_community = thread::spawn(move || load_json_with_fallback(COMMUNITY_URL, local_community));
-    let t_official_releases = thread::spawn(|| fetch_repo_release_dates("Himpq/Pilot"));
 
     let (off_raw, official_source, off_err) = t_official.join().unwrap_or((None, "none".to_string(), None));
     let (com_raw, community_source, com_err) = t_community.join().unwrap_or((None, "none".to_string(), None));
-    let official_release_dates = t_official_releases.join().unwrap_or_default();
 
     let mut errors = Vec::new();
     let mut official_modules = Vec::new();
@@ -428,13 +426,6 @@ pub fn fetch_community_catalog() -> CommunityCatalog {
         errors.push(format!("community.json: {}", e));
     }
 
-    for m in &mut official_modules {
-        if m.released_at.is_empty() && !m.release_tag.is_empty() {
-            if let Some(ts) = official_release_dates.get(&m.release_tag) {
-                m.released_at = ts.clone();
-            }
-        }
-    }
     official_modules.sort_by(|a, b| cmp_released_desc(&a.released_at, &b.released_at));
 
     let mut repo_slugs: Vec<String> = Vec::new();
@@ -679,4 +670,16 @@ mod tests {
         assert_eq!(rule.reason, "Shares WBI PM Hub");
         assert_eq!(rule.i18n.get("zh-CN").map(String::as_str), Some("共用 WBI 休眠恢复 Hub"));
     }
+}
+
+#[test]
+fn official_catalog_orders_asset_updates_before_undated_modules() {
+    let mut index: OfficialIndexFile = serde_json::from_str(r#"{"modules":[
+        {"name":"test","id":"undated"},
+        {"name":"test","id":"older","release_tag":"shared","updated_at":"2026-12-19T14:51:51Z"},
+        {"name":"test","id":"newer","release_tag":"shared","updated_at":"2026-12-19T17:40:08Z"}
+    ]}"#).unwrap();
+    index.modules.sort_by(|a, b| cmp_released_desc(&a.released_at, &b.released_at));
+    let ids: Vec<_> = index.modules.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["newer", "older", "undated"]);
 }

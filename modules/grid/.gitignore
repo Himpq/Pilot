@@ -1,0 +1,2 @@
+# Local build artifact; upstream tracks sources only (see modules/*/build.sh).
+*.so

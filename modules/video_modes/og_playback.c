@@ -20,6 +20,7 @@
 #include "og_playback_mp4.h"
 #include "a6700_avdec8k_sites.h"
 #include "a6700_dmmyc_sites.h"
+#include "video_mode_patches.h"
 #include "pilot_ui.h"
 
 #include <dlfcn.h>
@@ -31,6 +32,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <time.h>
 
 typedef uint8_t  u8;
 typedef uint16_t u16;
@@ -47,10 +49,13 @@ typedef int64_t  i64;
 
 #define MPR_GOT_PBSTART_OFF        0x2ABA18ULL
 #define MPR_GOT_CHANGECONTENTS_OFF 0x2AA4C8ULL
+#define MPR_GOT_CONVPROP_OFF       0x2AA2E0ULL
 #define MPR_FN_PBSTART_OFF         0x0E05F0ULL
 #define MPR_FN_CHANGECONTENTS_OFF  0x0DEE40ULL
+#define MPR_FN_CONVPROP_OFF        0x0EAE20ULL
 
 typedef int (*mpr_pb_fn)(const void *in_param);
+typedef u32 (*mpr_conv_prop_fn)(void *self, u32 width, u32 height, u32 fps, u32 scan);
 typedef int (*fsys_open_fn)(const char *path, void **handle_out, int flags);
 typedef int (*fsys_read_fn)(void *handle, void *buffer, size_t length);
 typedef int (*fsys_seek_fn)(void *handle, i64 offset, int whence, i64 *pos_out);
@@ -62,11 +67,13 @@ static pthread_mutex_t g_dmmyc_lock = PTHREAD_MUTEX_INITIALIZER;
 static const PilotApi *g_pb_api               = NULL;
 static mpr_pb_fn       g_orig_pb_start        = NULL;
 static mpr_pb_fn       g_orig_change_contents = NULL;
+static mpr_conv_prop_fn g_orig_conv_prop      = NULL;
 static fsys_open_fn    g_fsys_open            = NULL;
 static fsys_read_fn    g_fsys_read            = NULL;
 static fsys_seek_fn    g_fsys_seek            = NULL;
 static fsys_close_fn   g_fsys_close           = NULL;
 static int             g_got_installed        = 0;
+static int             g_conv_prop_installed  = 0;
 
 static void pb_set_err(char *err, size_t cap, const char *fmt, ...) {
     if (!err || cap == 0u)
@@ -238,8 +245,8 @@ static int pb_apply_avcam_locked(const PilotApi *api, int enable, char *err, siz
     volatile u8 *data = (volatile u8 *)dmap;
 
     static u8 kpage[AD_PAGE];
-    u8 do_c[32] = {0};
-    u8 do_d[16] = {0};
+    u8 do_c[AD_NC] = {0};
+    u8 do_d[AD_ND] = {0};
     u32 todo = 0;
 
     for (u32 pi = 0; pi < AD_NC_PAGES; ++pi) {
@@ -480,6 +487,8 @@ static int pb_apply_dmmyc_locked(const PilotApi *api, int enable, char *err, siz
     if (dmmyc_verify_guards(api, err, err_cap) != 0)
         return -1;
 
+    (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
+
     for (size_t i = 0; i < 7u; ++i) {
         const u8 *from = enable ? dmmyc_sz_sites[i].stock : dmmyc_sz_sites[i].changed;
         const u8 *to   = enable ? dmmyc_sz_sites[i].changed : dmmyc_sz_sites[i].stock;
@@ -507,6 +516,7 @@ static int pb_apply_dmmyc_locked(const PilotApi *api, int enable, char *err, siz
                                              dmmyc_sz_sites[r].changed, dmmyc_sz_sites[r].stock, 4u);
                 }
                 (void)api->cp_mem->patch(DMMYC_TERM_ADDR, dmmyc_term_changed, dmmyc_term_stock, 20u);
+                (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
                 pb_set_err(err, err_cap, "DMMYC_WR_ROLLED_BACK");
                 return -1;
             }
@@ -515,15 +525,18 @@ static int pb_apply_dmmyc_locked(const PilotApi *api, int enable, char *err, siz
         for (size_t i = 0; i < 7u; ++i) {
             if (api->cp_mem->patch(dmmyc_sz_sites[i].address,
                                    dmmyc_sz_sites[i].changed, dmmyc_sz_sites[i].stock, 4u) != PILOT_STATUS_OK) {
+                (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
                 pb_set_err(err, err_cap, "DMMYC_UN_SZ_FAIL");
                 return -1;
             }
         }
         if (api->cp_mem->patch(DMMYC_TERM_ADDR, dmmyc_term_changed, dmmyc_term_stock, 20u) != PILOT_STATUS_OK) {
+            (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
             pb_set_err(err, err_cap, "DMMYC_UN_TERM_FAIL");
             return -1;
         }
     }
+    (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
     return 0;
 }
 
@@ -569,27 +582,42 @@ static int inspect_mp4_dims(const char *path, struct vmod_mp4_dims *out) {
     return 0;
 }
 
-static void dump_cp_kprint_on_pb_fail(const PilotApi *api, const char *fn, int ret) {
-    if (!api || !api->cp_mem || !api->cp_mem->read || !api->file || !api->file->write_bytes)
+static u64 pb_trace_start;
+static u64 pb_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000u + ts.tv_nsec / 1000000u;
+}
+
+static void dump_cp_kprint(const PilotApi *api, const char *fn, int ret, const char *file) {
+    if (!api || !api->cp_mem || !api->cp_mem->read)
         return;
-    u8 *buf = (u8 *)malloc(CP_KPRINT_LEN);
-    if (!buf)
-        return;
-    PilotStatus rc = PILOT_STATUS_OK;
-    for (u32 off = 0u; off < CP_KPRINT_LEN; off += 0x1000u) {
-        rc = api->cp_mem->read(CP_KPRINT_VA + off, buf + off, 0x1000u);
-        if (rc != PILOT_STATUS_OK)
-            break;
-    }
-    if (rc == PILOT_STATUS_OK)
-        rc = api->file->write_bytes(api->file, "cp_kprint.txt", buf, CP_KPRINT_LEN);
-    free(buf);
-    char line[128];
-    snprintf(line, sizeof(line), "VMOD_PB_KPRINT_DUMP fn=%s ret=%d rc=%d", fn, ret, (int)rc);
+    u32 fatal_cnt = 0xFFFFFFFFu;
+    PilotStatus rc = api->cp_mem->read(0x016E6C2CULL, &fatal_cnt, sizeof(fatal_cnt));
+    char line[160];
+    snprintf(line, sizeof(line), "VMOD_CP_FATAL_CNT fn=%s tag=%s ret=%d rc=%d cnt=%u ms=%llu",
+             fn, file ? file : "", ret, (int)rc, fatal_cnt, (unsigned long long)pb_ms());
     pm_emit_log(api, line);
 }
 
+/* Only the mode worker advances the delayed capture sequence. */
+void vmod_pb_trace_tick(const PilotApi *api) {
+    static u64 seen;
+    static unsigned stage;
+    static const unsigned delays[] = {250, 1250, 3200};
+    static const char *const files[] = {"pb250.bin", "pb1250.bin", "pb3200.bin"};
+    u64 start = __atomic_load_n(&pb_trace_start, __ATOMIC_ACQUIRE);
+    if (!start) return;
+    if (start != seen) { seen = start; stage = 0; }
+    if (stage >= 3) return;
+    u64 elapsed = pb_ms() - start;
+    if (elapsed > 5000) { stage = 3; return; }
+    if (elapsed >= delays[stage])
+        dump_cp_kprint(api, "tick", 0, files[stage++]);
+}
+
 static int vmod_pb_dispatch(const char *fn, mpr_pb_fn orig, const void *in_param) {
+    __atomic_store_n(&pb_trace_start, 0, __ATOMIC_RELEASE);
     struct vmod_mp4_dims dims;
     memset(&dims, 0, sizeof(dims));
     const char *path = NULL;
@@ -622,6 +650,11 @@ static int vmod_pb_dispatch(const char *fn, mpr_pb_fn orig, const void *in_param
         dmm_rc  = vmod_pb_apply_dmmyc(g_pb_api, 1, dmm_err, sizeof(dmm_err));
     }
 
+    int trace = g_pb_api && dims.box_w == 3072u && dims.box_h == 2048u;
+    if (trace) {
+        dump_cp_kprint(g_pb_api, fn, 0, "pb_before.bin");
+        __atomic_store_n(&pb_trace_start, pb_ms(), __ATOMIC_RELEASE);
+    }
     int ret = orig ? orig(in_param) : 2;
     if (g_pb_api) {
         u32 fcc = dims.codec_fcc;
@@ -637,10 +670,15 @@ static int vmod_pb_dispatch(const char *fn, mpr_pb_fn orig, const void *in_param
                  pb4k_rc, pb4k_rc == 0 ? "OK" : pb4k_err,
                  dmm_rc,  dmm_rc  == 0 ? "OK" : dmm_err, ret);
         pm_emit_log(g_pb_api, line);
-        if (ret != 0)
-            dump_cp_kprint_on_pb_fail(g_pb_api, fn, ret);
+        if (trace || ret != 0)
+            dump_cp_kprint(g_pb_api, fn, ret, trace ? "pb_return.bin" : "cp_kprint.txt");
     }
     return ret;
+}
+
+static u32 hook_conv_prop(void *self, u32 width, u32 height, u32 fps, u32 scan) {
+    u32 eff_w = (width == 3072u && height == 2048u) ? 3840u : width;
+    return g_orig_conv_prop ? g_orig_conv_prop(self, eff_w, height, fps, scan) : 0u;
 }
 
 static int hook_pb_start(const void *in_param) {
@@ -662,10 +700,15 @@ static int patch_got_slot(u64 slot_va, void *new_fn) {
     return (*(void *volatile *)(uintptr_t)slot_va == new_fn) ? 0 : -1;
 }
 
+/* CompareResolution class 1 has already unpacked height in w1 and width in w3. */
+static u32 pb_uhd_dimensions(u32 unused, u32 height, u32 cls, u32 width) {
+    (void)unused;
+    (void)cls;
+    return (width == 3840u && height >= 2160u) || (width == 3072u && height == 2048u);
+}
+
 static int install_mpr_pb_patches(u64 base, int *got_ok) {
     static const struct { u64 off; u8 len; u8 exp[24]; u8 rep[24]; } mpr_pb[] = {
-        /* 4K CompareResolution: h >= 2160 (eq -> hs) */
-        {0x15e4e4ULL, 4u, {0xe0,0x17,0x9f,0x1a}, {0xe0,0x37,0x9f,0x1a}},
         /* 2K CompareResolution: h >= 1080 (eq -> hs) */
         {0x15e4f4ULL, 4u, {0xe0,0x17,0x9f,0x1a}, {0xe0,0x37,0x9f,0x1a}},
         /* Belt-and-suspenders guard XavcsMovieReader (0x0f1a4c -> unused 8K slot 0x0eaee0) */
@@ -681,7 +724,14 @@ static int install_mpr_pb_patches(u64 base, int *got_ok) {
         {0x0f210cULL, 4u, {0xe2,0x03,0x00,0x2a}, {0x7a,0xe3,0xff,0x17}},
     };
 
-    int mpr_ok = 1;
+    /* Tail branch to the resident playback module, keeping the caller's LR. */
+    static const u8 expected[16] = {
+        0x3f,0xc0,0x21,0x71,0xe0,0x17,0x9f,0x1a,0x7f,0x00,0x3c,0x71,0xfa,0xff,0xff,0x17
+    };
+    u8 thunk[16] = {0x50,0,0,0x58,0,0x02,0x1f,0xd6};
+    uintptr_t target = (uintptr_t)pb_uhd_dimensions;
+    memcpy(thunk + 8, &target, sizeof(target));
+    int mpr_ok = pb_ap_write(base, 0x15e4e0, expected, thunk, sizeof(thunk), 1);
     for (size_t i = 0; i < sizeof(mpr_pb) / sizeof(mpr_pb[0]); ++i) {
         if (!pb_ap_write(base, mpr_pb[i].off, mpr_pb[i].exp, mpr_pb[i].rep, mpr_pb[i].len, 1))
             mpr_ok = 0;
@@ -697,14 +747,92 @@ static int install_mpr_pb_patches(u64 base, int *got_ok) {
         g_orig_pb_start = (mpr_pb_fn)(uintptr_t)(base + MPR_FN_PBSTART_OFF);
     if (!g_orig_change_contents)
         g_orig_change_contents = (mpr_pb_fn)(uintptr_t)(base + MPR_FN_CHANGECONTENTS_OFF);
+    if (!g_orig_conv_prop)
+        g_orig_conv_prop = (mpr_conv_prop_fn)(uintptr_t)(base + MPR_FN_CONVPROP_OFF);
 
     if (!g_got_installed &&
         patch_got_slot(base + MPR_GOT_PBSTART_OFF, (void *)(uintptr_t)hook_pb_start) == 0 &&
         patch_got_slot(base + MPR_GOT_CHANGECONTENTS_OFF, (void *)(uintptr_t)hook_change_contents) == 0) {
         g_got_installed = 1;
     }
+    if (!g_conv_prop_installed &&
+        patch_got_slot(base + MPR_GOT_CONVPROP_OFF, (void *)(uintptr_t)hook_conv_prop) == 0) {
+        g_conv_prop_installed = 1;
+    }
     *got_ok = g_got_installed;
     return mpr_ok;
+}
+
+/* N3VEF18PathProcessPbIndexE: add 3072 (0xc00) -> 2 (UHD) alongside 3840 (0xf00)
+ * at all 3 width switches (0x2097fe r4, 0x209854 r3, 0x20989a r0). */
+static int pb_apply_cp_3k_index(const PilotApi *api) {
+    if (!api || !api->cp_mem || !api->cp_mem->read || !api->cp_mem->patch)
+        return 0;
+    /* Include the incoming CBZ in each guarded rewrite. Disabled slots used
+     * to land on the +34 default label; after adding 3072 that offset lies
+     * inside CMP.W. Route them directly to the new +38 invalid-slot case.
+     * Site 3 also spans the enabled-only width load; keep that verbatim. */
+    static const struct { u32 va; u8 len; u8 old_b[48]; u8 new_b[48]; } sites[3] = {
+        { 0x2097fcu, 46u,
+          { 0x80, 0xb1, 0xb4, 0xf5, 0x70, 0x6f, 0x07, 0xda, 0xb4, 0xf5, 0xf0, 0x6f, 0x0c, 0xd0,
+            0xb4, 0xf5, 0x00, 0x6f, 0x07, 0xd1, 0x04, 0x20, 0x0a, 0xe0, 0x08, 0xd0,
+            0xb4, 0xf5, 0x80, 0x5f, 0x01, 0xd1, 0x05, 0x20, 0x04, 0xe0, 0xff, 0x20,
+            0x02, 0xe0, 0x03, 0x20, 0x00, 0xe0, 0x02, 0x20 },
+          { 0x90, 0xb1, 0x02, 0x20, 0xb4, 0xf5, 0x40, 0x6f, 0x11, 0xd0, 0xb4, 0xf5, 0x70, 0x6f,
+            0x0e, 0xd0, 0x03, 0x20, 0xb4, 0xf5, 0xf0, 0x6f, 0x0a, 0xd0, 0x04, 0x20,
+            0xb4, 0xf5, 0x00, 0x6f, 0x06, 0xd0, 0x05, 0x20, 0xb4, 0xf5, 0x80, 0x5f,
+            0x02, 0xd0, 0xff, 0x20, 0x00, 0xbf, 0x00, 0xbf } },
+        { 0x209852u, 46u,
+          { 0x80, 0xb1, 0xb3, 0xf5, 0x70, 0x6f, 0x07, 0xda, 0xb3, 0xf5, 0xf0, 0x6f, 0x0c, 0xd0,
+            0xb3, 0xf5, 0x00, 0x6f, 0x07, 0xd1, 0x04, 0x20, 0x0a, 0xe0, 0x08, 0xd0,
+            0xb3, 0xf5, 0x80, 0x5f, 0x01, 0xd1, 0x05, 0x20, 0x04, 0xe0, 0xff, 0x20,
+            0x02, 0xe0, 0x03, 0x20, 0x00, 0xe0, 0x02, 0x20 },
+          { 0x90, 0xb1, 0x02, 0x20, 0xb3, 0xf5, 0x40, 0x6f, 0x11, 0xd0, 0xb3, 0xf5, 0x70, 0x6f,
+            0x0e, 0xd0, 0x03, 0x20, 0xb3, 0xf5, 0xf0, 0x6f, 0x0a, 0xd0, 0x04, 0x20,
+            0xb3, 0xf5, 0x00, 0x6f, 0x06, 0xd0, 0x05, 0x20, 0xb3, 0xf5, 0x80, 0x5f,
+            0x02, 0xd0, 0xff, 0x20, 0x00, 0xbf, 0x00, 0xbf } },
+        { 0x209896u, 48u,
+          { 0x89, 0xb1, 0xc0, 0x68, 0xb0, 0xf5, 0x70, 0x6f, 0x07, 0xda, 0xb0, 0xf5, 0xf0, 0x6f, 0x0c, 0xd0,
+            0xb0, 0xf5, 0x00, 0x6f, 0x07, 0xd1, 0x04, 0x20, 0x0a, 0xe0, 0x08, 0xd0,
+            0xb0, 0xf5, 0x80, 0x5f, 0x01, 0xd1, 0x05, 0x20, 0x04, 0xe0, 0xff, 0x20,
+            0x02, 0xe0, 0x03, 0x20, 0x00, 0xe0, 0x02, 0x20 },
+          { 0x99, 0xb1, 0xc0, 0x68, 0x02, 0x21, 0xb0, 0xf5, 0x40, 0x6f, 0x10, 0xd0, 0xb0, 0xf5, 0x70, 0x6f,
+            0x0d, 0xd0, 0x03, 0x21, 0xb0, 0xf5, 0xf0, 0x6f, 0x09, 0xd0, 0x04, 0x21,
+            0xb0, 0xf5, 0x00, 0x6f, 0x05, 0xd0, 0x05, 0x21, 0xb0, 0xf5, 0x80, 0x5f,
+            0x01, 0xd0, 0xff, 0x21, 0x00, 0xbf, 0x08, 0x46 } },
+    };
+    int ok = 1;
+    for (size_t i = 0; i < 3u; ++i) {
+        u8 cur[48];
+        const size_t len = sites[i].len;
+        if (api->cp_mem->read(sites[i].va, cur, len) != PILOT_STATUS_OK) {
+            ok = 0;
+            continue;
+        }
+        if (memcmp(cur, sites[i].new_b, len) == 0)
+            continue;
+        if (memcmp(cur, sites[i].old_b, len) != 0 ||
+            api->cp_mem->patch(sites[i].va, sites[i].old_b, sites[i].new_b, len) != PILOT_STATUS_OK)
+            ok = 0;
+    }
+    /* VefPathCmdSetPath::Execute (0x20f67e): map 3072 (0xc00) -> 2 (UHD) alongside 3840 (0xf00). */
+    static const u8 vef_old[18] = {
+        0xb2, 0xf5, 0x70, 0x6f, 0x22, 0xd1, 0x02, 0x22, 0xb1,
+        0xf5, 0xfd, 0x6f, 0x08, 0xbf, 0x03, 0x22, 0x18, 0xe0
+    };
+    static const u8 vef_new[18] = {
+        0xb2, 0xf5, 0x70, 0x6f, 0x03, 0xd0, 0xb2, 0xf5, 0x40,
+        0x6f, 0x1f, 0xd1, 0x00, 0xbf, 0x02, 0x22, 0x18, 0xe0
+    };
+    u8 vef_cur[18];
+    if (api->cp_mem->read(0x20f67eu, vef_cur, sizeof(vef_cur)) != PILOT_STATUS_OK) {
+        ok = 0;
+    } else if (memcmp(vef_cur, vef_new, sizeof(vef_cur)) != 0) {
+        if (memcmp(vef_cur, vef_old, sizeof(vef_cur)) != 0 ||
+            api->cp_mem->patch(0x20f67eu, vef_old, vef_new, sizeof(vef_cur)) != PILOT_STATUS_OK)
+            ok = 0;
+    }
+    return ok;
 }
 
 void vmod_pb_init(const PilotApi *api) {
@@ -720,13 +848,15 @@ void vmod_pb_init(const PilotApi *api) {
     char av_err[48] = {0}, yc_err[48] = {0};
     int av_rc = vmod_pb_apply_avcam(api, 1, av_err, sizeof(av_err));
     int yc_rc = vmod_pb_apply_dmmyc(api, 1, yc_err, sizeof(yc_err));
+    int cp3k_ok = pb_apply_cp_3k_index(api);
 
-    char line[192];
+    char line[224];
     snprintf(line, sizeof(line),
-             "VMOD_PB_ALWAYS_ON mpr=%d got=%d fsys=%d av=%d(%s) dmmyc=%d(%s)",
-             mpr_ok, got_ok, (g_fsys_open && g_fsys_read && g_fsys_seek && g_fsys_close) ? 1 : 0,
+             "VMOD_PB_ALWAYS_ON mpr=%d got=%d prop=%d fsys=%d av=%d(%s) dmmyc=%d(%s) cp3k=%d",
+             mpr_ok, got_ok, g_conv_prop_installed,
+             (g_fsys_open && g_fsys_read && g_fsys_seek && g_fsys_close) ? 1 : 0,
              av_rc == 0 ? 1 : 0, av_rc == 0 ? "OK" : av_err,
-             yc_rc == 0 ? 1 : 0, yc_rc == 0 ? "OK" : yc_err);
+             yc_rc == 0 ? 1 : 0, yc_rc == 0 ? "OK" : yc_err, cp3k_ok);
     pm_emit_log(api, line);
 }
 
@@ -736,10 +866,11 @@ void vmod_pb_reapply(const PilotApi *api, const char *tag) {
     char av_err[48] = {0}, yc_err[48] = {0};
     int av_rc = vmod_pb_apply_avcam(api, 1, av_err, sizeof(av_err));
     int yc_rc = vmod_pb_apply_dmmyc(api, 1, yc_err, sizeof(yc_err));
-    char line[160];
-    snprintf(line, sizeof(line), "VMOD_PB_REAPPLY tag=%s av=%d(%s) dmmyc=%d(%s)",
+    int cp3k_ok = pb_apply_cp_3k_index(api);
+    char line[192];
+    snprintf(line, sizeof(line), "VMOD_PB_REAPPLY tag=%s av=%d(%s) dmmyc=%d(%s) cp3k=%d",
              tag ? tag : "wake",
              av_rc == 0 ? 1 : 0, av_rc == 0 ? "OK" : av_err,
-             yc_rc == 0 ? 1 : 0, yc_rc == 0 ? "OK" : yc_err);
+             yc_rc == 0 ? 1 : 0, yc_rc == 0 ? "OK" : yc_err, cp3k_ok);
     pm_emit_log(api, line);
 }

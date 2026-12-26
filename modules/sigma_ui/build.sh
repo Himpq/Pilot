@@ -36,6 +36,7 @@ trap 'rm -rf "$TMP"' EXIT
 SRCS=(
     pilot_sigma_ui.c
     sigma_input_hook.c
+    sigma_playback.c
     sigma_font_rm.c
     sigma_menu.c
     sigma_live_sd_bench.c

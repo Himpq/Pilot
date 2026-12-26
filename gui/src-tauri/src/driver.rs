@@ -11,8 +11,10 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceDriverStatus {
-    /// "ok" | "conflict" | "missing"
     pub status: String,
+    pub package_installed: Option<bool>,
+    pub msc_present: Option<bool>,
+    pub msc_service: String,
     pub service: String,
     pub helper_available: bool,
     pub detail: String,
@@ -54,85 +56,54 @@ fn find_wdi_helper() -> Option<PathBuf> {
 pub fn check_service_driver() -> ServiceDriverStatus {
     #[cfg(not(target_os = "windows"))]
     {
-        return ServiceDriverStatus {
-            status: "ok".to_string(),
-            service: "libusb".to_string(),
+        ServiceDriverStatus {
+            status: "ok".into(),
+            service: "libusb".into(),
+            detail: "libusb".into(),
             helper_available: false,
-            detail: "macOS/Linux 无需额外安装 WinUSB 驱动".to_string(),
-        };
-    }
-
-    let helper_available = find_wdi_helper().is_some();
-
-    #[cfg(target_os = "windows")]
-    {
-        let mut cmd = Command::new("reg.exe");
-        cmd.args([
-            "query",
-            r"HKLM\SYSTEM\CurrentControlSet\Enum\USB\VID_054C&PID_0336",
-            "/s",
-            "/v",
-            "Service",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
-
-        if let Ok(out) = cmd.output() {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                let mut services: Vec<String> = Vec::new();
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("Service") {
-                        if let Some(val) = trimmed.split_whitespace().last() {
-                            let s = val.to_string();
-                            if !services.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
-                                services.push(s);
-                            }
-                        }
-                    }
-                }
-
-                if let Some(bad) = services
-                    .iter()
-                    .find(|s| s.eq_ignore_ascii_case("libusb0"))
-                {
-                    return ServiceDriverStatus {
-                        status: "conflict".to_string(),
-                        service: bad.clone(),
-                        helper_available,
-                        detail: "检测到 libusb-win32 (libusb0)，需替换为 WinUSB".to_string(),
-                    };
-                }
-                if let Some(good) = services
-                    .iter()
-                    .find(|s| s.eq_ignore_ascii_case("WinUSB") || s.eq_ignore_ascii_case("libusbK"))
-                {
-                    return ServiceDriverStatus {
-                        status: "ok".to_string(),
-                        service: good.clone(),
-                        helper_available,
-                        detail: format!("VID_054C&PID_0336 ({})", good),
-                    };
-                }
-                if let Some(other) = services.first() {
-                    return ServiceDriverStatus {
-                        status: "conflict".to_string(),
-                        service: other.clone(),
-                        helper_available,
-                        detail: format!("当前驱动 {}，建议切换为 WinUSB", other),
-                    };
-                }
-            }
+            package_installed: None,
+            msc_present: None,
+            msc_service: String::new(),
         }
     }
-
-    ServiceDriverStatus {
-        status: "missing".to_string(),
-        service: String::new(),
-        helper_available,
-        detail: "未检测到 VID_054C&PID_0336 WinUSB 驱动".to_string(),
+    #[cfg(target_os = "windows")]
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Snapshot {
+            status: String,
+            service: String,
+            package_installed: Option<bool>,
+            msc_present: Option<bool>,
+            msc_service: String,
+        }
+        let script = concat!(
+            include_str!("windows_driver_status.ps1"),
+            "\nGet-PilotDriverSnapshot | ConvertTo-Json -Compress"
+        );
+        let snapshot = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| serde_json::from_slice::<Snapshot>(&o.stdout).ok())
+            .unwrap_or_else(|| Snapshot {
+                status: "unknown".into(),
+                service: String::new(),
+                package_installed: None,
+                msc_present: None,
+                msc_service: String::new(),
+            });
+        ServiceDriverStatus {
+            status: snapshot.status,
+            service: snapshot.service,
+            package_installed: snapshot.package_installed,
+            msc_present: snapshot.msc_present,
+            msc_service: snapshot.msc_service,
+            helper_available: find_wdi_helper().is_some(),
+            detail: String::new(),
+        }
     }
 }
 
@@ -205,4 +176,38 @@ pub fn install_winusb_driver() -> Result<ServiceDriverStatus, String> {
     }
 
     Ok(check_service_driver())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn windows_driver_status_entry_point() {
+        let s = check_service_driver();
+        assert!([
+            "absent",
+            "unknown",
+            "ok",
+            "missing",
+            "deviceError",
+            "mixed",
+            "conflict"
+        ]
+        .contains(&s.status.as_str()));
+        if s.status == "ok" {
+            assert!(s
+                .service
+                .split(", ")
+                .all(|n| n.eq_ignore_ascii_case("WinUSB") || n.eq_ignore_ascii_case("libusbK")));
+            assert!(!s.service.is_empty());
+        }
+        if s.status == "absent" {
+            assert!(s.service.is_empty());
+        }
+        println!(
+            "Driver status: {} | Manager INF: {:?} | MSC present: {:?}",
+            s.status, s.package_installed, s.msc_present
+        );
+    }
 }

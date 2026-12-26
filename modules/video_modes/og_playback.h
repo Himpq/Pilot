@@ -6,6 +6,7 @@
 
 /** Initialize permanent playback patches, CP DMM 0x369 resize, and GOT guard. */
 void vmod_pb_init(const PilotApi *api);
+void vmod_pb_trace_tick(const PilotApi *api);
 
 /** Re-verify and self-heal av-cam.bin + CP DMM 0x369 after standby/wake. */
 void vmod_pb_reapply(const PilotApi *api, const char *tag);

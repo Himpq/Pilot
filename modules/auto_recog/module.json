@@ -1,7 +1,7 @@
 ﻿{
   "name": "auto_recog",
-  "description": "Automatic 6-subject recognition switching (Human / Animal / Bird / Insect / Car-Train / Airplane) with Half-Press Only (S1/AF-ON) power-saving mode",
-  "version": "0.1.0-test.1",
+  "description": "Automatic 6-subject recognition switching (Human / Animal / Bird / Insect / Car-Train / Airplane) with Video Auto, 3-mode AF trigger (Always / AF-On Only / Idle Only), Pause on Lock, and Subject presets",
+  "version": "0.2.0",
   "abi": 2,
   "devices": ["a6700"],
   "modules": ["pilot_auto_recog.so"],

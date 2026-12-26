@@ -24,6 +24,21 @@ Download `PilotManager-win64.zip` from [Releases](https://github.com/Himpq/Pilot
 - No local Python installation required (bundles official Python 3.13 Embeddable + `pyusb`, `pycryptodomex`, `libusb-package`).
 - Does **not** bundle any Sony firmware files; all verification and pre-write backups are read directly from your own camera over USB.
 
+## Windows USB setup for AP Verify
+
+AP Verify requires the camera to switch from its normal MSC identity (A6700
+054C:0E76) to Sony service mode (054C:0336). USBSTOR permits SD-card access,
+but does not provide the initial raw USB handshake. Installing the Manager
+WinUSB package for 0336 alone does not prepare 0E76. We verified that libusbK
+on 0E76 opens successfully on an A6700. See the
+[upstream PMCA-RE service-mode instructions](https://github.com/ma1co/Sony-PMCA-RE#service-mode).
+Any normal-mode driver change must be a deliberate user action; restore
+USBSTOR afterwards for normal USB storage access. Linux/macOS avoids having
+to change Windows bindings.
+
+Both current device bindings and the staged 0336 driver package are shown
+separately. A staged package does not guarantee an active connection.
+
 ## Build from Source
 
 Requirements: Node.js 18+, Rust (MSVC toolchain), Python 3.13 (for portable packaging).

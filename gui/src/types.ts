@@ -190,7 +190,10 @@ export interface CommunityCatalog {
 }
 
 export interface ServiceDriverStatus {
-  status: "ok" | "conflict" | "missing" | string;
+  status: "ok" | "conflict" | "missing" | "absent" | "deviceError" | "mixed" | "unknown";
+  packageInstalled: boolean | null;
+  mscPresent: boolean | null;
+  mscService: string;
   service: string;
   helperAvailable: boolean;
   detail: string;

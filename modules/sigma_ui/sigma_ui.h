@@ -3,6 +3,7 @@
 
 #include "../../patch/pilot.h"
 #include "targets/target.h"
+#include "pilot_a6700_playback_keys.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -67,6 +68,8 @@ void        sigma_input_set_mode(int mode);
 int         sigma_input_get_mode(void);
 void        sigma_input_set_trigger(int trigger_mode);
 int         sigma_input_get_trigger(void);
+int         sigma_input_regular_allowed(void);
+int         sigma_regular_foreground(void);
 int         sigma_input_poll_hold_trigger(void);
 void        sigma_input_set_watch_dial(int enabled);
 void        sigma_input_set_menu_open(int open, uint32_t swallow_release_key);
@@ -98,6 +101,18 @@ void        sigma_menu_set_sniffer_log(int enabled);
 /* sigma_lv_hide.c */
 int         sigma_lv_hide_install(const PilotApi *api);
 void        sigma_lv_set_hidden(int hidden);
+
+/* sigma_playback.c */
+void sigma_pb_init(const PilotApi *api, uintptr_t base);
+int sigma_pb_in_playback(void);
+int sigma_pb_in_shooting(void);
+int sigma_pb_available(void);
+int sigma_pb_opened(void);
+int sigma_pb_exit_key(uint32_t code);
+void sigma_pb_open(void);
+void sigma_pb_event(const SigmaInputEvent *event);
+void sigma_pb_tick(void);
+void sigma_pb_request_close(void);
 
 /* sigma_cam.c */
 void        sigma_cam_init(void);
