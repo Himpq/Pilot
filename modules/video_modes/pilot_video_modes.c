@@ -749,8 +749,17 @@ static void seq_0x25_hook(void *self) {
     __atomic_sub_fetch(&g_in_seq_0x25, 1, __ATOMIC_ACQ_REL);
 }
 
+/* Optional query for Shutter Angle. Publish only after the original
+ * prologue was verified and the complete trampoline was installed. */
+__attribute__((visibility("default")))
+int pilot_video_modes_transition_ready_v1(uint64_t target) {
+    return __atomic_load_n(&g_seq_0x25_hook_armed, __ATOMIC_ACQUIRE) &&
+           target == (uint64_t)(uintptr_t)seq_0x25_hook &&
+           !__atomic_load_n(&g_in_seq_0x25, __ATOMIC_ACQUIRE);
+}
+
 static void install_seq_0x25_hook(const PilotApi *api) {
-    if (g_seq_0x25_hook_armed || !api || !api->memory_read || !api->memory_patch)
+    if (__atomic_load_n(&g_seq_0x25_hook_armed, __ATOMIC_ACQUIRE) || !api || !api->memory_read || !api->memory_patch)
         return;
     u64 appfw = pm_find_so_base("appFw.so");
     if (!appfw) return;
@@ -797,7 +806,7 @@ static void install_seq_0x25_hook(const PilotApi *api) {
         pm_emit_log(api, "VMOD_SEQ0X25_HOOK skip=PATCH_FAILED");
         return;
     }
-    g_seq_0x25_hook_armed = 1;
+    __atomic_store_n(&g_seq_0x25_hook_armed, 1, __ATOMIC_RELEASE);
     pm_emit_log(api, "VMOD_SEQ0X25_HOOK ok=1 site=0x34096ec");
 }
 
