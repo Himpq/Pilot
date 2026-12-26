@@ -32,6 +32,12 @@ Pro; see [`a7c2/A7C2_PORT.md`](a7c2/A7C2_PORT.md).
 - **Wi-Fi configuration mode**: the MenuUI/SigmaUI-compatible module menu
   exposes `Default`, `Force wifi.conf`, and `System Wi-Fi only`. The selected
   value is persisted as `wifi_mode=0|1|2` in `wifi.conf`.
+- **In-process SDB restart**: the `Restart SDB` / `重启 SDB` action in the
+  module menu restarts only the SDB service, without rebooting the camera.
+  It stops the TCP/UDP listeners and active clients, unloads SDB debug
+  modules, stops SDB-owned Wi-Fi helpers (never the stock Wi-Fi service),
+  reloads `wifi.conf`, and starts fresh service threads. Existing SDB
+  connections are dropped during the restart.
 - **Suspend/resume awareness**: inline-hooks `wlanResource_sus` and
   `wlanResource_res` through near trampolines that replay Sony's original
   instructions. SDB stops its standalone `wpa_supplicant`/`dhcpcd` and brings
