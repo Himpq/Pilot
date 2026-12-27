@@ -1,6 +1,7 @@
 /* Included by pilot_shutter_angle_ap.c. */
 
 #include "shutter_capture_rate.h"
+#include "shutter_transition.h"
 
 #define SHUT_DRIVE_AP        0x034FE984u
 #define VAR_SET_AP           0x02355A8Cu
@@ -35,12 +36,18 @@ typedef struct {
 
 static int var_movie_context(uint32_t *format)
 {
-    uint32_t mode, transition;
+    uint32_t mode;
+    ShutterTransitionEntry transition;
     if (pilot->memory_read(appfw + SYSTEM_MODE, &mode, sizeof(mode)) != PILOT_STATUS_OK ||
         mode != 3u)
         return 0;
-    if (pilot->memory_read(appfw + MODE_TRANSITION, &transition, sizeof(transition)) != PILOT_STATUS_OK ||
-        transition != 0xA9B67BFDu ||
+    if (pilot->memory_read(appfw + MODE_TRANSITION, &transition, sizeof(transition)) != PILOT_STATUS_OK)
+        return 0;
+
+    ShutterTransitionOwner owner = NULL;
+    if (transition.load == 0x58000050u)
+        owner = (ShutterTransitionOwner)dlsym(RTLD_DEFAULT, "pilot_video_modes_transition_ready_v1");
+    if (!shutter_transition_ready(&transition, owner) ||
         pilot->memory_read(appfw + MOVIE_FORMAT_AP, format, sizeof(*format)) != PILOT_STATUS_OK ||
         *format < 5u || *format > 10u)
         return 0;
