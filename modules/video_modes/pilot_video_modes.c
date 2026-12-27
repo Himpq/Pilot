@@ -49,13 +49,14 @@
 #include <time.h>
 #include <unistd.h>
 
-PILOT_MODULE_META("video_modes", "0.3.1", "pm_hub=1,hs50=150/250/300,hs24=100/150/200,og3k=3072x2048,og3k_bin=3072x2048+25/30/50/60p+pb_swap_fix,og2k=col4+375si+320m+pin1,proxy=1152x768+1536x1024,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx_unit_fix")
+PILOT_MODULE_META("video_modes", "0.3.2", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs50,hs24,og3k,og3k_bin=25-60p+pb_swap,og2k=375si+320m,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx")
 
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
 
 #include "stock_boot_diagnostic.h"
 #include "og_lifecycle.h"
+#include "wake_guard.h"
 #include "lcd_dial_setup.h"
 #include "sq_guard.h"
 #include "video_mode_menu.h"
@@ -189,7 +190,29 @@ static u64 g_appfw_base = 0;
 static PilotPmHub *g_pm_hub = NULL;
 static int g_pm_handle = -1;
 static int g_pm_hooks_active = 0;
+static volatile int g_pm_suspending = 0;
+static volatile uint32_t g_pm_resume_epoch = 0u;
+static volatile uint64_t g_pm_resume_mono_ms = 0u;
 static volatile int g_pm_resume_pending = 0;
+
+static uint64_t vmod_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int vmod_pm_is_suspending(void) {
+    return __atomic_load_n(&g_pm_suspending, __ATOMIC_ACQUIRE) ||
+           pilot_pm_is_suspending(g_pm_hub);
+}
+
+static int vmod_pm_interrupted(uint32_t expected_epoch) {
+    if (__atomic_load_n(&g_pm_suspending, __ATOMIC_ACQUIRE))
+        return 1;
+    if (g_pm_hub)
+        return pilot_pm_is_interrupted(g_pm_hub, expected_epoch);
+    return 0;
+}
 
 static inline int native_fmt_ext_active(void) {
     return g_native_fmt_ext_ready &&
@@ -3004,12 +3027,21 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
     (void)vmod_cp_dcache_flush_spans(api, al_pre, kind == 0 ? 4u : 3u);
 
     if (enable) {
+        char step[64];
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=pre_flush kind=%d pal=%d", kind, pal);
+        pm_emit_log(api, step);
         /* Cold AP + AV-CAM + CP RO tables first; live DMM/Sensor/idx3 RAM last right before 0xCA.
          * Gate every layer on the previous layer succeeding to avoid half-patched hybrids. */
         rc_mp = apply_al_libmpr_items(mode_mp, mode_mp_n, 1, &w_mp, &sk_mp);
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=avcam kind=%d mpr=%s", kind, rc_mp);
+        pm_emit_log(api, step);
         if (strcmp(rc_mp, "APPLY_OK") == 0)
             rc_av = apply_al_avcam_items(mode_av, mode_av_n, 1, &w_av, &sk_av);
-        if (strcmp(rc_av, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ro kind=%d av=%s", kind, rc_av);
+        pm_emit_log(api, step);
+        if (strcmp(rc_av, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_lcd = "SUSPEND_ABORT";
+        else if (strcmp(rc_av, "APPLY_OK") == 0)
             rc_lcd = apply_al_cp_ro_items(api, AL6K_LCD_CP_RO, AL6K_LCD_CP_RO_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_lcd, "APPLY_OK") == 0)
             rc_sen_ro = apply_al_cp_ro_items(api, AL6K_SENSOR_CP_RO, AL6K_SENSOR_CP_RO_COUNT, 1, &w_cp, &sk_cp);
@@ -3017,7 +3049,11 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
             rc_50ro = use_50p
                 ? apply_al_cp_ro_items(api, AL6K_50P_SENSOR_CP_RO, AL6K_50P_SENSOR_CP_RO_COUNT, 1, &w_cp, &sk_cp)
                 : "APPLY_OK";
-        if (strcmp(rc_50ro, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ram kind=%d ro=%s", kind, rc_50ro);
+        pm_emit_log(api, step);
+        if (strcmp(rc_50ro, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_dmm = "SUSPEND_ABORT";
+        else if (strcmp(rc_50ro, "APPLY_OK") == 0)
             rc_dmm = apply_al_cp_ram_items(api, AL6K_DMM_CP_RAM, AL6K_DMM_CP_RAM_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_dmm, "APPLY_OK") == 0)
             rc_sen_ram = apply_al_cp_ram_items(api, AL6K_SENSOR_CP_RAM, AL6K_SENSOR_CP_RAM_COUNT, 1, &w_cp, &sk_cp);
@@ -3033,9 +3069,17 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
                 : "APPLY_OK";
         if (strcmp(rc_50sr, "APPLY_OK") == 0)
             rc_cp = apply_al_cp_ram_items(api, mode_cp, mode_cp_n, 1, &w_cp, &sk_cp);
-        if (strcmp(rc_cp, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_ap kind=%d ram=%s", kind, rc_cp);
+        pm_emit_log(api, step);
+        if (strcmp(rc_cp, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_px_ap = "SUSPEND_ABORT";
+        else if (strcmp(rc_cp, "APPLY_OK") == 0)
             rc_px_ap = apply_large_og_proxy_ap(1);
-        if (strcmp(rc_px_ap, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_av kind=%d px_ap=%s", kind, rc_px_ap);
+        pm_emit_log(api, step);
+        if (strcmp(rc_px_ap, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_px_av = "SUSPEND_ABORT";
+        else if (strcmp(rc_px_ap, "APPLY_OK") == 0)
             rc_px_av = apply_large_og_proxy_avcam(api, 1);
         if (strcmp(rc_px_av, "APPLY_OK") == 0)
             rc_pins = "NOCP";
@@ -3285,22 +3329,43 @@ static int run_og3k_bin(const PilotApi *api, int enable) {
     (void)vmod_cp_dcache_flush_spans(api, pre_spans, 2u);
 
     if (enable) {
+        char step[64];
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=pre_flush kind=3kbin pal=%d", pal);
+        pm_emit_log(api, step);
         rc_mp = apply_al_libmpr_items(AL3K_BIN_LIBMPR, AL3K_BIN_LIBMPR_COUNT, 1, &w_mp, &sk_mp);
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=avcam kind=3kbin mpr=%s", rc_mp);
+        pm_emit_log(api, step);
         if (strcmp(rc_mp, "APPLY_OK") == 0)
             rc_av = apply_al_avcam_items(AL3K_BIN_AVCAM, AL3K_BIN_AVCAM_COUNT, 1, &w_av, &sk_av);
-        if (strcmp(rc_av, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ro kind=3kbin av=%s", rc_av);
+        pm_emit_log(api, step);
+        if (strcmp(rc_av, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_lcd = "SUSPEND_ABORT";
+        else if (strcmp(rc_av, "APPLY_OK") == 0)
             rc_lcd = apply_al_cp_ro_items(api, AL6K_LCD_CP_RO, AL6K_LCD_CP_RO_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_lcd, "APPLY_OK") == 0)
             rc_s16 = apply_al_cp_ro_items(api, AL3K_BIN_S16_EXTRA, AL3K_BIN_S16_EXTRA_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_s16, "APPLY_OK") == 0)
             rc_ro = apply_al_cp_ro_items(api, AL3K_BIN_CP_RO, AL3K_BIN_CP_RO_COUNT, 1, &w_cp, &sk_cp);
-        if (strcmp(rc_ro, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ram kind=3kbin ro=%s", rc_ro);
+        pm_emit_log(api, step);
+        if (strcmp(rc_ro, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_drv = "SUSPEND_ABORT";
+        else if (strcmp(rc_ro, "APPLY_OK") == 0)
             rc_drv = apply_og3k_bin_drvrec(api, pal, 1, &w_cp, &sk_cp);
         if (strcmp(rc_drv, "APPLY_OK") == 0)
             rc_idx3 = apply_og3k_bin_idx3(api, 1, &w_cp, &sk_cp);
-        if (strcmp(rc_idx3, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_ap kind=3kbin ram=%s", rc_idx3);
+        pm_emit_log(api, step);
+        if (strcmp(rc_idx3, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_px_ap = "SUSPEND_ABORT";
+        else if (strcmp(rc_idx3, "APPLY_OK") == 0)
             rc_px_ap = apply_large_og_proxy_ap(1);
-        if (strcmp(rc_px_ap, "APPLY_OK") == 0)
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_av kind=3kbin px_ap=%s", rc_px_ap);
+        pm_emit_log(api, step);
+        if (strcmp(rc_px_ap, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+            rc_px_av = "SUSPEND_ABORT";
+        else if (strcmp(rc_px_ap, "APPLY_OK") == 0)
             rc_px_av = apply_large_og_proxy_avcam(api, 1);
     } else {
         rc_idx3 = apply_og3k_bin_idx3(api, 0, &w_cp, &sk_cp);
@@ -4669,70 +4734,163 @@ static int check_cp_reset_to_stock(const PilotApi *api, int mode) {
 
 static int reapply_mode_after_wake(const PilotApi *api, int cur) {
     char line[128];
-    if (pilot_pm_is_suspending(g_pm_hub))
-        return 0;
-    /* Hard guard: never run 0x25 mode transitions outside normal REC_MOVIE
-     * (sm=3, non-S&Q/TL) or while the sysmode hook is unpatching for S&Q. */
+    const uint32_t pm_epoch = pilot_pm_epoch(g_pm_hub);
+    /* Hard guard: never run 0x25 mode transitions outside settled idle REC_MOVIE
+     * (sm=3, non-S&Q/TL, no pending seq) or while suspending / unpatching for S&Q. */
     u32 cur_sm = 0, cur_em = 0;
     int in_sq = is_sq_context(api, &cur_sm, &cur_em);
-    if (cur_sm != 3u || in_sq || __atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE)) {
-        snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY skip sm=%u em=%u", cur_sm, cur_em);
+    if (vmod_pm_interrupted(pm_epoch) || cur_sm != 3u || in_sq ||
+        __atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) ||
+        read_idle_capture_mode(api) != 3u) {
+        snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY skip sm=%u em=%u sus=%d",
+                 cur_sm, cur_em, vmod_pm_is_suspending());
         pm_emit_log(api, line);
         return 0;
     }
-    PilotStatus ready = pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 50u, 50u);
-    if (pilot_pm_is_suspending(g_pm_hub))
+    snprintf(line, sizeof(line), "VMOD_WAKE_STEP s=enter mode=%s ep=%u", kModeNames[cur], pm_epoch);
+    pm_emit_log(api, line);
+    PilotStatus ready = pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 16u, 50u);
+    if (vmod_pm_interrupted(pm_epoch)) {
+        pm_emit_log(api, "VMOD_WAKE_REAPPLY defer reason=suspend_preflight");
         return 0;
+    }
     if (ready != PILOT_STATUS_OK || !check_mode_uipc(api, cur, cur)) {
         snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s preflight_retry ready=%d",
                  kModeNames[cur], (int)ready);
         pm_emit_log(api, line);
-        /* Nothing was written yet; let the wake watchdog retry once CP/UIPC settles. */
-        if (!pilot_pm_is_suspending(g_pm_hub))
-            usleep(500000);
+        /* Nothing was written yet; let the wake gate back off and retry once settled. */
         return 0;
     }
 
     wait_appfw_settle(api, 0u);
-    if (pilot_pm_is_suspending(g_pm_hub))
+    in_sq = is_sq_context(api, &cur_sm, &cur_em);
+    if (vmod_pm_interrupted(pm_epoch) || cur_sm != 3u || in_sq ||
+        __atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) ||
+        read_idle_capture_mode(api) != 3u) {
+        snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY defer reason=not_idle sm=%u em=%u sus=%d",
+                 cur_sm, cur_em, vmod_pm_is_suspending());
+        pm_emit_log(api, line);
         return 0;
+    }
+
     vmod_acquire_switch_lock();
     vmod_patch_begin(api);
     u32 original_sysmode = read_appfw_sysmode(api);
     int in_playback = 0;
+    int pb_guard_active = 0;
     int uses_al = vmod_is_large_og(cur);
     int uses_pb = uses_al || cur == VMODE_OG2K;
-    int ok = (!uses_pb || prepare_al_dmm(api, original_sysmode, &in_playback)) &&
-             apply_video_mode(api, cur, 1);
+    int ok = 1;
+    int suspended = 0;
+
+    if (uses_pb) {
+        pm_emit_log(api, "VMOD_WAKE_STEP s=dmm_start");
+        vmod_pb_guard_begin_enter();
+        pb_guard_active = 1;
+        ok = prepare_al_dmm(api, original_sysmode, &in_playback);
+        if (ok && in_playback) {
+            vmod_pb_guard_lock_0x25();
+            if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
+                pm_emit_log(api, "VMOD_PB_GUARD_RETRY reason=ESCAPED_PB");
+                __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
+                ok = prepare_al_dmm(api, original_sysmode, &in_playback);
+                if (ok && in_playback) {
+                    vmod_pb_guard_lock_0x25();
+                    if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
+                        pm_emit_log(api, "VMOD_PB_GUARD_FAIL reason=NOT_IN_PB");
+                        ok = 0;
+                    }
+                }
+            }
+        }
+        if (!ok || !in_playback) {
+            vmod_pb_guard_end();
+            pb_guard_active = 0;
+        }
+    }
+    if (ok && vmod_pm_interrupted(pm_epoch)) {
+        suspended = 1;
+        ok = 0;
+    }
+    if (ok) {
+        pm_emit_log(api, "VMOD_WAKE_STEP s=apply_start");
+        ok = apply_video_mode(api, cur, 1);
+        snprintf(line, sizeof(line), "VMOD_WAKE_STEP s=apply_done ok=%d", ok);
+        pm_emit_log(api, line);
+    }
     int settings_restore_ok = 1;
-    if (ok)
+    if (ok && vmod_pm_interrupted(pm_epoch)) {
+        suspended = 1;
+        ok = 0;
+    }
+    if (ok) {
         ok = apply_movie_settings(api, cur, &settings_restore_ok);
-    if (ok)
+        snprintf(line, sizeof(line), "VMOD_WAKE_STEP s=settings_done ok=%d", ok);
+        pm_emit_log(api, line);
+    }
+    if (ok) {
         ok = vmod_patch_flush_cp_dcache("wake_commit");
-    if (!ok)
-        (void)vmod_patch_rollback(0);
+        snprintf(line, sizeof(line), "VMOD_WAKE_STEP s=flush_done ok=%d", ok);
+        pm_emit_log(api, line);
+    }
+
+    int wrote = vmod_patch_checkpoint() != 0;
+    int rollback_ok = 1;
+    if (!ok) {
+        if (wrote) {
+            if (!in_playback || read_appfw_sysmode(api) == 4u)
+                rollback_ok = vmod_patch_rollback(0);
+            else
+                rollback_ok = 0;
+        }
+        if (vmod_pm_interrupted(pm_epoch))
+            suspended = 1;
+    }
     vmod_patch_end();
-    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
-    int restore_mode = in_playback ||
-                       (uses_pb && original_sysmode == 3u && read_appfw_sysmode(api) != original_sysmode);
+
     if (ok) {
         update_format_labels(cur);
         set_lv_spec_mode(api, cur);
         __atomic_store_n(&g_active_og_lcd, uses_al ? 1 : 0, __ATOMIC_RELEASE);
+        if (!vmod_pm_interrupted(pm_epoch)) {
+            vmod_pb_reapply(api, "wake");
+        } else {
+            suspended = 1;
+        }
     }
-    vmod_pb_reapply(api, "wake");
-    int iif_forced = (ok && mode_uses_uipc(cur)) ? set_cp_iif_force_reload(api, 1) : 0;
-    int movie_ready = !restore_mode || leave_playback_mode(api, original_sysmode);
+    /* Keep g_in_vmod_switch held across vmod_pb_reapply() so foreign hooks cannot race it. */
+    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
+    vmod_pb_guard_release_and_log(api, &pb_guard_active);
+
+    if (suspended && (!ok && (!wrote || rollback_ok))) {
+        pm_emit_log(api, "VMOD_WAKE_REAPPLY defer reason=suspend_abort");
+        return 0;
+    }
+
+    int restore_mode = in_playback ||
+                       (uses_pb && original_sysmode == 3u && read_appfw_sysmode(api) != original_sysmode);
+    int iif_forced = (ok && !suspended && mode_uses_uipc(cur)) ? set_cp_iif_force_reload(api, 1) : 0;
+    int movie_ready = (!restore_mode || suspended) ? !restore_mode : leave_playback_mode(api, original_sysmode);
     int reload_ok = 0;
-    if (ok && movie_ready)
-        reload_ok = reload_movie_pipeline(api, cur, 1);
+    if (ok && movie_ready && !suspended) {
+        u32 sm_now = 0, em_now = 0;
+        if (vmod_pm_interrupted(pm_epoch) || read_sq_guard(api, &sm_now, &em_now) != VMOD_GUARD_SAFE) {
+            snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY reload_skip sm=%u em=%u sus=%d",
+                     sm_now, em_now, vmod_pm_is_suspending());
+            pm_emit_log(api, line);
+            suspended = 1;
+        } else {
+            pm_emit_log(api, "VMOD_WAKE_STEP s=reload_start");
+            reload_ok = reload_movie_pipeline(api, cur, 1);
+        }
+    }
     if (iif_forced)
         (void)set_cp_iif_force_reload(api, 0);
     int cp_still_stock = reload_ok && check_cp_reset_to_stock(api, cur);
-    snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s ok=%d reload=%d cp_still_stock=%d",
-             kModeNames[cur], ok, reload_ok, cp_still_stock);
+    snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s ok=%d reload=%d cp_still_stock=%d sus=%d",
+             kModeNames[cur], ok, reload_ok, cp_still_stock, suspended);
     pm_emit_log(api, line);
-    if (pilot_pm_is_suspending(g_pm_hub))
+    if (suspended && ok && !cp_still_stock)
         return 0;
     /* The wake baseline can already contain stale AP and AV-CAM state. */
     if (!ok || !settings_restore_ok || !reload_ok || cp_still_stock) {
@@ -4748,47 +4906,17 @@ static int reapply_mode_after_wake(const PilotApi *api, int cur) {
 static void on_vmod_pm_suspend(uint32_t suspend_count, void *user_data) {
     (void)suspend_count;
     (void)user_data;
+    __atomic_store_n(&g_pm_suspending, 1, __ATOMIC_RELEASE);
 }
 
 static void on_vmod_pm_resume(const PilotPmResumeInfo *info, void *user_data) {
     (void)user_data;
-    if (!info || !g_api)
-        return;
-
-    if (!__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE) &&
-        !pilot_pm_is_interrupted(info->hub, info->epoch)) {
-        pthread_mutex_lock(&g_state_lock);
-        int cur = g_applied_mode;
-        pthread_mutex_unlock(&g_state_lock);
-
-        if (cur == VMODE_STOCK) {
-            if (info->cp_ready && !pilot_pm_is_interrupted(info->hub, info->epoch))
-                vmod_pb_reapply(g_api, "wake");
-            __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
-        } else if (VMOD_STOCK_BOOT_DIAGNOSTIC && vmod_is_large_og(cur)) {
-            __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
-        } else {
-            int wiped = check_cp_reset_to_stock(g_api, cur);
-            char msg[128];
-            snprintf(msg, sizeof(msg),
-                     "VMOD_PM_RESUME ep=%u mode=%s ap=%d cp=%d wiped=%d",
-                     info->epoch, kModeNames[cur], info->ap_ready, info->cp_ready, wiped);
-            pm_emit_log(g_api, msg);
-
-            if (!wiped) {
-                if (info->cp_ready && !pilot_pm_is_interrupted(info->hub, info->epoch))
-                    vmod_pb_reapply(g_api, "wake");
-                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
-            } else if (!pilot_pm_is_interrupted(info->hub, info->epoch)) {
-                vmod_rec_block_enter();
-                int done = reapply_mode_after_wake(g_api, cur);
-                vmod_rec_block_leave();
-                __atomic_store_n(&g_pm_resume_pending, done ? 0 : 1, __ATOMIC_RELEASE);
-            } else {
-                __atomic_store_n(&g_pm_resume_pending, 1, __ATOMIC_RELEASE);
-            }
-        }
-    }
+    uint64_t now_ms = vmod_now_ms();
+    __atomic_store_n(&g_pm_resume_mono_ms, now_ms, __ATOMIC_RELEASE);
+    if (info && info->epoch != 0u)
+        __atomic_store_n(&g_pm_resume_epoch, info->epoch, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pm_resume_pending, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pm_suspending, 0, __ATOMIC_RELEASE);
 
     pthread_mutex_lock(&g_state_lock);
     pthread_cond_signal(&g_state_cond);
@@ -4900,7 +5028,7 @@ static void *vmode_worker(void *unused) {
         if (g_pm_hub && g_pm_hub->register_listener) {
             const PilotPmListenerSpec lspec = {
                 .name       = "pilot_video_modes",
-                .priority   = PILOT_PM_PRIO_DEFAULT,
+                .priority   = PILOT_PM_PRIO_UI,
                 .on_suspend = on_vmod_pm_suspend,
                 .on_resume  = on_vmod_pm_resume,
                 .user_data  = NULL,
@@ -4970,6 +5098,7 @@ static void *vmode_worker(void *unused) {
     }
 
     struct vmod_lcd_refresh_state lcd = {0};
+    struct vmod_wake_gate wake_gate = {0};
     u32 last_diag_capture = UINT32_MAX;
     struct vmod_dial_setup dial = {0};
     while (!__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE)) {
@@ -5031,7 +5160,8 @@ static void *vmode_worker(void *unused) {
                 pthread_mutex_lock(&g_state_lock);
             }
             if (g_desired_mode != g_applied_mode) break;
-            if (g_applied_mode == VMODE_STOCK && !nr_applied && !nr_requested) {
+            if (g_applied_mode == VMODE_STOCK && !nr_applied && !nr_requested &&
+                !__atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) {
                 pthread_cond_wait(&g_state_cond, &g_state_lock);
             } else {
                 struct timespec ts;
@@ -5042,7 +5172,22 @@ static void *vmode_worker(void *unused) {
                     ts.tv_nsec -= 1000000000L;
                 }
                 (void)pthread_cond_timedwait(&g_state_cond, &g_state_lock, &ts);
-                if (pilot_pm_is_suspending(g_pm_hub)) continue;
+                if (vmod_pm_is_suspending()) continue;
+                if (g_applied_mode == VMODE_STOCK &&
+                    __atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) {
+                    uint64_t now_ms = vmod_now_ms();
+                    int has_resume = (__atomic_load_n(&g_pm_resume_epoch, __ATOMIC_ACQUIRE) != 0u);
+                    uint64_t resume_ms = __atomic_load_n(&g_pm_resume_mono_ms, __ATOMIC_ACQUIRE);
+                    if (vmod_wake_resume_settled(has_resume, resume_ms, now_ms)) {
+                        pthread_mutex_unlock(&g_state_lock);
+                        if (!vmod_pm_is_suspending())
+                            vmod_pb_reapply(api, "wake");
+                        __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+                        pthread_mutex_lock(&g_state_lock);
+                    }
+                    if (g_applied_mode == VMODE_STOCK && !nr_applied && !nr_requested)
+                        continue;
+                }
                 if (nr_requested || nr_applied) {
                     pthread_mutex_unlock(&g_state_lock);
                     service_nr(api, 0);
@@ -5076,24 +5221,32 @@ static void *vmode_worker(void *unused) {
                             last_diag_capture = sm;
                         }
                         service_dial_lcd_setup(api, &dial, active, sm);
-                    } else if ((!g_pm_hooks_active ||
-                                __atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) &&
-                               sm == 3u &&
-                               !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
-                               !pilot_pm_is_suspending(g_pm_hub)) {
-                        if (check_cp_reset_to_stock(api, active)) {
-                            usleep(50000);
-                            if (!pilot_pm_is_suspending(g_pm_hub) &&
-                                !is_sq_context(api, &sm, NULL) && sm == 3u &&
-                                !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
-                                __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE) == active &&
-                                check_cp_reset_to_stock(api, active)) {
-                                do_wake_reapply = 1;
-                                pthread_mutex_lock(&g_state_lock);
-                                break;
+                    } else if (!g_pm_hooks_active ||
+                               __atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) {
+                        uint64_t now_ms = vmod_now_ms();
+                        int suspending = vmod_pm_is_suspending();
+                        int has_resume = (__atomic_load_n(&g_pm_resume_epoch, __ATOMIC_ACQUIRE) != 0u);
+                        uint64_t resume_ms = __atomic_load_n(&g_pm_resume_mono_ms, __ATOMIC_ACQUIRE);
+                        int idle_movie = (!suspending &&
+                                          sm == 3u &&
+                                          !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
+                                          read_idle_capture_mode(api) == 3u);
+                        int cp_stock = 0;
+                        if (idle_movie &&
+                            now_ms >= wake_gate.cooldown_until_ms &&
+                            vmod_wake_resume_settled(has_resume, resume_ms, now_ms)) {
+                            cp_stock = check_cp_reset_to_stock(api, active);
+                            if (!cp_stock && __atomic_load_n(&g_pm_resume_pending, __ATOMIC_ACQUIRE)) {
+                                vmod_pb_reapply(api, "wake");
+                                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
                             }
-                        } else {
-                            __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+                        }
+                        if (vmod_wake_gate_observe(&wake_gate, now_ms, suspending,
+                                                   has_resume, resume_ms, idle_movie, cp_stock)) {
+                            vmod_wake_gate_reset(&wake_gate);
+                            do_wake_reapply = 1;
+                            pthread_mutex_lock(&g_state_lock);
+                            break;
                         }
                     }
                     pthread_mutex_lock(&g_state_lock);
@@ -5106,11 +5259,17 @@ static void *vmode_worker(void *unused) {
 
         if (do_wake_reapply && target == cur && cur != VMODE_STOCK) {
             vmod_rec_block_enter();
-            if (reapply_mode_after_wake(api, cur))
-                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+            int done = reapply_mode_after_wake(api, cur);
             vmod_rec_block_leave();
+            if (!done) {
+                vmod_wake_gate_defer(&wake_gate, vmod_now_ms(), VMOD_WAKE_RETRY_BACKOFF_MS);
+            } else {
+                vmod_wake_gate_reset(&wake_gate);
+                __atomic_store_n(&g_pm_resume_pending, 0, __ATOMIC_RELEASE);
+            }
             continue;
         }
+        vmod_wake_gate_reset(&wake_gate);
         if (cur == target)
             continue;
 

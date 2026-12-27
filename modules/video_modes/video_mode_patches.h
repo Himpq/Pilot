@@ -14,6 +14,10 @@ int vmod_patch_rollback(size_t checkpoint);
 int vmod_patch_flush_cp_dcache(const char *phase);
 void vmod_patch_end(void);
 
+int vmod_cp_lock_acquire(int *fd_out);
+void vmod_cp_lock_release(int fd);
+int vmod_cp_dcache_flush_range_locked(const PilotApi *api, uint32_t start_va, uint32_t end_va);
+int vmod_cp_flush_icache_locked(const PilotApi *api);
 int vmod_cp_dcache_flush_spans(const PilotApi *api, const VmodCpSpan *spans, size_t count);
 int vmod_cp_dcache_flush_range(const PilotApi *api, uint32_t start_va, uint32_t end_va);
 
