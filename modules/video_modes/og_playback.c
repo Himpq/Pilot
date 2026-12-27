@@ -487,18 +487,25 @@ static int pb_apply_dmmyc_locked(const PilotApi *api, int enable, char *err, siz
     if (dmmyc_verify_guards(api, err, err_cap) != 0)
         return -1;
 
-    (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
+    int cp_lock = -1;
+    if (vmod_cp_lock_acquire(&cp_lock) != 0) {
+        pb_set_err(err, err_cap, "DMMYC_LOCK_FAIL");
+        return -1;
+    }
+
+    int ret = -1;
+    (void)vmod_cp_dcache_flush_range_locked(api, 0x0257F580u, 0x0257F680u);
 
     for (size_t i = 0; i < 7u; ++i) {
         const u8 *from = enable ? dmmyc_sz_sites[i].stock : dmmyc_sz_sites[i].changed;
         const u8 *to   = enable ? dmmyc_sz_sites[i].changed : dmmyc_sz_sites[i].stock;
         if (api->cp_mem->read(dmmyc_sz_sites[i].address, cur4, 4u) != PILOT_STATUS_OK) {
             pb_set_err(err, err_cap, "DMMYC_P1_RD_FAIL");
-            return -1;
+            goto out;
         }
         if (memcmp(cur4, from, 4u) != 0 && memcmp(cur4, to, 4u) != 0) {
             pb_set_err(err, err_cap, "DMMYC_SITE_UNEXPECTED");
-            return -1;
+            goto out;
         }
     }
 
@@ -506,7 +513,7 @@ static int pb_apply_dmmyc_locked(const PilotApi *api, int enable, char *err, siz
         /* Shrink 8->7 FIRST so bank usage never exceeds 102 MB at any step. */
         if (api->cp_mem->patch(DMMYC_TERM_ADDR, dmmyc_term_stock, dmmyc_term_changed, 20u) != PILOT_STATUS_OK) {
             pb_set_err(err, err_cap, "DMMYC_TERM_WR_FAIL");
-            return -1;
+            goto out;
         }
         for (size_t i = 0; i < 7u; ++i) {
             if (api->cp_mem->patch(dmmyc_sz_sites[i].address,
@@ -516,28 +523,31 @@ static int pb_apply_dmmyc_locked(const PilotApi *api, int enable, char *err, siz
                                              dmmyc_sz_sites[r].changed, dmmyc_sz_sites[r].stock, 4u);
                 }
                 (void)api->cp_mem->patch(DMMYC_TERM_ADDR, dmmyc_term_changed, dmmyc_term_stock, 20u);
-                (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
+                (void)vmod_cp_dcache_flush_range_locked(api, 0x0257F580u, 0x0257F680u);
                 pb_set_err(err, err_cap, "DMMYC_WR_ROLLED_BACK");
-                return -1;
+                goto out;
             }
         }
     } else {
         for (size_t i = 0; i < 7u; ++i) {
             if (api->cp_mem->patch(dmmyc_sz_sites[i].address,
                                    dmmyc_sz_sites[i].changed, dmmyc_sz_sites[i].stock, 4u) != PILOT_STATUS_OK) {
-                (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
+                (void)vmod_cp_dcache_flush_range_locked(api, 0x0257F580u, 0x0257F680u);
                 pb_set_err(err, err_cap, "DMMYC_UN_SZ_FAIL");
-                return -1;
+                goto out;
             }
         }
         if (api->cp_mem->patch(DMMYC_TERM_ADDR, dmmyc_term_changed, dmmyc_term_stock, 20u) != PILOT_STATUS_OK) {
-            (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
+            (void)vmod_cp_dcache_flush_range_locked(api, 0x0257F580u, 0x0257F680u);
             pb_set_err(err, err_cap, "DMMYC_UN_TERM_FAIL");
-            return -1;
+            goto out;
         }
     }
-    (void)vmod_cp_dcache_flush_range(api, 0x0257F580u, 0x0257F680u);
-    return 0;
+    (void)vmod_cp_dcache_flush_range_locked(api, 0x0257F580u, 0x0257F680u);
+    ret = 0;
+out:
+    vmod_cp_lock_release(cp_lock);
+    return ret;
 }
 
 int vmod_pb_apply_dmmyc(const PilotApi *api, int enable, char *err, size_t err_cap) {
@@ -801,7 +811,12 @@ static int pb_apply_cp_3k_index(const PilotApi *api) {
             0xb0, 0xf5, 0x00, 0x6f, 0x05, 0xd0, 0x05, 0x21, 0xb0, 0xf5, 0x80, 0x5f,
             0x01, 0xd0, 0xff, 0x21, 0x00, 0xbf, 0x08, 0x46 } },
     };
+    int cp_lock = -1;
+    if (vmod_cp_lock_acquire(&cp_lock) != 0)
+        return 0;
     int ok = 1;
+    int patched_idx = 0;
+    int patched_vef = 0;
     for (size_t i = 0; i < 3u; ++i) {
         u8 cur[48];
         const size_t len = sites[i].len;
@@ -814,6 +829,8 @@ static int pb_apply_cp_3k_index(const PilotApi *api) {
         if (memcmp(cur, sites[i].old_b, len) != 0 ||
             api->cp_mem->patch(sites[i].va, sites[i].old_b, sites[i].new_b, len) != PILOT_STATUS_OK)
             ok = 0;
+        else
+            patched_idx = 1;
     }
     /* VefPathCmdSetPath::Execute (0x20f67e): map 3072 (0xc00) -> 2 (UHD) alongside 3840 (0xf00). */
     static const u8 vef_old[18] = {
@@ -831,7 +848,22 @@ static int pb_apply_cp_3k_index(const PilotApi *api) {
         if (memcmp(vef_cur, vef_old, sizeof(vef_cur)) != 0 ||
             api->cp_mem->patch(0x20f67eu, vef_old, vef_new, sizeof(vef_cur)) != PILOT_STATUS_OK)
             ok = 0;
+        else
+            patched_vef = 1;
     }
+    if (patched_idx) {
+        if (!vmod_cp_dcache_flush_range_locked(api, 0x2097fcu, 0x2098c6u))
+            ok = 0;
+    }
+    if (patched_vef) {
+        if (!vmod_cp_dcache_flush_range_locked(api, 0x20f67eu, 0x20f690u))
+            ok = 0;
+    }
+    if (patched_idx || patched_vef) {
+        if (!vmod_cp_flush_icache_locked(api))
+            ok = 0;
+    }
+    vmod_cp_lock_release(cp_lock);
     return ok;
 }
 
@@ -863,13 +895,20 @@ void vmod_pb_init(const PilotApi *api) {
 void vmod_pb_reapply(const PilotApi *api, const char *tag) {
     if (!api)
         return;
+    const char *t = tag ? tag : "wake";
     char av_err[48] = {0}, yc_err[48] = {0};
-    int av_rc = vmod_pb_apply_avcam(api, 1, av_err, sizeof(av_err));
-    int yc_rc = vmod_pb_apply_dmmyc(api, 1, yc_err, sizeof(yc_err));
-    int cp3k_ok = pb_apply_cp_3k_index(api);
     char line[192];
+    snprintf(line, sizeof(line), "VMOD_PB_STEP tag=%s s=avcam_start", t);
+    pm_emit_log(api, line);
+    int av_rc = vmod_pb_apply_avcam(api, 1, av_err, sizeof(av_err));
+    snprintf(line, sizeof(line), "VMOD_PB_STEP tag=%s s=dmmyc_start av=%d", t, av_rc == 0 ? 1 : 0);
+    pm_emit_log(api, line);
+    int yc_rc = vmod_pb_apply_dmmyc(api, 1, yc_err, sizeof(yc_err));
+    snprintf(line, sizeof(line), "VMOD_PB_STEP tag=%s s=cp3k_start dmmyc=%d", t, yc_rc == 0 ? 1 : 0);
+    pm_emit_log(api, line);
+    int cp3k_ok = pb_apply_cp_3k_index(api);
     snprintf(line, sizeof(line), "VMOD_PB_REAPPLY tag=%s av=%d(%s) dmmyc=%d(%s) cp3k=%d",
-             tag ? tag : "wake",
+             t,
              av_rc == 0 ? 1 : 0, av_rc == 0 ? "OK" : av_err,
              yc_rc == 0 ? 1 : 0, yc_rc == 0 ? "OK" : yc_err, cp3k_ok);
     pm_emit_log(api, line);
