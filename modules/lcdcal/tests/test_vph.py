@@ -94,7 +94,7 @@ def verify(path, snapshot=None):
         assert cpu.mem_read(stack+0x154,18) == data, idx
         assert cpu.mem_read(stack+0x14,294) == b''.join(channels), idx
     if snapshot:
-        # Replay a CP RAM snapshot independently of the live QEMU preview.
+        # Replay the captured CP panel calibration.
         def restore(addr):
             blob = (snapshot / f'{addr:x}.bin').read_bytes()
             cpu.mem_write(addr, blob)

@@ -3,9 +3,6 @@
 #include "pilot_ui.h"
 #include "pilot_config.h"
 #include "pilot_mod_util.h"
-#ifdef LCDCAL_QEMU
-#include "vdf.h"
-#endif
 #include "../../video_modes/video_mode_patches.h"
 #include "vph.h"
 #include <pthread.h>
@@ -24,53 +21,12 @@ static int sync_panel(const PilotCpMemApi *cp, uint32_t start, uint32_t end)
 #error LCD panel commands require ILCE-6700
 #endif
 PILOT_DECLARE_MODULE_MODEL();
-#ifndef LCDCAL_MODULE_NAME
-#define LCDCAL_MODULE_NAME "pilot_lcdcal.so"
-#endif
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int selected[PARAMS], applied[PARAMS];
 static Session session;
 
 #include "live.h"
-#ifdef LCDCAL_QEMU
-/* The headless LCD runs in mode 0. Request a refresh of that same
- * mode so AppFw does not wait for a continuous scanout surface. */
-static void refresh_virtual_panel(int wait_for_idle)
-{
-    const PilotCpMemApi *cp = pilot->cp_mem;
-    const uint32_t idle_addr = 0x1205a50, pending = 0x2268c10;
-    const uint32_t empty[2] = {0}, request_mode[2] = {1, 0};
-    uint32_t init, running, mode, signature, ptr, idle;
-    if (!PM_CP_HAS(cp, patch) || !cp->read ||
-        !word(cp, 0x54cac8, &signature) || signature != 0xaf03b5f0 ||
-        !word(cp, 0x2268bf8, &init) || init != 1 ||
-        !word(cp, 0x2268c18, &running) || running ||
-        !word(cp, 0x2268c2c, &mode) || mode ||
-        !word(cp, 0x12059c0, &ptr) || ptr != 0xd06c04 ||
-        !word(cp, 0x12059c4, &ptr) || ptr != idle_addr - 0x58 ||
-        !word(cp, idle_addr, &idle) || idle > 1) return;
-    // Same pending mode input as BACD8E. CP owns all acknowledgements.
-    if (cp->patch(pending, empty, request_mode, sizeof empty)) return;
-    uint32_t one = 1;
-    if (!idle && cp->patch(idle_addr, &idle, &one, 4)) {
-        cp->patch(pending, request_mode, empty, sizeof empty);
-        return;
-    }
-    uint8_t cmd[] = {1,32,24,2,12,0,1,0,0,0,0,0};
-    uint8_t reply[16] = {0};
-    int rc = vdf_exchange(cmd, sizeof cmd, reply);
-    // Direct edits already wait for their own live generation in display_preview.
-    // Allow the stock restore request to settle before polling.
-    if (wait_for_idle) pm_sleep_ms(300);
-    word(cp, 0x2268c18, &running);
-    word(cp, 0x2268c2c, &mode);
-    char msg[96];
-    snprintf(msg, sizeof msg, "LCD refresh rc=%d reply=%02x%02x status=%u mode=%u active=%u",
-             rc, reply[3], reply[2], reply[8], mode, running);
-    pm_emit_log(pilot, msg);
-}
-#endif
 static const char *const keys[] = {"temp","tint","sat","contrast","gamma","red","green","blue"};
 
 static int save(const int *p)
@@ -132,17 +88,10 @@ static int preview(const int *values)
     return display_preview(cp, values);
 }
 
-#if defined(LCDCAL_QEMU) && defined(LCDCAL_SWEEP)
-#include "../tests/sweep.h"
-#endif
-
 static void *edit_live(void *unused)
 {
     (void)unused;
     uint64_t start = now_ms();
-#if defined(LCDCAL_QEMU) && defined(LCDCAL_SWEEP)
-    sweep_panel();
-#endif
     // selected is the saved starting point. applied tracks what is actually
     // on the LCD, which can still be stock after a cold start.
     int current[PARAMS], zero[PARAMS] = {0};
@@ -353,10 +302,6 @@ __attribute__((visibility("default"))) PilotStatus pilot_module_init(const Pilot
 {
     if (!pm_api_compatible(api, sizeof *api)) return PILOT_STATUS_INVALID_ARGUMENT;
     if (pilot) return PILOT_STATUS_OK;
-#ifdef LCDCAL_QEMU
-    dl_iterate_phdr(locate_fw, NULL);
-    if (!appfw) return PILOT_STATUS_UNSUPPORTED;
-#endif
     pilot = api;
 
     char cfg[192];
@@ -365,16 +310,12 @@ __attribute__((visibility("default"))) PilotStatus pilot_module_init(const Pilot
             selected[i] = pm_config_int(cfg, keys[i], 0, -7, 7);
     }
     // Loading a saved selection never changes the panel at startup.
-    PilotStatus rc = pilot_ui_register_menu(LCDCAL_MODULE_NAME, &menu);
+    PilotStatus rc = pilot_ui_register_menu("pilot_lcdcal.so", &menu);
     if (rc != PILOT_STATUS_OK) {
         pilot = NULL;
         return rc;
     }
-#ifdef LCDCAL_QEMU
-    live_ready = install_live(appfw);
-#else
     live_ready = install_live(pm_find_so_base("appFw.so"));
-#endif
     if (!live_ready) pm_emit_log(pilot, "LCD native controls unavailable");
     return rc;
 }

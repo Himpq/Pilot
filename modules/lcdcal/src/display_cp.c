@@ -111,14 +111,6 @@ LCD_FN static void lcd_render(const u16 *curve, u32 output, u32 logical, volatil
         if (!live) GAMMA(curve, output);
         return;
     }
-#ifdef LCDCAL_QEMU
-    // Mode 0 on the headless board skips the Sony panel startup pass.
-    // Replay its configuration once for the virtual rear LCD. The stock
-    // routine reads the panel flags and owns the MTX2 gate.
-    if (live && !r->commits && !READ(0x2268c2c) && !READ(0x229a7f8) &&
-        READ(0x229ac6c) == 7 && !READ(0xf42a732c))
-        ((void (*)(u32, u32))0xbc60d5u)(0, 0);
-#endif
     MATRIX(m, output);
     ++r->matrix_writes;
     GAMMA(y, output);

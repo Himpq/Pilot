@@ -7,7 +7,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R4, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP
 
 
-def verify(fw, panel, fixture, *, headless=False):
+def verify(fw, panel, fixture):
     blob = subprocess.check_output([fixture, fw])
     cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     cpu.mem_map(0x100000, 0x2200000)
@@ -44,11 +44,7 @@ def verify(fw, panel, fixture, *, headless=False):
     cpu.hook_add(UC_HOOK_CODE, lambda uc, addr, length, arg: callback.append(addr),
                  begin=0x5965e4, end=0x59743b)
     cpu.mem_write(0x19ca308, struct.pack('<5I',1,3,1,3,3))
-    if headless:
-        cpu.mem_write(0x229ac6c, struct.pack('<I', 7))
-        assert cpu.mem_read(0xf42a7314, 4) == bytes(4)
-    else:
-        run(0xbc60d4)
+    run(0xbc60d4)
     raw = cpu.mem_read(0x226e474, 408)
     for i in range(6):
         cmd = blob[3680+i*size:3680+(i+1)*size]
@@ -121,5 +117,4 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ('fw', 'panel', 'fixture'):
         parser.add_argument(field, type=Path)
-    parser.add_argument('--headless', action='store_true')
     verify(**vars(parser.parse_args()))

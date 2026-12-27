@@ -97,10 +97,6 @@ static int display_preview(const PilotCpMemApi *cp, const int *values)
         pm_emit_log(pilot, "LCD VPH publish failed");
         return 0;
     }
-#ifdef LCDCAL_QEMU
-    // Wake the headless display task. Later edits only need live events.
-    refresh_virtual_panel(0);
-#endif
     LcdReceipt r;
     const uint32_t receipt = display_state + offsetof(LcdDisplay, receipt);
     // Native reloads cannot acknowledge a live command. Poll for this
@@ -138,9 +134,6 @@ static void disable_display(const PilotCpMemApi *cp)
         return;
     }
     if (lcd_active(cp) && refresh_idle(cp) && request_refresh(cp)) {
-#ifdef LCDCAL_QEMU
-        refresh_virtual_panel(1);
-#endif
         if (refresh_idle(cp)) pm_emit_log(pilot, "LCD stock refresh requested");
         else pm_emit_log(pilot, "LCD stock refresh still pending");
     }

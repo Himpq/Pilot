@@ -10,9 +10,8 @@ fi
 
 build_lcdcal_cp() {
     local dir=$1
-    shift
     zig cc -target thumb-freestanding-eabi -mcpu=cortex_a15 -Oz -mfloat-abi=soft \
-        -ffreestanding "$@" \
+        -ffreestanding \
         -fno-stack-protector -fno-unwind-tables -Wall -Werror \
         -c "$lcdcal_dir/src/display_cp.c" -o "$dir/display_cp.o"
     "$PYTHON" "$lcdcal_dir/tools/display_object.py" "$dir/display_cp.o" "$dir/display_object.h"

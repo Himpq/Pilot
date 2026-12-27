@@ -58,10 +58,6 @@ static int editor_step(Editor *e, uint32_t key, int value)
         return 0;
     }
     if (e->phase != EDITING) return 0;
-    // The virtual rear panel maps Down to W (index) in single playback.
-#ifdef LCDCAL_QEMU
-    if (e->photo && key == 0x1f3) key = KEY_DOWN;
-#endif
     int delta = 0;
     switch (key) {
     case KEY_MENU:

@@ -8,18 +8,10 @@
 #include <stdatomic.h>
 
 // ILCE-6700 2.00. All graphics calls run on the LCD presenter thread.
-// Headless AP/CP boots into scr0132_0002. Production targets the rear LCD only.
-#ifdef LCDCAL_QEMU
-#define LIVE_SCREEN 1
-#define LIVE_RTTI 0x4ccbaf8
-#define LIVE_TEXT_IDX APPFW_LV_EVF_TEXT_IDX
-#define LIVE_UPDATE APPFW_LV_EVF_VTABLE_UPDATE_OFF
-#else
 #define LIVE_SCREEN 0
 #define LIVE_RTTI 0x4ccb1e8
 #define LIVE_TEXT_IDX APPFW_LV_LCD_TEXT_IDX
 #define LIVE_UPDATE APPFW_LV_LCD_VTABLE_UPDATE_OFF
-#endif
 static Editor editor;
 static void start_photo_locked(void);
 static uint8_t *still_presenter;
@@ -238,12 +230,6 @@ static void render_editor(uint8_t *host, const Editor *e)
         ((*(uintptr_t *)(panel->text[0] + 0x18) & ~(uintptr_t)3) != (uintptr_t)host + 0x100))
         mount_controls(host);
     if (panel->shown && panel->revision == e->revision) return;
-#ifdef LCDCAL_QEMU
-    char line[92];
-    snprintf(line, sizeof line, "LCD render focus=%d value=%d compare=%d", e->focus, e->values[e->focus],
-             e->compare);
-    pm_emit_log(pilot, line);
-#endif
     panel->revision = e->revision;
     panel->shown = 1;
     rect(0, 0, PARAM_Y, 640, 480 - PARAM_Y, FOOTER);
@@ -330,9 +316,6 @@ static void update_lcd(void *presenter, uint32_t flag)
         return;
     }
     show_controls(host, &e);
-#ifdef LCDCAL_QEMU
-    if (e.phase == ARMED) pm_emit_log(pilot, "LCD native controls mounted");
-#endif
     pthread_mutex_lock(&lock);
     if (editor.phase == ARMED) editor.phase = EDITING;
     pthread_mutex_unlock(&lock);
@@ -392,9 +375,6 @@ static void playback_frame(const Editor *e)
             pthread_mutex_lock(&lock);
             if (editor.phase == BROWSE) editor.photo = !!host;
             pthread_mutex_unlock(&lock);
-#ifdef LCDCAL_QEMU
-            pm_emit_log(pilot, host ? "LCD still ready" : "LCD still left");
-#endif
         }
         return;
     }
