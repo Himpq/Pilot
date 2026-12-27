@@ -39,13 +39,14 @@ static const VmodMovieSetting kHs4kQuality50p = { 0x2F74E70u, 0x23690F0u };
 #define VMOD_REGION_GETTER_OFF 0x2F82E50u
 #define VMOD_MENU_HIDE_OFF     0x237DFC4u /* mov w0, #0; ret */
 
-#define VMOD_M_6K     (1u << VMODE_6K)
-#define VMOD_M_OG4K   (1u << VMODE_OG4K)
-#define VMOD_M_OG57K  (1u << VMODE_OG57K)
-#define VMOD_M_OG3K   (1u << VMODE_OG3K)
-#define VMOD_M_HD     ((1u << VMODE_OG2K) | (1u << VMODE_1080OS))
-#define VMOD_M_4K_OG  (VMOD_M_OG4K | VMOD_M_OG57K | VMOD_M_OG3K)
-#define VMOD_M_ALL    (VMOD_M_6K | VMOD_M_4K_OG | VMOD_M_HD)
+#define VMOD_M_6K       (1u << VMODE_6K)
+#define VMOD_M_OG4K     (1u << VMODE_OG4K)
+#define VMOD_M_OG57K    (1u << VMODE_OG57K)
+#define VMOD_M_OG3K     (1u << VMODE_OG3K)
+#define VMOD_M_OG3K_BIN (1u << VMODE_OG3K_BIN)
+#define VMOD_M_HD       ((1u << VMODE_OG2K) | (1u << VMODE_1080OS))
+#define VMOD_M_4K_OG    (VMOD_M_OG4K | VMOD_M_OG57K | VMOD_M_OG3K)
+#define VMOD_M_ALL      (VMOD_M_6K | VMOD_M_4K_OG | VMOD_M_HD | VMOD_M_OG3K_BIN)
 
 typedef struct {
     uint32_t slot;    /* row + 0x40, stock visibility callback */
@@ -62,26 +63,28 @@ static const VmodMenuItem kMovieMenuItems[] = {
     { 0x4BA20D8u, 0x2351858u, VMOD_M_6K, 0 },
     { 0x4BA2178u, 0x2351858u, VMOD_M_6K, 0 },
     { 0x4BA2218u, 0x2351858u, VMOD_M_6K, 0 }, /* HS 8K */
-    { 0x4BA22B8u, 0x2351858u, VMOD_M_OG57K, 1 }, /* HS 4K */
+    { 0x4BA22B8u, 0x2351858u, VMOD_M_OG57K | VMOD_M_OG3K_BIN, 1 }, /* HS 4K (both regions for 3K Bin) */
     { 0x4BA2358u, 0x2351858u, VMOD_M_6K, 0 }, /* S 4K */
-    { 0x4BA23F8u, 0x2351858u, VMOD_M_6K, 0 }, /* S HD */
+    { 0x4BA23F8u, 0x2351858u, VMOD_M_6K | VMOD_M_OG3K_BIN, 0 }, /* S HD */
     { 0x4BA2498u, 0x2351858u, VMOD_M_6K, 0 }, /* S-I 4K */
-    { 0x4BA2538u, 0x2351858u, VMOD_M_6K, 0 }, /* S-I HD */
+    { 0x4BA2538u, 0x2351858u, VMOD_M_6K | VMOD_M_OG3K_BIN, 0 }, /* S-I HD */
 
     /* XAVC HS 4K frame rates */
-    { 0x4C37B28u, 0x2351580u, VMOD_M_6K | VMOD_M_4K_OG, 0 }, /* 60p */
+    { 0x4C37B28u, 0x2351580u, VMOD_M_6K | VMOD_M_4K_OG | VMOD_M_OG3K_BIN, 0 }, /* 60p */
     { 0x4C37D08u, 0x2351670u, VMOD_M_ALL, 0 }, /* 120p */
     { 0x4C37DA8u, 0x2350F7Cu, VMOD_M_ALL, 0 }, /* 100p */
     /* XAVC S 4K frame rates */
     { 0x4C31778u, 0x2351578u, VMOD_M_6K | VMOD_M_4K_OG, 0 }, /* 60p */
     { 0x4C31818u, 0x235127Cu, VMOD_M_OG57K, 0 }, /* 50p */
     { 0x4C318B8u, 0x2351574u, VMOD_M_4K_OG, 0 }, /* 30p */
+    { 0x4C319F8u, 0x2351570u, VMOD_M_OG3K_BIN, 0 }, /* 24p */
     { 0x4C31A98u, 0x22F93F8u, VMOD_M_ALL, 0 }, /* 120p */
     { 0x4C31B38u, 0x22F9464u, VMOD_M_ALL, 0 }, /* 100p */
     /* XAVC S-I 4K frame rates */
     { 0x4C3CBB8u, 0x235155Cu, VMOD_M_6K | VMOD_M_4K_OG, 0 }, /* 60p */
     { 0x4C3CC58u, 0x2351268u, VMOD_M_OG57K, 0 }, /* 50p */
     { 0x4C3CCF8u, 0x2351558u, VMOD_M_4K_OG, 0 }, /* 30p */
+    { 0x4C3CE38u, 0x2351554u, VMOD_M_OG3K_BIN, 0 }, /* 24p */
     /* XAVC S HD frame rates */
     { 0x4C31F98u, 0x2351560u, VMOD_M_ALL, 0 }, /* 120p */
     { 0x4C32038u, 0x235126Cu, VMOD_M_ALL & ~(1u << VMODE_OG2K), 0 }, /* 100p */
@@ -101,6 +104,8 @@ static uint32_t movie_target_format(int mode, int pal, uint32_t format) {
         return format == VMOD_FMT_SI_HD ? format : VMOD_FMT_S_HD;
     if (format == VMOD_FMT_S_4K || format == VMOD_FMT_SI_4K)
         return format;
+    if (mode == VMODE_OG3K_BIN)
+        return VMOD_FMT_S_4K;
     if (pal)
         return (mode == VMODE_OG4K || mode == VMODE_OG3K) && format == VMOD_FMT_HS_4K ? format : VMOD_FMT_S_4K;
     return VMOD_FMT_HS_4K;
@@ -111,6 +116,12 @@ static uint32_t movie_target_rate(int mode, int pal, uint32_t format, uint32_t r
         return pal ? VMOD_RATE_50P : VMOD_RATE_24P;
 
     /* Sony's enum is ordered differently from the actual frame rates. */
+    if (mode == VMODE_OG3K_BIN) {
+        if ((pal && (rate == VMOD_RATE_25P || rate == VMOD_RATE_50P)) ||
+            (!pal && (rate == VMOD_RATE_30P || rate == VMOD_RATE_60P)))
+            return rate;
+        return pal ? VMOD_RATE_25P : VMOD_RATE_30P;
+    }
     uint32_t lowest = pal ? VMOD_RATE_25P : VMOD_RATE_24P;
     if (rate == lowest)
         return rate;
@@ -139,6 +150,8 @@ static int movie_format_in_mode(int mode, int pal, uint32_t format) {
         return format == VMOD_FMT_HS_4K;
     if (mode == VMODE_OG2K || mode == VMODE_1080OS)
         return format == VMOD_FMT_S_HD || format == VMOD_FMT_SI_HD;
+    if (mode == VMODE_OG3K_BIN)
+        return format == VMOD_FMT_S_4K || format == VMOD_FMT_SI_4K;
     if ((mode == VMODE_OG4K || mode == VMODE_OG3K))
         return format == VMOD_FMT_HS_4K || format == VMOD_FMT_S_4K || format == VMOD_FMT_SI_4K;
     if (mode == VMODE_OG57K)
@@ -155,6 +168,12 @@ static uint32_t movie_clamp_format(int mode, int pal, uint32_t format) {
 static uint32_t movie_clamp_rate(int mode, int pal, uint32_t format, uint32_t rate) {
     if (mode == VMODE_STOCK)
         return rate;
+    if (mode == VMODE_OG3K_BIN) {
+        if ((pal && (rate == VMOD_RATE_25P || rate == VMOD_RATE_50P)) ||
+            (!pal && (rate == VMOD_RATE_30P || rate == VMOD_RATE_60P)))
+            return rate;
+        return pal ? VMOD_RATE_25P : VMOD_RATE_30P;
+    }
     uint32_t fallback = format == VMOD_FMT_HS_4K
         ? (pal ? VMOD_RATE_50P : VMOD_RATE_24P)
         : (pal ? VMOD_RATE_25P : VMOD_RATE_24P);

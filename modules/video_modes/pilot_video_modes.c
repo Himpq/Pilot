@@ -38,6 +38,7 @@
 #include "cp_1080p_os_tables.h"
 #include "al6k_tables.h"
 #include "al3k_tables.h"
+#include "al3k_bin_tables.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -48,7 +49,7 @@
 #include <time.h>
 #include <unistd.h>
 
-PILOT_MODULE_META("video_modes", "0.2.0", "pm_hub=1,hs50=150/250/300,hs24=100/150/200,og3k=3072x2048,og2k=col4+375si+320m+pin1,proxy=1152x768+1536x1024,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx_unit_fix")
+PILOT_MODULE_META("video_modes", "0.3.1", "pm_hub=1,hs50=150/250/300,hs24=100/150/200,og3k=3072x2048,og3k_bin=3072x2048+25/30/50/60p+pb_swap_fix,og2k=col4+375si+320m+pin1,proxy=1152x768+1536x1024,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx_unit_fix")
 
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
@@ -67,7 +68,8 @@ static const char *const kModeNames[VMODE_COUNT] = {
     "1080p (6K OS)",
     "4K OpenGate (24/25/50p)",
     "5.76K OpenGate (24p/25p)",
-    "3K OpenGate (3072x2048)"
+    "3K OpenGate (3072x2048)",
+    "3K Bin OG (25-60p)"
 };
 
 /* --- Shared hardware bases --- */
@@ -3163,6 +3165,165 @@ static int swap_al_og(const PilotApi *api, int from_kind, int to_kind) {
            (strcmp(rc_50sr, "APPLY_OK") == 0);
 }
 
+/* --- 3K Bin OpenGate (IMX684 0x5002 true 2x2 pixel-binned, 3072x2048, XAVC S + S-I 25-60p) --- */
+static u32 read_movie_setting(u64 appfw, u32 off);
+static int g_og3k_bin_applied_pal = -1;
+
+static int detect_og3k_bin_pal(const PilotApi *api, int enable) {
+    if (!enable && g_og3k_bin_applied_pal >= 0)
+        return g_og3k_bin_applied_pal;
+    u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    if (!appfw) appfw = pm_find_so_base("appFw.so");
+    if (appfw) {
+        u32 region = read_movie_setting(appfw, VMOD_REGION_GETTER_OFF);
+        if (region <= 1u) return region == 1u;
+    }
+    return detect_timing_pal(api);
+}
+
+static const char *apply_og3k_bin_drvrec(const PilotApi *api, int pal, int enable,
+                                         u32 *applied, u32 *skipped) {
+    const u8 (*tbl)[AL3K_BIN_DRV_DIFF_COUNT] = enable
+        ? (pal ? AL3K_BIN_DRV_PAL_NEW : AL3K_BIN_DRV_NTSC_NEW)
+        : (pal ? AL3K_BIN_DRV_PAL_OLD : AL3K_BIN_DRV_NTSC_OLD);
+    const u8 (*exp_tbl)[AL3K_BIN_DRV_DIFF_COUNT] = enable
+        ? (pal ? AL3K_BIN_DRV_PAL_OLD : AL3K_BIN_DRV_NTSC_OLD)
+        : (pal ? AL3K_BIN_DRV_PAL_NEW : AL3K_BIN_DRV_NTSC_NEW);
+    u8 cur[AL3K_BIN_DRVREC_STRIDE];
+    u8 tgt[AL3K_BIN_DRVREC_STRIDE];
+    const size_t half = AL3K_BIN_DRVREC_STRIDE / 2u; /* 184 B <= VMOD_PATCH_MAX_BYTES (256 B) */
+
+    for (size_t k = 0; k < AL3K_BIN_DRV_COUNT; ++k) {
+        size_t i = enable ? k : (AL3K_BIN_DRV_COUNT - 1u - k);
+        u32 rec_va = AL3K_BIN_DRVREC_BASE + (u32)AL3K_BIN_DRV_IDXS[i] * AL3K_BIN_DRVREC_STRIDE;
+        if (api->cp_mem->read((u64)rec_va, cur, AL3K_BIN_DRVREC_STRIDE) != PILOT_STATUS_OK)
+            return "CP_DRV_RD_FAIL";
+        if (pm_rd_u32(cur, 0x24u) != AL3K_BIN_DRV_MIDS[i])
+            return "CP_DRV_MID_ERR";
+        memcpy(tgt, cur, AL3K_BIN_DRVREC_STRIDE);
+        int changed = 0;
+        for (size_t j = 0; j < AL3K_BIN_DRV_DIFF_COUNT; ++j) {
+            u16 off = AL3K_BIN_DRV_OFFS[j];
+            if (cur[off] == tbl[i][j]) continue;
+            if (cur[off] != exp_tbl[i][j]) {
+                char err[128];
+                snprintf(err, sizeof(err),
+                         "VMOD_OG3KB_DRV idx=%u off=0x%03x cur=0x%02x exp=0x%02x pal=%d en=%d",
+                         (unsigned)AL3K_BIN_DRV_IDXS[i], (unsigned)off,
+                         cur[off], exp_tbl[i][j], pal, enable);
+                pm_emit_log(api, err);
+                return "CP_DRV_MISMATCH";
+            }
+            tgt[off] = tbl[i][j];
+            changed = 1;
+        }
+        if (!changed) {
+            (*skipped)++;
+            continue;
+        }
+        for (size_t h = 0; h < 2u; ++h) {
+            size_t off = h * half;
+            if (memcmp(cur + off, tgt + off, half) == 0) continue;
+            if (vmod_patch_cp((u64)(rec_va + off), cur + off, tgt + off, half, 0, applied, skipped) != PILOT_STATUS_OK)
+                return "CP_DRV_WR_FAIL";
+        }
+    }
+    return "APPLY_OK";
+}
+
+static const char *apply_og3k_bin_idx3(const PilotApi *api, int enable,
+                                       u32 *applied, u32 *skipped) {
+    u32 blk[4] = {0};
+    const u32 from = enable ? 0x08700F00u : 0x08000C00u;
+    const u32 to   = enable ? 0x08000C00u : 0x08700F00u;
+    if (api->cp_mem->read(CP_IDX3_VA, blk, sizeof(blk)) != PILOT_STATUS_OK)
+        return "CP_IDX3_RD_FAIL";
+    if (blk[1] != 0x43Eu || blk[3] != 0x2D9u)
+        return "CP_IDX3_TAG_ERR";
+    const u64 addrs[2] = { CP_IDX3_VA, CP_IDX3_VA + 8ULL };
+    const u32 cur_w[2] = { blk[0], blk[2] };
+    for (size_t i = 0; i < 2u; ++i) {
+        if (cur_w[i] == to) { (*skipped)++; continue; }
+        if (cur_w[i] != from) return "CP_IDX3_MISMATCH";
+        if (vmod_patch_cp(addrs[i], (const u8 *)&from, (const u8 *)&to, 4u, 0, applied, skipped) != PILOT_STATUS_OK)
+            return "CP_IDX3_WR_FAIL";
+    }
+    return "APPLY_OK";
+}
+
+static int run_og3k_bin(const PilotApi *api, int enable) {
+    u32 w_cp = 0, sk_cp = 0, w_mp = 0, sk_mp = 0, w_av = 0, sk_av = 0;
+    const char *rc_mp = "SKIP", *rc_av = "SKIP", *rc_lcd = "SKIP";
+    const char *rc_s16 = "SKIP", *rc_ro = "SKIP", *rc_drv = "SKIP";
+    const char *rc_idx3 = "SKIP", *rc_px_ap = "SKIP", *rc_px_av = "SKIP";
+    int pal = detect_og3k_bin_pal(api, enable);
+
+    const VmodCpSpan pre_spans[2] = {
+        { (u32)CP_IDX3_VA, (u32)(CP_IDX3_VA + 16u) },
+        { AL3K_BIN_DRVREC_BASE + 2u * AL3K_BIN_DRVREC_STRIDE,
+          AL3K_BIN_DRVREC_BASE + 8u * AL3K_BIN_DRVREC_STRIDE },
+    };
+    (void)vmod_cp_dcache_flush_spans(api, pre_spans, 2u);
+
+    if (enable) {
+        rc_mp = apply_al_libmpr_items(AL3K_BIN_LIBMPR, AL3K_BIN_LIBMPR_COUNT, 1, &w_mp, &sk_mp);
+        if (strcmp(rc_mp, "APPLY_OK") == 0)
+            rc_av = apply_al_avcam_items(AL3K_BIN_AVCAM, AL3K_BIN_AVCAM_COUNT, 1, &w_av, &sk_av);
+        if (strcmp(rc_av, "APPLY_OK") == 0)
+            rc_lcd = apply_al_cp_ro_items(api, AL6K_LCD_CP_RO, AL6K_LCD_CP_RO_COUNT, 1, &w_cp, &sk_cp);
+        if (strcmp(rc_lcd, "APPLY_OK") == 0)
+            rc_s16 = apply_al_cp_ro_items(api, AL3K_BIN_S16_EXTRA, AL3K_BIN_S16_EXTRA_COUNT, 1, &w_cp, &sk_cp);
+        if (strcmp(rc_s16, "APPLY_OK") == 0)
+            rc_ro = apply_al_cp_ro_items(api, AL3K_BIN_CP_RO, AL3K_BIN_CP_RO_COUNT, 1, &w_cp, &sk_cp);
+        if (strcmp(rc_ro, "APPLY_OK") == 0)
+            rc_drv = apply_og3k_bin_drvrec(api, pal, 1, &w_cp, &sk_cp);
+        if (strcmp(rc_drv, "APPLY_OK") == 0)
+            rc_idx3 = apply_og3k_bin_idx3(api, 1, &w_cp, &sk_cp);
+        if (strcmp(rc_idx3, "APPLY_OK") == 0)
+            rc_px_ap = apply_large_og_proxy_ap(1);
+        if (strcmp(rc_px_ap, "APPLY_OK") == 0)
+            rc_px_av = apply_large_og_proxy_avcam(api, 1);
+    } else {
+        rc_idx3 = apply_og3k_bin_idx3(api, 0, &w_cp, &sk_cp);
+        if (strcmp(rc_idx3, "APPLY_OK") == 0)
+            rc_drv = apply_og3k_bin_drvrec(api, pal, 0, &w_cp, &sk_cp);
+        if (strcmp(rc_drv, "APPLY_OK") == 0)
+            rc_ro = apply_al_cp_ro_items(api, AL3K_BIN_CP_RO, AL3K_BIN_CP_RO_COUNT, 0, &w_cp, &sk_cp);
+        if (strcmp(rc_ro, "APPLY_OK") == 0)
+            rc_s16 = apply_al_cp_ro_items(api, AL3K_BIN_S16_EXTRA, AL3K_BIN_S16_EXTRA_COUNT, 0, &w_cp, &sk_cp);
+        if (strcmp(rc_s16, "APPLY_OK") == 0)
+            rc_lcd = apply_al_cp_ro_items(api, AL6K_LCD_CP_RO, AL6K_LCD_CP_RO_COUNT, 0, &w_cp, &sk_cp);
+        if (strcmp(rc_lcd, "APPLY_OK") == 0)
+            rc_mp = apply_al_libmpr_items(AL3K_BIN_LIBMPR, AL3K_BIN_LIBMPR_COUNT, 0, &w_mp, &sk_mp);
+        if (strcmp(rc_mp, "APPLY_OK") == 0)
+            rc_av = apply_al_avcam_items(AL3K_BIN_AVCAM, AL3K_BIN_AVCAM_COUNT, 0, &w_av, &sk_av);
+        if (strcmp(rc_av, "APPLY_OK") == 0)
+            rc_px_ap = apply_large_og_proxy_ap(0);
+        if (strcmp(rc_px_ap, "APPLY_OK") == 0)
+            rc_px_av = apply_large_og_proxy_avcam(api, 0);
+    }
+
+    int ok = (strcmp(rc_mp, "APPLY_OK") == 0) &&
+             (strcmp(rc_av, "APPLY_OK") == 0) &&
+             (strcmp(rc_lcd, "APPLY_OK") == 0) &&
+             (strcmp(rc_s16, "APPLY_OK") == 0) &&
+             (strcmp(rc_ro, "APPLY_OK") == 0) &&
+             (strcmp(rc_drv, "APPLY_OK") == 0) &&
+             (strcmp(rc_idx3, "APPLY_OK") == 0) &&
+             (strcmp(rc_px_ap, "APPLY_OK") == 0) &&
+             (strcmp(rc_px_av, "APPLY_OK") == 0);
+    if (enable && ok)
+        g_og3k_bin_applied_pal = pal;
+
+    char line[320];
+    snprintf(line, sizeof(line),
+             "VMOD_OG3KB en=%d pal=%d mpr=%s av=%s lcd=%s s16=%s ro=%s drv=%s idx3=%s px=%s/%s w=%u/%u/%u sk=%u/%u/%u",
+             enable, pal, rc_mp, rc_av, rc_lcd, rc_s16, rc_ro, rc_drv, rc_idx3,
+             rc_px_ap, rc_px_av, w_cp, w_mp, w_av, sk_cp, sk_mp, sk_av);
+    pm_emit_log(api, line);
+    return ok;
+}
+
 /* --- Native movie settings and menu filtering --- */
 typedef const volatile u32 *(*movie_setting_get_fn)(void);
 typedef void (*movie_setting_set_fn)(u32 value);
@@ -3190,7 +3351,9 @@ static int apply_movie_menu_filter(const PilotApi *api, u64 appfw, int mode, int
         u64 slot = appfw + item->slot;
         u64 stock = appfw + item->stock;
         int is_fmt_row = (item->slot >= 0x4BA1EF8u && item->slot <= 0x4BA2538u);
-        int hide_row = (item->hide_mask & bit) && (!item->pal_only || pal) &&
+        int hide_pal_ok = !item->pal_only || pal ||
+                          (mode == VMODE_OG3K_BIN && item->slot == 0x4BA22B8u);
+        int hide_row = (item->hide_mask & bit) && hide_pal_ok &&
                        !(native_fmt_ext_active() && is_fmt_row);
         u64 wanted = hide_row ? hide : stock;
         u64 current;
@@ -3364,6 +3527,12 @@ static void update_format_labels(int mode) {
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 3K OG (24/25/50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
+    } else if (mode == VMODE_OG3K_BIN) {
+        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 3K Bin (25-60p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 3K Bin (25-60p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
+        (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
     } else if (mode == VMODE_OG57K) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 5.76K OG (24p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 5.76K OG (24p/25p)");
@@ -3416,6 +3585,9 @@ static const char *vmod_lv_spec_label(int mode, u32 fmt) {
     if (mode == VMODE_OG3K &&
         (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
         return "3G";
+    if (mode == VMODE_OG3K_BIN &&
+        (fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
+        return "3B";
     if (mode == VMODE_OG57K &&
         (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
         return "5G";
@@ -3582,6 +3754,7 @@ static int apply_video_mode(const PilotApi *api, int mode, int enable) {
     case VMODE_OG4K: return run_al_og(api, 1, enable);
     case VMODE_OG57K: return run_al_og(api, 0, enable);
     case VMODE_OG3K: return run_al_og(api, 2, enable);
+    case VMODE_OG3K_BIN: return run_og3k_bin(api, enable);
     default: return 0;
     }
 }
@@ -3831,10 +4004,9 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
 
     struct timespec start, finish;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    int from_al = vmod_is_large_og(from_mode);
     int to_al = vmod_is_large_og(to_mode);
-    int direct_swap = from_al && to_al;
-    int needs_pb = (from_al != to_al) || (from_mode == VMODE_OG2K) || (to_mode == VMODE_OG2K);
+    int direct_swap = vmod_switch_direct_swap(from_mode, to_mode);
+    int needs_pb = vmod_switch_needs_pb(from_mode, to_mode);
     u32 original_sysmode = suspend_for_still ? VMOD_CAPTURE_STILL : read_appfw_sysmode(api);
     int did_ps = !is_boot && original_sysmode == 3u &&
                  (direct_swap ||
@@ -4109,6 +4281,7 @@ static const uint32_t kNativeFmtExtraValues[VMODE_COUNT - 1] = {
     VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG4K,
     VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG57K,
     VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG3K,
+    VMOD_NATIVE_EXT_VAL_BASE + VMODE_OG3K_BIN,
 };
 
 static int vmod_native_fmt_is_visible(size_t extra_idx, void *user) {
@@ -4321,6 +4494,7 @@ static const char *const kModeNamesZh[VMODE_COUNT] = {
     "4K OpenGate (24/25/50p)",
     "5.76K OpenGate (24/25p)",
     "3K OpenGate (24/25/50p)",
+    "3K 像素合并 OG (25-60p)",
 };
 static const char *const kNrChoicesZh[] = {"原厂", "关闭"};
 static const char *const kNativeMenuChoicesZh[] = {"关闭", "开启"};
@@ -4664,7 +4838,7 @@ static void *vmode_worker(void *unused) {
     const PilotApi *api = g_api;
     char line[128];
 
-    pm_emit_log(api, "VMOD_START unified=1 modes=Stock|2K_OG|6K_HS|1080p_6K_OS|4K_OG|5.76K_OG|3K_OG");
+    pm_emit_log(api, "VMOD_START unified=1 modes=Stock|2K_OG|6K_HS|1080p_6K_OS|4K_OG|5.76K_OG|3K_OG|3K_BIN");
 
     /* Wait until CP output table (idx3/idx5) is initialized & /dev/pcidma ready */
     PilotStatus prc = pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 150u, 100u);
@@ -4849,7 +5023,7 @@ static void *vmode_worker(void *unused) {
                     int active = g_applied_mode;
                     pthread_mutex_unlock(&g_state_lock);
                     vmod_pb_trace_tick(api);
-                    if (active == VMODE_OG3K) observe_og3k_rec(api);
+                    if (active == VMODE_OG3K || active == VMODE_OG3K_BIN) observe_og3k_rec(api);
                     u32 sm = 0, em = 0;
                     if (is_sq_context(api, &sm, &em)) {
                         snprintf(line, sizeof(line), "VMOD_FOREIGN_REVERT sm=%u em=%u active=%d", sm, em, active);
@@ -5044,7 +5218,7 @@ PilotStatus pilot_module_init(const PilotApi *api) {
     if (pilot_ui_register_native_option_ext(&fmt_ext) == PILOT_STATUS_OK) {
         g_native_fmt_ext_ready = 1;
         update_format_labels(VMODE_STOCK);
-        pm_emit_log(api, "VMOD_NATIVE_FMT_EXT ok=1 group=0x22 extra=5");
+        pm_emit_log(api, "VMOD_NATIVE_FMT_EXT ok=1 group=0x22 extra=7");
     }
     pthread_mutex_unlock(&g_init_lock);
 
