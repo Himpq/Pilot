@@ -6,7 +6,7 @@
 typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uintptr_t u64;
-enum { VMODE_STOCK, VMODE_OG2K, VMODE_6K, VMODE_1080OS, VMODE_OG4K, VMODE_OG57K, VMODE_OG3K };
+enum { VMODE_STOCK, VMODE_OG2K, VMODE_6K, VMODE_1080OS, VMODE_OG4K, VMODE_OG57K, VMODE_OG3K, VMODE_OG3K_BIN };
 #include "../video_mode_menu.h"
 static u32 pm_rd_u32(u8 *p, int off) {
     u32 v;
