@@ -8,6 +8,12 @@
 #include "vph.h"
 #include <pthread.h>
 
+#ifndef PILOT_MODEL_A6700
+#error LCD panel commands require ILCE-6700
+#endif
+PILOT_MODULE_META("lcdcal", "0.2.0-test.1", "lcd=1,chart=1,playback=1")
+PILOT_DECLARE_MODULE_MODEL();
+
 static const PilotApi *pilot;
 
 static int sync_panel(const PilotCpMemApi *cp, uint32_t start, uint32_t end)
@@ -17,11 +23,6 @@ static int sync_panel(const PilotCpMemApi *cp, uint32_t start, uint32_t end)
     pm_emit_log(pilot, "LCD CP cache sync failed");
     return 0;
 }
-
-#ifndef PILOT_MODEL_A6700
-#error LCD panel commands require ILCE-6700
-#endif
-PILOT_DECLARE_MODULE_MODEL();
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int selected[PARAMS], applied[PARAMS];

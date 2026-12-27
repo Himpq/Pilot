@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
 # Shared by the module and host fixtures.
 lcdcal_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-if [[ -z ${PYTHON:-} ]]; then
-    PYTHON=python3
-    for env in "$lcdcal_dir/../../.venv" "$lcdcal_dir/../../../../.venv"; do
-        if [[ -x $env/bin/python ]]; then PYTHON="$env/bin/python"; break; fi
-    done
-fi
+PYTHON=${PILOT_PYTHON:-${PYTHON:-python3}}
 
 build_lcdcal_cp() {
     local dir=$1 gcc=${PILOT_THUMB_PREFIX:-arm-linux-gnueabihf-}gcc
