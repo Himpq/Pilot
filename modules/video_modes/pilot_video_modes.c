@@ -755,6 +755,7 @@ __attribute__((visibility("default")))
 int pilot_video_modes_transition_ready_v1(uint64_t target) {
     return __atomic_load_n(&g_seq_0x25_hook_armed, __ATOMIC_ACQUIRE) &&
            target == (uint64_t)(uintptr_t)seq_0x25_hook &&
+           !__atomic_load_n(&g_pb_patch_guard, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&g_in_seq_0x25, __ATOMIC_ACQUIRE);
 }
 
