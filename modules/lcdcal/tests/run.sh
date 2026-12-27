@@ -5,7 +5,6 @@ mod=modules/lcdcal
 mkdir -p build/lcdcal-tests
 out=$(mktemp -d build/lcdcal-tests/run.XXXXXX)
 trap 'rm -rf "$out"' EXIT
-export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/build/zig-cache}"
 source "$mod/tools/build_cp.sh"
 build_lcdcal_cp "$out"
 for name in calibration editor preview_failure sdb_panel display; do

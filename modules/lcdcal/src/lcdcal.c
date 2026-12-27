@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#define _GNU_SOURCE
+// Avoid C23 scanf/strtol redirects when cross-building for camera glibc 2.25.
+#define _DEFAULT_SOURCE
 #include "pilot_ui.h"
 #include "pilot_config.h"
 #include "pilot_mod_util.h"
