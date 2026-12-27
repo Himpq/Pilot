@@ -50,7 +50,7 @@ static int receive_panel(uint32_t mailbox, uint8_t *reply)
     return rc;
 }
 
-static int vdf_exchange(const uint8_t *cmd, size_t len, uint8_t *reply)
+static inline int vdf_exchange(const uint8_t *cmd, size_t len, uint8_t *reply)
 {
     typedef void (*Create)(uint32_t *, uint32_t);
     typedef void (*Destroy)(uint32_t *);

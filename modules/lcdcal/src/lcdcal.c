@@ -2,10 +2,23 @@
 #define _GNU_SOURCE
 #include "pilot_ui.h"
 #include "pilot_config.h"
-#include "panel.h"
+#include "pilot_mod_util.h"
+#ifdef LCDCAL_QEMU
 #include "vdf.h"
+#endif
+#include "../../video_modes/video_mode_patches.h"
 #include "vph.h"
 #include <pthread.h>
+
+static const PilotApi *pilot;
+
+static int sync_panel(const PilotCpMemApi *cp, uint32_t start, uint32_t end)
+{
+    if (pilot && pilot->cp_mem == cp && vmod_cp_dcache_flush_range(pilot, start, end))
+        return 1;
+    pm_emit_log(pilot, "LCD CP cache sync failed");
+    return 0;
+}
 
 #ifndef PILOT_MODEL_A6700
 #error LCD panel commands require ILCE-6700
@@ -15,16 +28,15 @@ PILOT_DECLARE_MODULE_MODEL();
 #define LCDCAL_MODULE_NAME "pilot_lcdcal.so"
 #endif
 
-static const PilotApi *pilot;
-static Panel panel;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-enum { CAL_APPLY = -3, CAL_ORIGINAL = -4, ROWS = 14 };
-static int request, pending_params[PARAMS];
+static int selected[PARAMS], applied[PARAMS];
 static Session session;
+
+#include "live.h"
 #ifdef LCDCAL_QEMU
 /* The headless LCD runs in mode 0. Request a refresh of that same
  * mode so AppFw does not wait for a continuous scanout surface. */
-static void refresh_virtual_panel(void)
+static void refresh_virtual_panel(int wait_for_idle)
 {
     const PilotCpMemApi *cp = pilot->cp_mem;
     const uint32_t idle_addr = 0x1205a50, pending = 0x2268c10;
@@ -48,7 +60,9 @@ static void refresh_virtual_panel(void)
     uint8_t cmd[] = {1,32,24,2,12,0,1,0,0,0,0,0};
     uint8_t reply[16] = {0};
     int rc = vdf_exchange(cmd, sizeof cmd, reply);
-    pm_sleep_ms(300);
+    // Direct edits already wait for their own live generation in display_preview.
+    // Allow the stock restore request to settle before polling.
+    if (wait_for_idle) pm_sleep_ms(300);
     word(cp, 0x2268c18, &running);
     word(cp, 0x2268c2c, &mode);
     char msg[96];
@@ -57,195 +71,310 @@ static void refresh_virtual_panel(void)
     pm_emit_log(pilot, msg);
 }
 #endif
-static const char *const steps[] = {
-    "-7","-6","-5","-4","-3","-2","-1","0","+1","+2","+3","+4","+5","+6","+7"
-};
 static const char *const keys[] = {"temp","tint","sat","contrast","gamma","red","green","blue"};
 
-static int save(int index, const int *p)
+static int save(const int *p)
 {
     char cfg[192];
-    int used = snprintf(cfg, sizeof cfg, "panel=%d\n", index);
+    int used = 0;
     for (int i = 0; i < PARAMS; i++)
         used += snprintf(cfg+used, sizeof cfg-used, "%s=%d\n", keys[i], p[i]);
     return pm_config_write(pilot, "config.txt", cfg, sizeof cfg);
 }
-static int pending_index, restore_queued;
-static const char *const numbers[] = {
-    "00","01","02","03","04","05","06","07","08","09","10","11","12","13","14","15"
-};
+
+// SigmaUI and lcdcal can be loaded in either order on the input queue.
+__attribute__((visibility("default"))) int pilot_lcdcal_editing_v1(void)
+{
+    pthread_mutex_lock(&lock);
+    int active = editor.phase == EDITING;
+    pthread_mutex_unlock(&lock);
+    return active;
+}
+
+static int live_ready;
+
+static int refresh_idle(const PilotCpMemApi *cp)
+{
+    for (int i = 0; i < 50; ++i) {
+        uint32_t busy;
+        if (!word(cp, REFRESH, &busy)) return 0;
+        if (!busy) return 1;
+        pm_sleep_ms(20);
+    }
+    return 0;
+}
+
+static void log_panel(const PilotCpMemApi *cp, const char *reason)
+{
+    uint32_t route = ~0u, mode = ~0u, kind = ~0u, flags = ~0u, control = ~0u, busy = ~0u;
+    word(cp, ROUTE, &route);
+    word(cp, MODE, &mode);
+    word(cp, KIND, &kind);
+    word(cp, SOURCE + 0x82ac, &flags);
+    word(cp, SOURCE + 0x53e4, &control);
+    word(cp, REFRESH, &busy);
+    char msg[180];
+    snprintf(msg, sizeof msg, "LCD %s route=%u mode=%u kind=%u flags=%x ctrl=%x refresh=%u",
+             reason, route, mode, kind, flags, control, busy);
+    pm_emit_log(pilot, msg);
+}
+
+#include "display_ap.h"
+
+static int preview(const int *values)
+{
+    const PilotCpMemApi *cp = pilot->cp_mem;
+    if (!PM_CP_HAS(cp, read)) return 0;
+    if (!refresh_idle(cp)) {
+        log_panel(cp, "busy before edit");
+        return 0;
+    }
+    return display_preview(cp, values);
+}
 
 #if defined(LCDCAL_QEMU) && defined(LCDCAL_SWEEP)
 #include "../tests/sweep.h"
 #endif
 
-static void apply_request(int target)
-{
-    char text[96];
-    if (target == CAL_APPLY || target == CAL_ORIGINAL) {
-        const PilotCpMemApi *cp = pilot->cp_mem;
-        uint32_t route=~0u, mode=~0u, kind=~0u, dirty=~0u;
-        if (PM_CP_HAS(cp, read)) {
-            word(cp, ROUTE, &route);
-            word(cp, MODE, &mode);
-            word(cp, KIND, &kind);
-            word(cp, REFRESH, &dirty);
-        }
-        snprintf(text, sizeof text, "LCD VPH route=%u mode=%u kind=%u dirty=%u", route, mode, kind, dirty);
-        pm_emit_log(pilot, text);
-        int result = change_calibration(&session, pilot->cp_mem,
-                                        target == CAL_APPLY ? pending_params : NULL);
-        if (result == 1 && session.layout.matrix) {
-            Calibration readback;
-#ifdef LCDCAL_QEMU
-            if (word(cp, REFRESH, &dirty) && dirty) refresh_virtual_panel();
-#endif
-            pm_sleep_ms(120);
-            int match = transfer(cp, session.layout, &readback, NULL, NULL) &&
-                        !memcmp(&readback, &session.applied, sizeof readback);
-            if (!word(cp, REFRESH, &dirty)) dirty = ~0u;
-            snprintf(text, sizeof text, "LCD readback match=%d dirty=%u m0=%u y24=%u", match, dirty,
-                     session.applied.matrix[0], session.applied.curve[0][24]);
-            pm_emit_log(pilot, text);
-        }
-        const char *status = result < 0 ? "LCD rollback failed" :
-            !result ? "LCD unavailable or changed" :
-            dirty ? "LCD refresh pending" : session.active ? "LCD calibration requested" : "LCD original";
-        if (result == 1 && target == CAL_APPLY && save(pending_index, pending_params))
-            status = "LCD settings not saved";
-        snprintf(text, sizeof text, "%s", status);
-        pm_emit_log(pilot, text);
-        goto done;
-    }
-    int rc = panel_change(&panel, target, vdf_exchange);
-    snprintf(text, sizeof text, "LCD target=%d read=%d original=%d pending=%d rc=%d",
-             target, panel.current, panel.original, panel.pending, rc);
-    pm_emit_log(pilot, text);
-    if (rc) {
-        snprintf(text, sizeof text, "LCD: %s", panel.current < 0 ? "read failed" : "change unconfirmed");
-    } else {
-        snprintf(text, sizeof text, "LCD %02d", panel.current);
-        if (target >= 0 && save(target, pending_params))
-            snprintf(text, sizeof text, "LCD %02d (not saved)", panel.current);
-    }
-done:
-    pm_toast_show("lcdcal", 0, 36, 480, 32, text, 2500);
-}
-
-static void *apply(void *unused)
+static void *edit_live(void *unused)
 {
     (void)unused;
-    pthread_mutex_lock(&lock);
-    while (request != LCD_COUNT) {
-        int target = request;
-        pthread_mutex_unlock(&lock);
+    uint64_t start = now_ms();
 #if defined(LCDCAL_QEMU) && defined(LCDCAL_SWEEP)
-        if (target == CAL_APPLY) sweep_panel();
-        else apply_request(target);
-#else
-        apply_request(target);
+    sweep_panel();
 #endif
+    // selected is the saved starting point. applied tracks what is actually
+    // on the LCD, which can still be stock after a cold start.
+    int current[PARAMS], zero[PARAMS] = {0};
+    memcpy(current, applied, sizeof current);
+    const char *status = "LCD cancelled";
+    pm_emit_log(pilot, "LCD preview armed");
+    int failed = 0, first = 1, verified = 0;
+    uint64_t browsing = 0;
+    int last_compare = -1;
+    for (;;) {
         pthread_mutex_lock(&lock);
-        request = restore_queued ? CAL_ORIGINAL : LCD_COUNT;
-        restore_queued = 0;
+        Editor e = editor;
+        if (e.phase == EDITING && e.retry) editor.retry = 0;
+        if (e.phase == EDITING && !e.photo && !live_controller()) e.phase = editor.phase = CANCEL;
+        pthread_mutex_unlock(&lock);
+        if (e.phase == BROWSE) {
+            if (!browsing) browsing = now_ms();
+            if (now_ms() - browsing > 120000) break;
+            if (!e.photo) ux.notify(ux.system());
+            pm_sleep_ms(150);
+            continue;
+        }
+        if (e.phase == ARMED) {
+            if (now_ms() - start > 10000) {
+                failed = 1;
+                status = "LCD preview unavailable";
+                break;
+            }
+            pm_sleep_ms(30);
+            continue;
+        }
+        // OK commits the snapshot even if the UI already popped the page.
+        if (e.phase == CANCEL || e.phase == CLOSED) break;
+        const int *target = e.compare && e.phase != CONFIRM ? zero : e.values;
+        if (e.unconfirmed && !e.retry) {
+            pm_sleep_ms(30);
+            continue;
+        }
+        if (e.retry || (first && session.active) || memcmp(current, target, sizeof current)) {
+            if (!preview(target)) {
+                // Keep the native page alive. Do not publish more commands
+                // until OK, and never save a draft with an unknown result.
+                if (session.recovery || session.active) disable_display(pilot->cp_mem);
+                pthread_mutex_lock(&lock);
+                int staying = editor.phase == EDITING;
+                if (staying) {
+                    editor.unconfirmed = 1;
+                    editor.compare = editor.retry = 0;
+                    ++editor.revision;
+                }
+                pthread_mutex_unlock(&lock);
+                if (staying) {
+                    pm_emit_log(pilot, "LCD preview unconfirmed, awaiting explicit retry");
+                    pm_toast_show("lcdcal", 0, 36, 480, 32,
+                                  e.zh ? "预览未确认，按 OK 重试" : "Preview unconfirmed. OK to retry", 2500);
+                    ux.notify(ux.system());
+                    continue;
+                }
+                failed = 1;
+                status = "LCD unavailable or changed";
+                break;
+            }
+            if (e.retry) {
+                pthread_mutex_lock(&lock);
+                editor.unconfirmed = editor.retry = 0;
+                ++editor.revision;
+                pthread_mutex_unlock(&lock);
+                ux.notify(ux.system());
+            }
+            memcpy(current, target, sizeof current);
+            if (!verified || last_compare != e.compare) {
+                char msg[144];
+                snprintf(msg, sizeof msg, "LCD preview compare=%d p=%d,%d,%d,%d,%d,%d,%d,%d",
+                         e.compare, current[0], current[1], current[2], current[3],
+                         current[4], current[5], current[6], current[7]);
+                pm_emit_log(pilot, msg);
+            }
+            last_compare = e.compare;
+            ++verified;
+        }
+        first = 0;
+        if (e.phase == CONFIRM) {
+            if (save(current)) {
+                failed = 1;
+                status = "LCD settings not saved";
+                break;
+            }
+            memcpy(applied, current, sizeof applied);
+            memcpy(selected, current, sizeof selected);
+            status = "LCD saved";
+            break;
+        }
+        pm_sleep_ms(30);
     }
+    pthread_mutex_lock(&lock);
+    int unconfirmed = editor.unconfirmed;
     pthread_mutex_unlock(&lock);
+    if (unconfirmed) {
+        status = "LCD preview unconfirmed, draft discarded";
+        memset(applied, 0, sizeof applied);
+    } else if (session.recovery || (failed && !first) || memcmp(current, applied, sizeof current)) {
+        if (!preview(memcmp(applied, zero, sizeof applied) ? applied : NULL)) {
+            failed = 1;
+            status = "LCD restore failed";
+            disable_display(pilot->cp_mem);
+            memset(applied, 0, sizeof applied);
+        }
+    }
+    pthread_mutex_lock(&lock);
+    Editor last = editor;
+    pthread_mutex_unlock(&lock);
+    char summary[160];
+    snprintf(summary, sizeof summary,
+             "LCD photo=%d chart=%d revisions=%u compare=%u/%u reset=%u c3=%u verified=%d",
+             last.photo, last.chart, last.revision, last.c2_down, last.c2_up,
+             last.resets, last.c3_down, verified);
+    pm_emit_log(pilot, summary);
+    snprintf(summary, sizeof summary, "LCD end p=%d,%d,%d,%d,%d,%d,%d,%d",
+             last.values[0], last.values[1], last.values[2], last.values[3],
+             last.values[4], last.values[5], last.values[6], last.values[7]);
+    pm_emit_log(pilot, summary);
+    pm_emit_log(pilot, status);
+    close_requested = 1;
+    ux.notify(ux.system());
+    if (failed) pm_toast_show("lcdcal", 0, 36, 480, 32, status, 2500);
     return NULL;
 }
 
-static void action(PilotUiOption *, void *);
-static PilotUiOption options[] = {
-    [4 ... 11] = {.kind=PILOT_UI_OPT_ENUM, .value=7, .choices=steps, .choice_count=15},
-    [12] = {.kind=PILOT_UI_OPT_ACTION, .on_change=action},
-    [13] = {.kind=PILOT_UI_OPT_ACTION, .on_change=action},
-    [0] = {.kind=PILOT_UI_OPT_ENUM, .choices=numbers, .choice_count=LCD_COUNT},
-    {.kind=PILOT_UI_OPT_ACTION, .on_change=action},
-    {.kind=PILOT_UI_OPT_ACTION, .on_change=action},
-    {.kind=PILOT_UI_OPT_ACTION, .on_change=action},
-};
-static const PilotUiOptionText en[] = {
-    {.label="Panel index", .choices=numbers},
-    {.label="Apply panel index", .action_text="Apply"},
-    {.label="Current panel index", .action_text="Read"},
-    {.label="Original panel index", .action_text="Restore"},
-    {.label="Temperature", .choices=steps},
-    {.label="Tint", .choices=steps},
-    {.label="Saturation", .choices=steps},
-    {.label="Contrast", .choices=steps},
-    {.label="Gamma", .choices=steps},
-    {.label="Red gain", .choices=steps},
-    {.label="Green gain", .choices=steps},
-    {.label="Blue gain", .choices=steps},
-    {.label="Apply calibration", .action_text="Apply"},
-    {.label="Original calibration", .action_text="Restore"},
-};
-static const PilotUiOptionText zh[] = {
-    {.label="面板编号", .choices=numbers},
-    {.label="应用面板编号", .action_text="应用"},
-    {.label="当前屏幕编号", .action_text="读取"},
-    {.label="恢复原面板编号", .action_text="恢复"},
-    {.label="色温", .choices=steps},
-    {.label="色调", .choices=steps},
-    {.label="饱和度", .choices=steps},
-    {.label="对比度", .choices=steps},
-    {.label="伽马", .choices=steps},
-    {.label="红色增益", .choices=steps},
-    {.label="绿色增益", .choices=steps},
-    {.label="蓝色增益", .choices=steps},
-    {.label="应用校色", .action_text="应用"},
-    {.label="恢复原厂曲线和矩阵", .action_text="恢复"},
-};
-static const PilotUiLangTexts langs[] = {{"en", en, ROWS}, {"zh", zh, ROWS}};
-static const PilotUiMenuSpec menu = {
-    .struct_size=sizeof menu, .options=options, .option_count=ROWS,
-    .langs=langs, .lang_count=2,
-};
-
-static void action(PilotUiOption *opt, void *unused)
+static void start_photo_locked(void)
 {
-    (void)unused;
-    pthread_mutex_lock(&lock);
-    // A restore pressed while Apply is saving must run after that write.
-    if (request == CAL_APPLY && opt == &options[13]) {
-        restore_queued = 1;
-        pthread_mutex_unlock(&lock);
-        return;
-    }
-    if (request != LCD_COUNT) {
-        pthread_mutex_unlock(&lock);
-        pm_toast_show("lcdcal", 0, 36, 480, 32, "LCD busy", 1200);
-        return;
-    }
-    for (int i = 0; i < PARAMS; i++) pending_params[i] = options[4+i].value - 7;
-    pending_index = options[0].value;
-    request = opt == &options[12] ? CAL_APPLY : opt == &options[13] ? CAL_ORIGINAL :
-              opt == &options[1] ? pending_index :
-              opt == &options[2] ? LCD_READ : LCD_RESTORE;
+    editor = (Editor){.zh = pilot_ui_get_language() == PILOT_UI_LANG_ZH};
+    begin_photo(&editor);
+    memcpy(editor.values, selected, sizeof selected);
     pthread_t worker;
-    int rc = pthread_create(&worker, NULL, apply, NULL);
-    if (rc) request = LCD_COUNT;
-    else pthread_detach(worker);
-    pthread_mutex_unlock(&lock);
-    if (rc) pm_emit_log(pilot, "LCD worker unavailable");
+    if (pthread_create(&worker, NULL, edit_live, NULL)) {
+        editor.phase = CLOSED;
+        return;
+    }
+    pthread_detach(worker);
 }
 
-__attribute__((visibility("default")))
-PilotStatus pilot_module_init(const PilotApi *api)
+static void start_editor(int chart, uint8_t *ctrl)
+{
+    pthread_mutex_lock(&lock);
+    // The native menu can resume without another Live View frame. Only
+    // reclaim a completed worker, never pop the newly active menu page.
+    if (atomic_exchange(&close_requested, 0)) {
+        manager = NULL;
+        finish_editor_locked();
+    }
+    if (editor.phase != CLOSED) {
+        int phase = editor.phase;
+        pthread_mutex_unlock(&lock);
+        char msg[64];
+        snprintf(msg, sizeof msg, "LCD entry busy phase=%d", phase);
+        pm_emit_log(pilot, msg);
+        return;
+    }
+    editor = (Editor){.phase = ARMED, .chart = chart, .zh = pilot_ui_get_language() == PILOT_UI_LANG_ZH};
+    memcpy(editor.values, selected, sizeof selected);
+    pthread_mutex_unlock(&lock);
+
+    if (live_ready) manager = open_live(ctrl);
+    pthread_t worker;
+    if (manager && !pthread_create(&worker, NULL, edit_live, NULL)) {
+        pthread_detach(worker);
+        return;
+    }
+    close_live();
+    pthread_mutex_lock(&lock);
+    editor.phase = CLOSED;
+    pthread_mutex_unlock(&lock);
+    pm_emit_log(pilot, "LCD controls unavailable");
+}
+
+static void adjust(PilotUiOption *opt, void *unused)
+{
+    (void)unused;
+    opt->value = 0;
+    if (pending_action) *pending_action = 0;
+    else pm_emit_log(pilot, "LCD missing live confirm");
+}
+
+static void adjust_chart(PilotUiOption *opt, void *unused)
+{
+    (void)unused;
+    opt->value = 0;
+    if (pending_action) *pending_action = 1;
+    else pm_emit_log(pilot, "LCD missing chart confirm");
+}
+
+static PilotUiOption options[] = {
+    {.kind = PILOT_UI_OPT_SUBMENU, .on_change = adjust},
+    {.kind = PILOT_UI_OPT_SUBMENU, .on_change = adjust_chart},
+};
+static const PilotUiOptionText en[] = {{.label = "Live View / Photo"}, {.label = "Color Chart"}};
+static const PilotUiOptionText zh[] = {{.label = "取景 / 回放照片"}, {.label = "参考色卡"}};
+static const PilotUiLangTexts langs[] = {{"en", en, 2}, {"zh", zh, 2}};
+static const PilotUiMenuSpec menu = {
+    .struct_size = sizeof menu,
+    .options = options,
+    .option_count = 2,
+    .langs = langs,
+    .lang_count = 2,
+};
+
+__attribute__((visibility("default"))) PilotStatus pilot_module_init(const PilotApi *api)
 {
     if (!pm_api_compatible(api, sizeof *api)) return PILOT_STATUS_INVALID_ARGUMENT;
     if (pilot) return PILOT_STATUS_OK;
+#ifdef LCDCAL_QEMU
     dl_iterate_phdr(locate_fw, NULL);
     if (!appfw) return PILOT_STATUS_UNSUPPORTED;
+#endif
     pilot = api;
-    request = LCD_COUNT;
+
     char cfg[192];
     if (pm_config_read(api, "config.txt", cfg, sizeof cfg) == PILOT_STATUS_OK) {
-        options[0].value = pm_config_int(cfg, "panel", 0, 0, LCD_COUNT-1);
         for (int i = 0; i < PARAMS; i++)
-            options[4+i].value = pm_config_int(cfg, keys[i], 0, -7, 7) + 7;
+            selected[i] = pm_config_int(cfg, keys[i], 0, -7, 7);
     }
     // Loading a saved selection never changes the panel at startup.
     PilotStatus rc = pilot_ui_register_menu(LCDCAL_MODULE_NAME, &menu);
-    if (rc != PILOT_STATUS_OK) pilot = NULL;
+    if (rc != PILOT_STATUS_OK) {
+        pilot = NULL;
+        return rc;
+    }
+#ifdef LCDCAL_QEMU
+    live_ready = install_live(appfw);
+#else
+    live_ready = install_live(pm_find_so_base("appFw.so"));
+#endif
+    if (!live_ready) pm_emit_log(pilot, "LCD native controls unavailable");
     return rc;
 }

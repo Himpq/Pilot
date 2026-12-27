@@ -463,6 +463,16 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                         trigger_key_info(__atomic_load_n(&g_trigger_mode, __ATOMIC_ACQUIRE),
                                          &trig_key, &is_hold);
 
+#ifdef PILOT_MODEL_A6700
+                        // An inner Sigma hook sees presses before the LCD editor.
+                        // Leave an existing hold alone, including its release.
+                        if ((words[0] == PILOT_A6700_PLAYBACK_C2 || words[0] == trig_key) &&
+                            __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE) == HOLD_IDLE &&
+                            !sw_rel && words[2] == 1u) {
+                            int (*editing)(void) = dlsym(RTLD_DEFAULT, "pilot_lcdcal_editing_v1");
+                            if (editing && editing()) return result;
+                        }
+#endif
                         int pb = 0;
                         if (words[0] == PILOT_A6700_PLAYBACK_C2) {
                             int pending = __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE);

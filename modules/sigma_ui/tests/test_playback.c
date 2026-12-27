@@ -10,6 +10,9 @@
 #include "pilot_appfw_state.h"
 #include "pilot_ux_layer.h"
 #include "../sigma_i18n.h"
+static int lcd_editing;
+int pilot_lcdcal_editing_v1(void) { return lcd_editing; }
+
 static unsigned photo = 17;
 static int playing = 1, presents, hides, fail_hide;
 #define pilot_appfw_is_playback_sysmode(a,b) (playing)
@@ -129,6 +132,10 @@ int main(void)
     playing=1;
     assert(PILOT_A6700_PLAYBACK_C2 == 0x70E7u);
     assert(!strcmp(sigma_key_name(press[0], SIGMA_SRC_APP_INPUT), "PB_C2"));
+    lcd_editing = 1;
+    assert(feed(press) == press && feed(release) == release);
+    assert(g_hold_state == HOLD_IDLE && !g_held_msg);
+    lcd_editing = 0;
     assert(!feed(press) && feed(release)==press && feed(NULL)==release);
     assert(!feed(press));
     g_hold_start_ms=now_ms()-400;
