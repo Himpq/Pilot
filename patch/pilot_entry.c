@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "pilot_internal.h"
-#include "targets/target.h"
+#include "targets/pilot_target.h"
 
 #include <dlfcn.h>
 #include <link.h>

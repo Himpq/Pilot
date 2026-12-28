@@ -7,6 +7,7 @@
 #include "pilot_mod_util.h"
 #include "pilot_ui.h"
 
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -379,12 +380,31 @@ static void log_event(const SigmaInputEvent *ev)
     }
 }
 
+static void wait_for_canvas_ready(void)
+{
+    typedef int (*CanvasReadyFn)(void);
+    void *sym = dlsym(RTLD_DEFAULT, "pilot_canvas_hooks_ready_v1");
+    CanvasReadyFn ready_fn = NULL;
+    if (sym && sizeof(ready_fn) == sizeof(sym))
+        memcpy(&ready_fn, &sym, sizeof(ready_fn));
+    if (ready_fn) {
+        for (int i = 0; i < 300; ++i) { /* up to 6s, 20ms step */
+            if (ready_fn())
+                return;
+            sleep_ms(20u);
+        }
+        return;
+    }
+    /* Fallback for older pilot_canvas.so without readiness export. */
+    sleep_ms(600u);
+}
+
 static void *sigma_worker(void *arg)
 {
     (void)arg;
-    /* Delay briefly so pilot_canvas.so finishes its canvas_install_shutter_input()
-     * GOT check before SigmaUI chains onto APPFW_GOT_INPUT_RECEIVE. */
-    sleep_ms(600u);
+    /* Wait for pilot_canvas.so probe & hook installation so SigmaUI chains
+     * cleanly over Canvas touch/input GOT slots and tex_overlay is ready. */
+    wait_for_canvas_ready();
 
     uintptr_t next_fn = 0;
     int installed = sigma_input_install(g_api, &next_fn);
