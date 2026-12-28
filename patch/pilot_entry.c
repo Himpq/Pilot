@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "pilot_internal.h"
+#include "targets/target.h"
 
 #include <dlfcn.h>
 #include <link.h>
@@ -19,15 +20,6 @@
 
 #define PILOT_MOUNT_RETRY_COUNT 5u
 #define PILOT_MOUNT_RETRY_NS 50000000l
-
-#ifdef PILOT_MODEL_A6700
-/* A6700 FW 2.00 verified appFw.so input GOT offsets for boot safe-mode key. */
-#define PILOT_SM_RECEIVE_CALL_OFF  0x0190C5E0u
-#define PILOT_SM_RECEIVE_GOT_OFF   0x04F1FB78u
-#define PILOT_SM_APP_INPUT_QUEUE   0x005503E0u
-#define PILOT_SM_KEY_DOWN          0x00000030u
-#define PILOT_SM_HOLD_THRESHOLD    3u
-#endif
 
 #ifndef PILOT_CORE_SO_PATH
 #define PILOT_CORE_SO_PATH PILOT_DSO_PATH
@@ -65,7 +57,7 @@ static pthread_mutex_t card_state_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t runtime_lock = PTHREAD_MUTEX_INITIALIZER;
 static int runtime_active;
 
-#ifdef PILOT_MODEL_A6700
+#if PILOT_HAS_SAFE_MODE_KEY
 typedef int (*pilot_osal_rcv_fn)(unsigned int queue, void **message, long timeout);
 typedef unsigned int (*pilot_osal_msg_size_fn)(void *message);
 
@@ -267,7 +259,7 @@ void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
         pilot_runtime_log(receipt);
     } else if (safe_mode) {
         pilot_set_feature_state(0);
-#ifdef PILOT_MODEL_A6700
+#if PILOT_HAS_SAFE_MODE_KEY
         unsigned int sm_count = __atomic_load_n(&g_sm_down_hold_count, __ATOMIC_ACQUIRE);
 #else
         unsigned int sm_count = 0u;
@@ -675,7 +667,7 @@ static void pilot_run_early_debug(void)
 }
 #endif
 
-#ifdef PILOT_MODEL_A6700
+#if PILOT_HAS_SAFE_MODE_KEY
 struct pilot_sm_appfw {
     uintptr_t base;
     uintptr_t got_addr;
@@ -739,9 +731,7 @@ static void pilot_safe_mode_install(void)
     (void)dl_iterate_phdr(pilot_sm_find_appfw_cb, &info);
     if (!info.found) return;
 
-    static const uint32_t expected_call[] = {
-        0x12800002u, 0xAA1303E1u, 0x52807C00u, 0x72A00AA0u, 0x97F97BC4u,
-    };
+    static const uint32_t expected_call[] = PILOT_SM_RECEIVE_SIGNATURE;
     if (memcmp((const void *)(info.base + PILOT_SM_RECEIVE_CALL_OFF),
                expected_call, sizeof(expected_call)) != 0)
         return;
