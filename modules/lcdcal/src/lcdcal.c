@@ -98,7 +98,7 @@ static void *edit_live(void *unused)
     // on the LCD, which can still be stock after a cold start.
     int current[PARAMS], zero[PARAMS] = {0};
     memcpy(current, applied, sizeof current);
-    const char *status = "LCD cancelled";
+    LcdStatus status = LCD_STATUS_CANCELLED;
     pm_emit_log(pilot, "LCD preview armed");
     int failed = 0, first = 1, verified = 0;
     uint64_t browsing = 0;
@@ -119,7 +119,7 @@ static void *edit_live(void *unused)
         if (e.phase == ARMED) {
             if (now_ms() - start > 10000) {
                 failed = 1;
-                status = "LCD preview unavailable";
+                status = LCD_STATUS_UNAVAILABLE;
                 break;
             }
             pm_sleep_ms(30);
@@ -148,12 +148,12 @@ static void *edit_live(void *unused)
                 if (staying) {
                     pm_emit_log(pilot, "LCD preview unconfirmed, awaiting explicit retry");
                     pm_toast_show("lcdcal", 0, 36, 480, 32,
-                                  e.zh ? "预览未确认，按 OK 重试" : "Preview unconfirmed. OK to retry", 2500);
+                                  lcd_ui_strings(e.language)->retry, 2500);
                     ux.notify(ux.system());
                     continue;
                 }
                 failed = 1;
-                status = "LCD unavailable or changed";
+                status = LCD_STATUS_CHANGED;
                 break;
             }
             if (e.retry) {
@@ -178,12 +178,12 @@ static void *edit_live(void *unused)
         if (e.phase == CONFIRM) {
             if (save(current)) {
                 failed = 1;
-                status = "LCD settings not saved";
+                status = LCD_STATUS_NOT_SAVED;
                 break;
             }
             memcpy(applied, current, sizeof applied);
             memcpy(selected, current, sizeof selected);
-            status = "LCD saved";
+            status = LCD_STATUS_SAVED;
             break;
         }
         pm_sleep_ms(30);
@@ -192,12 +192,12 @@ static void *edit_live(void *unused)
     int unconfirmed = editor.unconfirmed;
     pthread_mutex_unlock(&lock);
     if (unconfirmed) {
-        status = "LCD preview unconfirmed, draft discarded";
+        status = LCD_STATUS_DISCARDED;
         memset(applied, 0, sizeof applied);
     } else if (session.recovery || (failed && !first) || memcmp(current, applied, sizeof current)) {
         if (!preview(memcmp(applied, zero, sizeof applied) ? applied : NULL)) {
             failed = 1;
-            status = "LCD restore failed";
+            status = LCD_STATUS_RESTORE_FAILED;
             disable_display(pilot->cp_mem);
             memset(applied, 0, sizeof applied);
         }
@@ -215,16 +215,17 @@ static void *edit_live(void *unused)
              last.values[0], last.values[1], last.values[2], last.values[3],
              last.values[4], last.values[5], last.values[6], last.values[7]);
     pm_emit_log(pilot, summary);
-    pm_emit_log(pilot, status);
+    pm_emit_log(pilot, lcd_status_log(status));
     close_requested = 1;
     ux.notify(ux.system());
-    if (failed) pm_toast_show("lcdcal", 0, 36, 480, 32, status, 2500);
+    if (failed) pm_toast_show("lcdcal", 0, 36, 480, 32,
+                              lcd_status_toast(last.language, status), 2500);
     return NULL;
 }
 
 static void start_photo_locked(void)
 {
-    editor = (Editor){.zh = pilot_ui_get_language() == PILOT_UI_LANG_ZH};
+    editor = (Editor){.language = lcd_ui_language()};
     begin_photo(&editor);
     memcpy(editor.values, selected, sizeof selected);
     pthread_t worker;
@@ -252,7 +253,7 @@ static void start_editor(int chart, uint8_t *ctrl)
         pm_emit_log(pilot, msg);
         return;
     }
-    editor = (Editor){.phase = ARMED, .chart = chart, .zh = pilot_ui_get_language() == PILOT_UI_LANG_ZH};
+    editor = (Editor){.phase = ARMED, .chart = chart, .language = lcd_ui_language()};
     memcpy(editor.values, selected, sizeof selected);
     pthread_mutex_unlock(&lock);
 
@@ -289,15 +290,12 @@ static PilotUiOption options[] = {
     {.kind = PILOT_UI_OPT_SUBMENU, .on_change = adjust},
     {.kind = PILOT_UI_OPT_SUBMENU, .on_change = adjust_chart},
 };
-static const PilotUiOptionText en[] = {{.label = "Live View / Photo"}, {.label = "Color Chart"}};
-static const PilotUiOptionText zh[] = {{.label = "取景 / 回放照片"}, {.label = "参考色卡"}};
-static const PilotUiLangTexts langs[] = {{"en", en, 2}, {"zh", zh, 2}};
 static const PilotUiMenuSpec menu = {
     .struct_size = sizeof menu,
     .options = options,
     .option_count = 2,
-    .langs = langs,
-    .lang_count = 2,
+    .langs = lcd_menu_langs,
+    .lang_count = sizeof lcd_menu_langs / sizeof *lcd_menu_langs,
 };
 
 __attribute__((visibility("default"))) PilotStatus pilot_module_init(const PilotApi *api)
