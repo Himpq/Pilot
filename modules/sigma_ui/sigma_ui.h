@@ -100,6 +100,9 @@ void        sigma_menu_set_sniffer_log(int enabled);
 
 /* sigma_lv_hide.c */
 int         sigma_lv_hide_install(const PilotApi *api);
+int         sigma_lv_hide_is_installed(void);
+void        sigma_lv_set_hidden_deferred(int hidden);
+void        sigma_lv_sync_ui(void);
 void        sigma_lv_set_hidden(int hidden);
 
 /* sigma_playback.c */

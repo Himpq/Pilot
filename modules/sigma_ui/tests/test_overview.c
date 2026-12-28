@@ -8,6 +8,9 @@ int sigma_ui_get_dial_role(int id) { return roles[id]; }
 void sigma_ui_set_dial_role(int id, int v) { roles[id] = v; ++writes; }
 
 int sigma_input_get_trigger(void) { return trigger; }
+int sigma_lv_hide_is_installed(void) { return 1; }
+void sigma_lv_set_hidden_deferred(int hidden) { (void)hidden; }
+void sigma_lv_sync_ui(void) {}
 void sigma_lv_set_hidden(int hidden) { (void)hidden; }
 static void key(uint32_t code)
 {
@@ -159,5 +162,37 @@ int main(void)
     assert(sigma_ui_register_page_v2(&old));
     assert(!page_controls());
     test_scrolled_options();
-    puts("navigation, scrolled options, touch, SD, overview, V2 compatibility OK");
+    /* Verify desc change for a non-active module does not invalidate the active frame. */
+    g_menu.open = 1;
+    g_menu.view = VIEW_QUICK_PILOT;
+    g_menu.mod_count = 2;
+    g_menu.rail_idx = 0;
+    strcpy(g_menu.mods[0].module_name, "active.so");
+    strcpy(g_menu.mods[1].module_name, "other.so");
+    strcpy(desc_cache[0].module_name, "active.so");
+    strcpy(desc_cache[1].module_name, "other.so");
+    desc_cache[0].epoch = desc_epoch;
+    desc_cache[1].epoch = desc_epoch;
+    unsigned ep_before = desc_epoch;
+    on_registry_desc_changed("other.so", "bg update", 1, NULL);
+    assert(desc_epoch == ep_before && desc_cache[1].epoch == 0u && desc_cache[0].epoch == ep_before);
+    on_registry_desc_changed("active.so", "fg update", 1, NULL);
+    assert(desc_epoch == ep_before + 1u && desc_cache[0].epoch == 0u);
+    /* Verify exact fast ARGB -> RGBA4444 conversion matches reference rounding. */
+    uint32_t sample_argb[256];
+    uint16_t sample_rgba[256];
+    for (int i = 0; i < 256; ++i)
+        sample_argb[i] = ((uint32_t)i << 24) | ((uint32_t)(255 - i) << 16) |
+                         ((uint32_t)((i * 3) & 255) << 8) | (uint32_t)i;
+    sigma_argb_to_rgba4444(sample_argb, sample_rgba, 256, 1);
+    for (int i = 0; i < 256; ++i) {
+        uint32_t c = sample_argb[i];
+        uint32_t a4 = (((c >> 24) & 0xFFu) * 15u + 127u) / 255u;
+        uint16_t exp = a4 == 0u ? 0u : (uint16_t)(
+            (((((c >> 16) & 0xFFu) * 15u + 127u) / 255u) << 12) |
+            (((((c >>  8) & 0xFFu) * 15u + 127u) / 255u) << 8) |
+            ((((c         & 0xFFu) * 15u + 127u) / 255u) << 4) | a4);
+        assert(sample_rgba[i] == exp);
+    }
+    puts("navigation, scrolled options, desc isolation, fast convert, touch, SD, overview, V2 compatibility OK");
 }

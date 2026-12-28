@@ -9,6 +9,7 @@
 #include "pilot_ui.h"
 #include "pilot_canvas.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,12 +152,23 @@ typedef struct {
 static SigmaMenuState           g_menu;
 static const PilotApi          *g_api;
 static const PilotSharedCanvas *g_canvas;
+static const PilotSharedCanvasExt *g_canvas_ext;
+static int                      g_canvas_ext_resolved;
 static PilotCanvasLayer         g_layer;
 static int                      g_using_fallback;
 static uint32_t                *g_argb_fb;
+static uint16_t                *g_rgba_fb;
+static pthread_mutex_t          g_desc_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned desc_epoch = 1;
+static unsigned g_desc_notify_count;
+static int      g_mod_list_valid;
+static int      g_mod_list_lang = -1;
+static int      g_mod_list_has_sdb;
+static uint32_t g_mod_list_reg_ver;
+static unsigned g_mod_list_desc_count;
 static struct {
     unsigned epoch;
+    char module_name[65];
     char text[256];
 } desc_cache[SIGMA_MAX_PILOT_MODS];
 
@@ -210,11 +222,11 @@ static void format_utf8_truncated(char *out, size_t cap, const char *src,
     }
 
     if (!font || max_w <= 0 || cap < 4u) return;
-    int dots_w = sigma_text_width_aa("...", font, 0);
-    if (dots_w > max_w) return;
+    int dots_w = sigma_rm_text_width_only("...", font);
+    if (sigma_rm_missed() || dots_w > max_w) return;
 
-    /* Each width miss rasterizes a whole string. Search UTF-8 boundaries
-     * instead of generating a cached bitmap for every prefix. */
+    /* Each width miss dispatches to the UI thread. Search UTF-8 boundaries
+     * using width-only probes so discarded prefixes never rasterize bitmaps. */
     size_t lo = 0, hi = strlen(src);
     if (hi > cap - 4u) hi = cap - 4u;
     while (lo < hi) {
@@ -230,10 +242,14 @@ static void format_utf8_truncated(char *out, size_t cap, const char *src,
         }
         memcpy(out, src, end);
         out[end] = 0;
-        if (sigma_text_width_aa(out, font, 0) <= max_w - dots_w)
+        if (sigma_rm_text_width_only(out, font) <= max_w - dots_w)
             lo = end;
         else
             hi = end - 1;
+        if (sigma_rm_missed()) {
+            out[0] = '\0';
+            return;
+        }
     }
     memcpy(out, src, lo);
     memcpy(out + lo, "...", 4u);
@@ -246,6 +262,8 @@ static void draw_text_truncated_clip(uint32_t *fb, int x, int baseline_y,
 {
     char buf[128];
     format_utf8_truncated(buf, sizeof(buf), text, font, max_w);
+    if (sigma_rm_missed())
+        return;
     sigma_argb_draw_text_aa_clip(fb, SIGMA_FB_W, SIGMA_FB_H, x, baseline_y,
                                  buf, font, 0, clip_y0, clip_y1, rgb);
 }
@@ -507,11 +525,35 @@ static SigmaLiveUiPage *active_live_page(void)
 
 static void refresh_pilot_modules(void)
 {
-    __atomic_add_fetch(&desc_epoch, 1, __ATOMIC_RELEASE);
+    int cur_lang = pilot_ui_get_language();
+    uint32_t cur_ver = pilot_ui_registry_version();
+    unsigned cur_desc_cnt = __atomic_load_n(&g_desc_notify_count, __ATOMIC_ACQUIRE);
+
+    /* Avoid re-scanning SD-card config.json on every menu open when only live
+     * module descriptions changed (or nothing changed). Older menu_ui builds
+     * such as fn60.1.cjk.4 do uncached Fsys_Open calls inside list_modules(). */
+    if (g_mod_list_valid && g_menu.mod_count > 0u && cur_lang == g_mod_list_lang &&
+        (cur_ver - g_mod_list_reg_ver) == (uint32_t)(cur_desc_cnt - g_mod_list_desc_count)) {
+        g_mod_list_reg_ver = cur_ver;
+        g_mod_list_desc_count = cur_desc_cnt;
+        return;
+    }
+
+    int lang_changed = (cur_lang != g_mod_list_lang);
+    pthread_mutex_lock(&g_desc_lock);
+    if (lang_changed) {
+        for (size_t i = 0u; i < SIGMA_MAX_PILOT_MODS; ++i) {
+            desc_cache[i].epoch = 0u;
+            desc_cache[i].module_name[0] = '\0';
+        }
+        __atomic_add_fetch(&desc_epoch, 1u, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_desc_lock);
     PilotUiModuleInfo raw[SIGMA_MAX_PILOT_MODS];
     size_t cnt = 0u;
     if (pilot_ui_list_modules(raw, SIGMA_MAX_PILOT_MODS, &cnt) != PILOT_STATUS_OK) {
         g_menu.mod_count = 0u;
+        g_mod_list_valid = 0;
         return;
     }
 
@@ -536,6 +578,7 @@ static void refresh_pilot_modules(void)
             memset(m, 0, sizeof(*m));
             snprintf(m->module_name, sizeof(m->module_name), "pilot_sdb.so");
             snprintf(m->display_title, sizeof(m->display_title), "SDB");
+            has_sdb = 1;
         }
     }
     if (sigma_idx >= 0 && out < SIGMA_MAX_PILOT_MODS) {
@@ -546,6 +589,20 @@ static void refresh_pilot_modules(void)
         ++out;
     }
     g_menu.mod_count = out;
+    pthread_mutex_lock(&g_desc_lock);
+    for (size_t i = 0u; i < out; ++i) {
+        if (desc_cache[i].module_name[0] &&
+            strcmp(desc_cache[i].module_name, g_menu.mods[i].module_name) != 0) {
+            desc_cache[i].epoch = 0u;
+            desc_cache[i].module_name[0] = '\0';
+        }
+    }
+    pthread_mutex_unlock(&g_desc_lock);
+    g_mod_list_valid = (out > 0u);
+    g_mod_list_lang = cur_lang;
+    g_mod_list_has_sdb = has_sdb;
+    g_mod_list_reg_ver = cur_ver;
+    g_mod_list_desc_count = cur_desc_cnt;
 }
 
 static const PilotUiModuleInfo *active_module(void)
@@ -589,14 +646,27 @@ static int active_module_desc(char *out, size_t cap)
 
     unsigned epoch = __atomic_load_n(&desc_epoch, __ATOMIC_ACQUIRE);
     int idx = g_menu.rail_idx;
-    if (desc_cache[idx].epoch != epoch) {
-        char *text = desc_cache[idx].text;
-        text[0] = 0;
-        /* The registry reads metadata when there is no live description. */
-        (void)pilot_ui_get_module_desc(mod->module_name, text, sizeof(desc_cache[idx].text));
-        desc_cache[idx].epoch = epoch;
+    if (idx < 0 || (size_t)idx >= SIGMA_MAX_PILOT_MODS)
+        return 0;
+    pthread_mutex_lock(&g_desc_lock);
+    int cached = (desc_cache[idx].epoch == epoch &&
+                  (desc_cache[idx].module_name[0] == '\0' ||
+                   strcmp(desc_cache[idx].module_name, mod->module_name) == 0));
+    if (cached)
+        snprintf(out, cap, "%s", desc_cache[idx].text);
+    pthread_mutex_unlock(&g_desc_lock);
+    if (!cached) {
+        char text[256] = "";
+        /* The registry caches metadata when there is no live description. */
+        (void)pilot_ui_get_module_desc(mod->module_name, text, sizeof(text));
+        pthread_mutex_lock(&g_desc_lock);
+        desc_cache[idx].epoch = __atomic_load_n(&desc_epoch, __ATOMIC_ACQUIRE);
+        snprintf(desc_cache[idx].module_name, sizeof(desc_cache[idx].module_name),
+                 "%.64s", mod->module_name);
+        snprintf(desc_cache[idx].text, sizeof(desc_cache[idx].text), "%s", text);
+        snprintf(out, cap, "%s", desc_cache[idx].text);
+        pthread_mutex_unlock(&g_desc_lock);
     }
-    snprintf(out, cap, "%s", desc_cache[idx].text);
     if (!out[0])
         return 0;
 
@@ -635,6 +705,7 @@ static void on_registry_lang_changed(const char *lang_code,
     (void)lang_code;
     (void)lang_id;
     (void)user;
+    g_mod_list_valid = 0;
     __atomic_add_fetch(&desc_epoch, 1, __ATOMIC_RELEASE);
     if (g_menu.open)
         __atomic_store_n(&g_menu.dirty, 1, __ATOMIC_RELEASE);
@@ -648,14 +719,29 @@ static void on_registry_desc_changed(const char *module_name,
     (void)desc;
     (void)active;
     (void)user;
-    __atomic_add_fetch(&desc_epoch, 1, __ATOMIC_RELEASE);
-    if (!g_menu.open || g_menu.view != VIEW_QUICK_PILOT)
+    __atomic_add_fetch(&g_desc_notify_count, 1u, __ATOMIC_RELEASE);
+    if (!module_name || !module_name[0])
         return;
-    const PilotUiModuleInfo *mod = active_module();
-    if (!mod || !module_name)
-        return;
-    if (strcmp(mod->module_name, module_name) == 0)
+    if (active && !__atomic_load_n(&g_mod_list_has_sdb, __ATOMIC_ACQUIRE) &&
+        strcmp(module_name, "pilot_sdb.so") == 0) {
+        __atomic_store_n(&g_mod_list_valid, 0, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_lock(&g_desc_lock);
+    int cur_idx = __atomic_load_n(&g_menu.rail_idx, __ATOMIC_ACQUIRE);
+    int hits_active = 0;
+    for (size_t i = 0u; i < SIGMA_MAX_PILOT_MODS; ++i) {
+        if (desc_cache[i].module_name[0] &&
+            strcmp(desc_cache[i].module_name, module_name) == 0) {
+            desc_cache[i].epoch = 0u;
+            if ((int)i == cur_idx)
+                hits_active = 1;
+        }
+    }
+    if (hits_active && g_menu.open && g_menu.view == VIEW_QUICK_PILOT) {
+        __atomic_add_fetch(&desc_epoch, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_menu.dirty, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_desc_lock);
 }
 
 static int max_rail_scroll_px(void)
@@ -1064,8 +1150,7 @@ static void paint_overlay_picker(uint32_t *fb, const PilotUiModuleInfo *mod,
 
 static void paint_quick_pilot(uint32_t *fb)
 {
-    for (int i = 0; i < SIGMA_FB_W * SIGMA_FB_H; ++i)
-        fb[i] = COL_CLEAR;
+    memset(fb, 0, (size_t)SIGMA_FB_W * SIGMA_FB_H * sizeof(uint32_t));
 
     /* 1. Enlarged Left Rail */
     sigma_argb_fill_rect(fb, SIGMA_FB_W, SIGMA_FB_H,
@@ -1108,6 +1193,8 @@ static void paint_quick_pilot(uint32_t *fb)
             draw_text_truncated_clip(fb, 14, ry + 39, name,
                                      &g_sigma_font_24, Q_RAIL_W - 26,
                                      clip0, clip1, tc);
+            if (sigma_rm_missed())
+                return;
             if (idx + 1 < (int)g_menu.mod_count) {
                 sigma_argb_fill_rect_clip(fb, SIGMA_FB_W, SIGMA_FB_H,
                                           12, ry + Q_ROW_H - 1, Q_RAIL_W - 24, 1,
@@ -1284,6 +1371,8 @@ static void paint_quick_pilot(uint32_t *fb)
                                  &g_sigma_font_24, label_max_w,
                                  clip0, clip1,
                                  is_foc ? COL_TEXT_BRIGHT : COL_TEXT_MUTED);
+        if (sigma_rm_missed())
+            return;
 
         if (val_buf[0]) {
             sigma_argb_draw_text_aa_clip(fb, SIGMA_FB_W, SIGMA_FB_H,
@@ -1402,46 +1491,95 @@ static void paint_live_full(uint32_t *fb)
     }
 }
 
-static void paint_menu_argb_ui(void *unused)
+static int is_worker_safe_live_page(const SigmaLiveUiPage *pg)
 {
-    (void)unused;
+    if (!pg || !pg->id)
+        return 0;
+    return strcmp(pg->id, "pilot_overview") == 0 ||
+           strcmp(pg->id, "sd_bench") == 0 ||
+           strcmp(pg->id, "bg_tasks") == 0;
+}
+
+static void paint_menu_argb_body(void)
+{
     if (g_menu.view == VIEW_QUICK_PILOT)
         paint_quick_pilot(g_argb_fb);
     else
         paint_live_full(g_argb_fb);
-    draw_focus(g_argb_fb);
+    if (!sigma_rm_missed())
+        draw_focus(g_argb_fb);
+}
+
+static void paint_menu_argb_ui(void *unused)
+{
+    (void)unused;
+    sigma_lv_sync_ui();
+    paint_menu_argb_body();
 }
 
 #include "sigma_frames.inc"
 
-static void paint_menu_frame(uint16_t *pixels, uint16_t w, uint16_t h, void *user)
+static int render_menu_pixels(uint16_t *pixels, uint16_t w, uint16_t h,
+                              int *dx_out, int *dy_out, int *dw_out, int *dh_out)
 {
-    (void)user;
     if (!pixels || w < SIGMA_FB_W || h < SIGMA_FB_H || !g_argb_fb)
-        return;
+        return 0;
 
     uint64_t start = monotonic_ms();
     unsigned epoch = __atomic_load_n(&desc_epoch, __ATOMIC_ACQUIRE);
-    if (same_quick_page(epoch)) {
-        /* TextRM dispatches new glyphs to the UI thread on a cache miss. */
-        if (g_menu.picker_open) {
+    int dx = 0, dy = 0, dw = SIGMA_FB_W, dh = SIGMA_FB_H;
+    int painted_ok = 0;
+    int allow_worker = (g_menu.view == VIEW_QUICK_PILOT) ||
+                       is_worker_safe_live_page(active_live_page());
+
+    if (allow_worker) {
+        int picker_only = same_quick_page(epoch) && g_menu.picker_open && last_frame.picker != NULL;
+        /* Try painting on the menu worker first. If every string is cached,
+         * avoid waiting for Sony's UI thread even across module switches. */
+        sigma_rm_begin_no_dispatch();
+        if (picker_only) {
             paint_overlay_picker(g_argb_fb, active_module(), last_frame.picker,
                                  g_menu.picker_opt_row, 0);
-            draw_focus(g_argb_fb);
-            ++nav_stats.picker;
+            if (!sigma_rm_missed())
+                draw_focus(g_argb_fb);
         } else {
-            paint_menu_argb_ui(NULL);
+            paint_menu_argb_body();
         }
-        ++nav_stats.warm;
-    } else if (pilot_canvas_run_on_ui(paint_menu_argb_ui, NULL) != PILOT_STATUS_OK) {
-        last_frame.valid = 0;
-        ++nav_stats.failed;
-        return;
+        if (!sigma_rm_end_no_dispatch()) {
+            painted_ok = 1;
+            ++nav_stats.warm;
+            if (picker_only) {
+                int ch_cnt = picker_choice_count(last_frame.picker);
+                dx = P_X;
+                dy = P_Y;
+                dw = P_W;
+                dh = P_HDR_H + picker_viewport_height(ch_cnt);
+                ++nav_stats.picker;
+            }
+        }
     }
+
+    if (!painted_ok) {
+        if (pilot_canvas_run_on_ui(paint_menu_argb_ui, NULL) != PILOT_STATUS_OK) {
+            last_frame.valid = 0;
+            ++nav_stats.failed;
+            return 0;
+        }
+        dx = 0;
+        dy = 0;
+        dw = SIGMA_FB_W;
+        dh = SIGMA_FB_H;
+    }
+
     remember_frame(epoch);
     uint64_t painted = monotonic_ms();
-    sigma_argb_to_rgba4444(g_argb_fb, pixels, SIGMA_FB_W, SIGMA_FB_H);
+    sigma_argb_to_rgba4444_rect(g_argb_fb, pixels, SIGMA_FB_W, SIGMA_FB_H, dx, dy, dw, dh);
     account_frame(start, painted, monotonic_ms());
+    *dx_out = dx;
+    *dy_out = dy;
+    *dw_out = dw;
+    *dh_out = dh;
+    return 1;
 }
 
 static void render_menu(void)
@@ -1455,9 +1593,22 @@ static void render_menu(void)
         if (!g_argb_fb)
             return;
     }
+    if (!g_rgba_fb) {
+        g_rgba_fb = (uint16_t *)calloc((size_t)SIGMA_FB_W * SIGMA_FB_H, sizeof(uint16_t));
+        if (!g_rgba_fb)
+            return;
+    }
+
+    int dx = 0, dy = 0, dw = SIGMA_FB_W, dh = SIGMA_FB_H;
+    if (!render_menu_pixels(g_rgba_fb, SIGMA_FB_W, SIGMA_FB_H, &dx, &dy, &dw, &dh))
+        return;
 
     if (!g_canvas)
         g_canvas = pilot_shared_canvas();
+    if (!g_canvas_ext_resolved) {
+        g_canvas_ext = pilot_shared_canvas_ext();
+        g_canvas_ext_resolved = 1;
+    }
 
     if (g_canvas && !g_using_fallback) {
         if (!g_layer) {
@@ -1470,15 +1621,16 @@ static void render_menu(void)
                 .width = SIGMA_FB_W, .height = SIGMA_FB_H,
                 .alpha = 255u,
             };
-            if (g_canvas->draw(g_layer, &frame, paint_menu_frame, NULL) == PILOT_STATUS_OK)
+            PilotStatus st = g_canvas_ext && g_canvas_ext->blit_rect
+                ? g_canvas_ext->blit_rect(g_layer, &frame, g_rgba_fb, SIGMA_FB_W, dx, dy, dw, dh)
+                : g_canvas->blit(g_layer, &frame, g_rgba_fb, SIGMA_FB_W);
+            if (st == PILOT_STATUS_OK)
                 return;
         }
     }
 
-    static uint16_t fallback_fb[SIGMA_FB_W * SIGMA_FB_H];
     g_using_fallback = 1;
-    paint_menu_frame(fallback_fb, SIGMA_FB_W, SIGMA_FB_H, NULL);
-    (void)pilot_canvas_overlay_set_rgba4444(fallback_fb, SIGMA_FB_W, SIGMA_FB_H,
+    (void)pilot_canvas_overlay_set_rgba4444(g_rgba_fb, SIGMA_FB_W, SIGMA_FB_H,
                                             0, 0, SIGMA_FB_W, SIGMA_FB_H, 255u);
 }
 
@@ -1522,7 +1674,10 @@ void sigma_menu_open(void)
     g_menu.view         = VIEW_QUICK_PILOT;
     g_menu.touch_active = 0;
     g_menu.last_tick_ms = monotonic_ms();
-    sigma_lv_set_hidden(1);
+    if (sigma_lv_hide_is_installed())
+        sigma_lv_set_hidden_deferred(1);
+    else
+        sigma_lv_set_hidden(1);
     start = monotonic_ms();
     render_menu();
     trace_open("quick", lookup, start);
@@ -1533,6 +1688,7 @@ void sigma_menu_close(void)
     if (g_menu.view == VIEW_LIVE_FULL)
         leave_live_view();
     save_sticky_memory();
+    last_frame.valid    = 0;
     g_menu.open         = 0;
     g_menu.dirty        = 0;
     g_menu.picker_open  = 0;
@@ -1545,8 +1701,7 @@ void sigma_menu_close(void)
         (void)pilot_canvas_overlay_clear();
         g_using_fallback = 0;
     }
-    free(g_argb_fb);
-    g_argb_fb = NULL;
+    /* Keep g_argb_fb and g_rgba_fb allocated across open/close to avoid page faults. */
     sigma_lv_set_hidden(0);
     report_frames();
 }
