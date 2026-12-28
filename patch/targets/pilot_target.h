@@ -6,7 +6,7 @@
 #elif defined(PILOT_MODEL_FX30)
 /* Add fx30 target header here once FX30 boot safe-mode GOT offsets are verified on hardware. */
 #else
-#include "a6700_fw200.h"
+#include "pilot_a6700_fw200.h"
 #endif
 
 #ifndef PILOT_HAS_SAFE_MODE_KEY

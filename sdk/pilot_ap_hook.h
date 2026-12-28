@@ -598,6 +598,51 @@ static inline int pilot_ap_patch_call(const PilotApi *api, uintptr_t site,
     return api->memory_patch(site, &original, &replacement, sizeof(original)) == PILOT_STATUS_OK;
 }
 
+/* ==================== GOT Chain Hook Helper ==================== */
+
+/* Safely chain a hook onto an appFw GOT slot via PilotApi.memory_read/patch:
+ *   - Preserves any existing hook installed by another module.
+ *   - Only substitutes fallback_sym when the GOT slot still points into
+ *     appFw's own PLT stub range (lazy binding not yet resolved).
+ *   - Publishes *next_slot_out with RELEASE semantics before patching GOT so
+ *     concurrent callers never observe a NULL chain target.
+ *   - Returns the chained next target address on success, or 0 on failure.
+ */
+static inline uintptr_t pilot_ap_chain_got_slot(const PilotApi *api,
+                                                uintptr_t appfw_base,
+                                                uintptr_t got_addr,
+                                                void *hook,
+                                                void *fallback_sym,
+                                                void **next_slot_out)
+{
+    if (!api || !api->memory_read || !api->memory_patch || !got_addr || !hook)
+        return 0u;
+
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        uintptr_t cur = 0u;
+        if (api->memory_read(got_addr, &cur, sizeof(cur)) != PILOT_STATUS_OK || !cur)
+            return 0u;
+        if (cur == (uintptr_t)hook)
+            return cur;
+
+        uintptr_t next_fn = cur;
+        if (fallback_sym && appfw_base &&
+            cur >= appfw_base && cur < appfw_base + 0x2000000u) {
+            next_fn = (uintptr_t)fallback_sym;
+        }
+        if (next_slot_out)
+            __atomic_store_n(next_slot_out, (void *)next_fn, __ATOMIC_RELEASE);
+
+        uintptr_t repl = (uintptr_t)hook;
+        PilotStatus rc = api->memory_patch(got_addr, &cur, &repl, sizeof(repl));
+        if (rc == PILOT_STATUS_OK)
+            return next_fn;
+        if (rc != PILOT_STATUS_CONFLICT)
+            return 0u;
+    }
+    return 0u;
+}
+
 #ifdef __cplusplus
 }
 #endif
