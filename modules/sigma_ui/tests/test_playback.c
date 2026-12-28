@@ -20,6 +20,7 @@ static int playing = 1, presents, hides, fail_hide;
 #define pilot_appfw_read_playback_unique_id(a,b,c,d) (photo)
 #define pilot_ux_overlay_init(a,b) 0
 #define pilot_ux_overlay_present_argb8888(...) (++presents, 0)
+#define pilot_ux_overlay_present_rgba4444(...) (++presents, 0)
 #define pilot_ux_overlay_hide(a) (++hides, fail_hide ? -10 : 0)
 static int test_zh;
 #define sigma_is_zh() test_zh

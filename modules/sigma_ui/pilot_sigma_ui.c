@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 
 PILOT_MODULE_META("sigma_ui", "0.1.0-test.7", "live_ui=1 playback=1")
@@ -380,6 +381,14 @@ static void log_event(const SigmaInputEvent *ev)
     }
 }
 
+static uint64_t worker_now_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0u;
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+
 static void wait_for_canvas_ready(void)
 {
     typedef int (*CanvasReadyFn)(void);
@@ -402,6 +411,7 @@ static void wait_for_canvas_ready(void)
 static void *sigma_worker(void *arg)
 {
     (void)arg;
+    (void)setpriority(PRIO_PROCESS, 0, -10);
     /* Wait for pilot_canvas.so probe & hook installation so SigmaUI chains
      * cleanly over Canvas touch/input GOT slots and tex_overlay is ready. */
     wait_for_canvas_ready();
@@ -423,12 +433,21 @@ static void *sigma_worker(void *arg)
     sigma_overlay_on_mode_change(g_cfg.mode);
 
     uint64_t last_dropped = 0;
+    uint64_t next_fg_check_ms = 0;
     for (;;) {
         SigmaInputEvent ev;
         int mode = sigma_input_get_mode();
-        if (mode == SIGMA_MODE_MENU && sigma_menu_is_open() && !sigma_input_regular_allowed()) {
-            sigma_menu_close();
-            sigma_input_set_menu_open(0, 0);
+        if (mode == SIGMA_MODE_MENU && sigma_menu_is_open()) {
+            uint64_t now = worker_now_ms();
+            if (now >= next_fg_check_ms) {
+                next_fg_check_ms = now + 100u;
+                if (!sigma_input_regular_allowed()) {
+                    sigma_menu_close();
+                    sigma_input_set_menu_open(0, 0);
+                }
+            }
+        } else {
+            next_fg_check_ms = 0;
         }
         if (mode == SIGMA_MODE_MENU && !sigma_menu_is_open() && !sigma_pb_opened()) {
             int hold = sigma_input_poll_hold_trigger();
