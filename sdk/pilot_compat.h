@@ -19,4 +19,24 @@ static inline const PilotFileApi *pm_file_api(const PilotApi *api) {
 }
 #define PM_FILE_HAS(file, field) (PM_HAS_FIELD((file), PilotFileApi, field) && (file)->field)
 #define PM_CP_HAS(cp, field) (PM_HAS_FIELD((cp), PilotCpMemApi, field) && (cp)->field)
+#define PM_HAS_LOG_V2(api) ((api) && ((api)->feature_flags & PILOT_FEATURE_LOG_V2) != 0u)
+
+static inline PilotStatus pm_log_ex(const PilotApi *api, PilotLogLevel level, uint32_t flags, const char *msg) {
+    if (!api || !api->log) return PILOT_STATUS_UNSUPPORTED;
+    if (PM_HAS_LOG_V2(api) && api->log->print_ex) return api->log->print_ex(level, flags, msg);
+    return api->log->print ? api->log->print(msg) : PILOT_STATUS_UNSUPPORTED;
+}
+static inline PilotStatus pm_mlog_ex(const PilotApi *api, PilotLogLevel level, uint32_t flags, const char *msg) {
+    if (!api || !api->mlog) return PILOT_STATUS_UNSUPPORTED;
+    if (PM_HAS_LOG_V2(api) && api->mlog->print_ex) return api->mlog->print_ex(api->mlog, level, flags, msg);
+    return api->mlog->print ? api->mlog->print(api->mlog, msg) : PILOT_STATUS_UNSUPPORTED;
+}
+static inline PilotStatus pm_mlog_set_buffered(const PilotApi *api, int enabled) {
+    if (!api || !api->mlog || !PM_HAS_LOG_V2(api) || !api->mlog->set_buffered) return PILOT_STATUS_UNSUPPORTED;
+    return api->mlog->set_buffered(api->mlog, enabled);
+}
+static inline PilotStatus pm_mlog_flush(const PilotApi *api) {
+    if (!api || !api->mlog || !PM_HAS_LOG_V2(api) || !api->mlog->flush) return PILOT_STATUS_UNSUPPORTED;
+    return api->mlog->flush(api->mlog);
+}
 #endif

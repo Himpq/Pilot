@@ -102,6 +102,15 @@ PilotStatus pilot_fsys_write_new_file(const char *path,
 PilotStatus pilot_log_append(const char *line,
                              size_t length,
                              int optional_api_call);
+PilotStatus pilot_log_append_ex(const char *line,
+                                size_t length,
+                                int optional_api_call,
+                                int force_sync);
+void pilot_log_set_global_sync(int sync_only);
+int pilot_log_is_global_sync(void);
+void pilot_log_set_buffered(int enabled);
+PilotStatus pilot_log_flush(void);
+void pilot_log_start_flusher(void);
 PilotStatus pilot_fuse_read_state(enum pilot_fuse_state *state_out,
                                   uint64_t *package_out);
 PilotStatus pilot_fuse_append_state(enum pilot_fuse_state state,
@@ -179,10 +188,23 @@ PilotStatus pilot_file_append_bytes(const PilotFileApi *file,
                                     size_t length);
 PilotStatus pilot_module_log_print(const PilotModuleLogApi *log,
                                    const char *message);
+PilotStatus pilot_module_log_print_ex(const PilotModuleLogApi *log,
+                                      PilotLogLevel level,
+                                      uint32_t flags,
+                                      const char *message);
+PilotStatus pilot_module_log_set_buffered(const PilotModuleLogApi *log,
+                                          int enabled);
+PilotStatus pilot_module_log_flush(const PilotModuleLogApi *log);
+void pilot_module_log_flush_all(void);
 void pilot_load_modules(void);
 void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
                                 pilot_mkdir_fn mkdir_path,
                                 pilot_write_file_fn write_file,
                                 char drive_letter);
+uint64_t pilot_boot_now_us(void);
+void pilot_boot_trace(const char *fmt, ...);
+void pilot_boot_add_log_append_us(uint64_t us);
+void pilot_boot_add_module_dir_us(uint64_t us);
+void pilot_boot_dump_io_summary(void);
 
 #endif

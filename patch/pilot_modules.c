@@ -16,6 +16,7 @@
 #define PILOT_MODULE_MAX_BYTES (2u * 1024u * 1024u)
 #define PILOT_MODULE_MAX_TOTAL_BYTES (8u * 1024u * 1024u)
 #define PILOT_MODULE_STAGE_DIR "/tmp_wbshd/pilot/modules"
+#define PILOT_STAGE_IO_BUF_SIZE (64u * 1024u)
 #define PILOT_FNV64_OFFSET 14695981039346656037ull
 #define PILOT_FNV64_PRIME 1099511628211ull
 
@@ -24,6 +25,7 @@ struct pilot_loader_workspace {
     char seen[PILOT_MODULE_CATALOG_MAX][PILOT_MODULE_NAME_CAPACITY];
     char names[PILOT_MODULE_ACTIVE_MAX][PILOT_MODULE_NAME_CAPACITY];
     char staged_paths[PILOT_MODULE_ACTIVE_MAX][160];
+    char stage_buf[PILOT_STAGE_IO_BUF_SIZE];
 };
 
 struct json_cursor {
@@ -361,7 +363,9 @@ static uint64_t package_hash_update(uint64_t hash,
 static PilotStatus stage_module(const char *name,
                                 char destination[160],
                                 size_t *staged_total_bytes,
-                                uint64_t *package_hash)
+                                uint64_t *package_hash,
+                                char *io_buf,
+                                size_t io_buf_size)
 {
     if (!valid_filename(name) || !staged_total_bytes ||
         !package_hash ||
@@ -401,18 +405,25 @@ static PilotStatus stage_module(const char *name,
         return PILOT_STATUS_IO;
     }
 
-    char buffer[4096];
+    /* char buffer[4096]; -- replaced by heap-allocated 64 KiB io_buf in workspace */
     size_t total = 0;
     PilotStatus result = PILOT_STATUS_OK;
+    uint64_t t_stage_start = pilot_boot_now_us();
+    uint64_t read_us = 0;
+    uint64_t write_us = 0;
+    uint32_t read_calls = 0;
     for (;;) {
-        int count = g_pilot.fsys.read_file(input, buffer, sizeof(buffer));
+        uint64_t tr0 = pilot_boot_now_us();
+        int count = g_pilot.fsys.read_file(input, io_buf, io_buf_size);
+        read_us += pilot_boot_now_us() - tr0;
+        ++read_calls;
         if (count < 0) {
             module_log("Pilot source read failed");
             result = PILOT_STATUS_IO;
             break;
         }
         if (count == 0) break;
-        if ((size_t)count > sizeof(buffer) ||
+        if ((size_t)count > io_buf_size ||
             total > PILOT_MODULE_MAX_BYTES - (size_t)count ||
             total > PILOT_MODULE_MAX_TOTAL_BYTES - *staged_total_bytes ||
             (size_t)count > PILOT_MODULE_MAX_TOTAL_BYTES -
@@ -422,11 +433,12 @@ static PilotStatus stage_module(const char *name,
             break;
         }
 
-        *package_hash = package_hash_update(*package_hash, buffer,
+        *package_hash = package_hash_update(*package_hash, io_buf,
                                             (size_t)count);
 
         size_t remaining = (size_t)count;
-        const char *cursor = buffer;
+        const char *cursor = io_buf;
+        uint64_t tw0 = pilot_boot_now_us();
         while (remaining) {
             ssize_t written = write(output, cursor, remaining);
             if (written <= 0) {
@@ -438,14 +450,17 @@ static PilotStatus stage_module(const char *name,
             cursor += written;
             remaining -= (size_t)written;
         }
+        write_us += pilot_boot_now_us() - tw0;
         if (result != PILOT_STATUS_OK) break;
         total += (size_t)count;
     }
 
+    uint64_t t_fsync0 = pilot_boot_now_us();
     if (result == PILOT_STATUS_OK && fsync(output) != 0) {
         log_system_error("stage fsync", destination, errno);
         result = PILOT_STATUS_IO;
     }
+    uint64_t fsync_us = pilot_boot_now_us() - t_fsync0;
     if (g_pilot.fsys.close_file(input) != 0 && result == PILOT_STATUS_OK)
     {
         module_log("Pilot source close failed");
@@ -460,6 +475,17 @@ static PilotStatus stage_module(const char *name,
     } else {
         *staged_total_bytes += total;
     }
+    uint64_t stage_us = pilot_boot_now_us() - t_stage_start;
+    pilot_boot_trace("stage_mod name=%s bytes=%zu calls=%u total_ms=%llu.%03llu read_ms=%llu.%03llu write_ms=%llu.%03llu fsync_ms=%llu.%03llu",
+                     name, total, read_calls,
+                     (unsigned long long)(stage_us / 1000u),
+                     (unsigned long long)(stage_us % 1000u),
+                     (unsigned long long)(read_us / 1000u),
+                     (unsigned long long)(read_us % 1000u),
+                     (unsigned long long)(write_us / 1000u),
+                     (unsigned long long)(write_us % 1000u),
+                     (unsigned long long)(fsync_us / 1000u),
+                     (unsigned long long)(fsync_us % 1000u));
     return result;
 }
 
@@ -483,14 +509,23 @@ void pilot_load_modules(void)
         return;
     }
 
+    if (!pilot_log_is_global_sync())
+        pilot_log_set_buffered(1);
+
     size_t manifest_length = 0;
     int not_found = 0;
+    uint64_t t_man0 = pilot_boot_now_us();
     PilotStatus read_status = pilot_fsys_read_all(&g_pilot.fsys,
                                                   manifest_path,
                                                   ws->manifest,
                                                   sizeof(ws->manifest) - 1,
                                                   &manifest_length,
                                                   &not_found);
+    uint64_t man_us = pilot_boot_now_us() - t_man0;
+    pilot_boot_trace("manifest_read status=%d bytes=%zu dt_ms=%llu.%03llu",
+                     (int)read_status, manifest_length,
+                     (unsigned long long)(man_us / 1000u),
+                     (unsigned long long)(man_us % 1000u));
     if (read_status != PILOT_STATUS_OK) {
         if (not_found) {
             module_log("Pilot modules.json not found; no modules loaded");
@@ -533,13 +568,16 @@ void pilot_load_modules(void)
         goto cleanup;
     }
     size_t staged_total_bytes = 0;
+    uint64_t t_stage_all0 = pilot_boot_now_us();
     for (size_t i = 0; i < count; ++i) {
         if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE))
             goto cleanup;
 
         PilotStatus stage_status = stage_module(ws->names[i], ws->staged_paths[i],
                                                 &staged_total_bytes,
-                                                &package_hash);
+                                                &package_hash,
+                                                ws->stage_buf,
+                                                sizeof(ws->stage_buf));
         if (stage_status != PILOT_STATUS_OK) {
             module_log_named(ws->names[i], "Pilot module staging failed status=%d; remaining modules skipped",
                              (int)stage_status);
@@ -547,9 +585,17 @@ void pilot_load_modules(void)
             goto cleanup;
         }
     }
+    {
+        uint64_t dt = pilot_boot_now_us() - t_stage_all0;
+        pilot_boot_trace("stage_all_done count=%zu total_bytes=%zu dt_ms=%llu.%03llu",
+                         count, staged_total_bytes,
+                         (unsigned long long)(dt / 1000u),
+                         (unsigned long long)(dt % 1000u));
+    }
 
     enum pilot_fuse_state previous_state = PILOT_FUSE_STATE_INVALID;
     uint64_t previous_package = 0;
+    uint64_t t_fuse0 = pilot_boot_now_us();
     PilotStatus fuse_status = pilot_fuse_read_state(&previous_state,
                                                     &previous_package);
     if (fuse_status != PILOT_STATUS_OK ||
@@ -570,11 +616,20 @@ void pilot_load_modules(void)
         goto cleanup;
     }
 
+    /* Flush pre-load ordinary logs to SD before arming fuse and executing module code. */
+    (void)pilot_log_flush();
+
     if (pilot_fuse_append_state(PILOT_FUSE_STATE_ARMED,
                                 package_hash) != PILOT_STATUS_OK) {
         module_log("Pilot module fuse arm record failed; modules not loaded");
         __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
         goto cleanup;
+    }
+    {
+        uint64_t dt = pilot_boot_now_us() - t_fuse0;
+        pilot_boot_trace("fuse_read_and_arm_done dt_ms=%llu.%03llu",
+                         (unsigned long long)(dt / 1000u),
+                         (unsigned long long)(dt % 1000u));
     }
 
     int traversal_complete = 1;
@@ -591,10 +646,13 @@ void pilot_load_modules(void)
             break;
         }
 
+        uint64_t t_m0 = pilot_boot_now_us();
         module_log_named(ws->names[i], "Pilot module loading index=%zu/%zu path=%s",
                          i + 1, count, ws->staged_paths[i]);
 
+        uint64_t t_dl0 = pilot_boot_now_us();
         void *handle = dlopen(ws->staged_paths[i], RTLD_NOW | RTLD_GLOBAL);
+        uint64_t dl_us = pilot_boot_now_us() - t_dl0;
         if (!handle) {
             const char *error = dlerror();
             module_log_named(ws->names[i], "Pilot module dlopen failed error=%s",
@@ -644,6 +702,7 @@ void pilot_load_modules(void)
          * never calls get_module_dir/file/mlog still gets its data folder.
          * A failure is report-only: it must not skip the module, change the
          * fuse state, disable optional features, or restart the traversal. */
+        uint64_t t_dir0 = pilot_boot_now_us();
         {
             char module_data_dir[128];
             PilotStatus dir_status = pilot_get_module_dir_impl(
@@ -653,8 +712,11 @@ void pilot_load_modules(void)
                                  (int)dir_status);
             }
         }
+        uint64_t dir_us = pilot_boot_now_us() - t_dir0;
 
+        uint64_t t_init0 = pilot_boot_now_us();
         PilotStatus init_status = init(module_api);
+        uint64_t init_us = pilot_boot_now_us() - t_init0;
         if (init_status != PILOT_STATUS_OK) {
             module_log_named(ws->names[i], "Pilot module initialization failed status=%d; remaining modules skipped",
                              (int)init_status);
@@ -665,13 +727,32 @@ void pilot_load_modules(void)
 
         module_log_named(ws->names[i], "Pilot module initialized index=%zu/%zu status=0",
                          i + 1, count);
+        uint64_t tot_us = pilot_boot_now_us() - t_m0;
+        pilot_boot_trace("mod_load name=%s total_ms=%llu.%03llu dlopen_ms=%llu.%03llu dir_ms=%llu.%03llu init_ms=%llu.%03llu",
+                         ws->names[i],
+                         (unsigned long long)(tot_us / 1000u),
+                         (unsigned long long)(tot_us % 1000u),
+                         (unsigned long long)(dl_us / 1000u),
+                         (unsigned long long)(dl_us % 1000u),
+                         (unsigned long long)(dir_us / 1000u),
+                         (unsigned long long)(dir_us % 1000u),
+                         (unsigned long long)(init_us / 1000u),
+                         (unsigned long long)(init_us % 1000u));
     }
 
-    if (traversal_complete &&
-        pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
-                                package_hash) != PILOT_STATUS_OK)
-        module_log("Pilot module fuse completion record failed");
+    if (traversal_complete) {
+        uint64_t t_fc0 = pilot_boot_now_us();
+        if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
+                                    package_hash) != PILOT_STATUS_OK)
+            module_log("Pilot module fuse completion record failed");
+        uint64_t fc_us = pilot_boot_now_us() - t_fc0;
+        pilot_boot_trace("fuse_complete_done dt_ms=%llu.%03llu",
+                         (unsigned long long)(fc_us / 1000u),
+                         (unsigned long long)(fc_us % 1000u));
+    }
 
 cleanup:
+    (void)pilot_log_flush();
+    pilot_module_log_flush_all();
     free(ws);
 }
