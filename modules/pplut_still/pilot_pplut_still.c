@@ -14,6 +14,7 @@
 #include "pilot_compat.h"
 #include "pilot_ui.h"
 #include "cp_still_image.h"
+#include "localization.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -217,21 +218,6 @@ static uint32_t g_ap_sysmode = 0xFFFFFFFFu;
 static uint32_t g_ap_pp = 0xFFFFFFFFu;
 static int g_started = 0;
 static PilotUiOption g_options[6];
-
-static const char *const kTzModeChoices[6] = {
-    "0:Crop+双口",
-    "1:Crop+仅P0",
-    "2:Crop+仅P1",
-    "3:原宽+仅P0",
-    "4:原宽+仅P1",
-    "5:仅加载Bypass",
-};
-
-static const char *const kLvModeChoices[3] = {
-    "0:关闭(直通)",
-    "1:开启(单帧)",
-    "2:开启(流)",
-};
 
 static int patch_byte(const PilotApi *api, uint64_t addr, uint8_t from, uint8_t to)
 {
@@ -1294,8 +1280,8 @@ static void on_cc_exp_changed(PilotUiOption *opt, void *user)
         opt->value = 0;
     pthread_mutex_unlock(&g_lock);
 
-    (void)pilot_ui_show_text((r == 0) ? (en ? "CP S-Log3: ON" : "CP S-Log3: OFF")
-                                      : "CP S-Log3: FAIL", 2500u);
+    (void)pilot_ui_show_text(pplut_toggle_toast(pilot_ui_get_language_code(), 0, en, r),
+                             2500u);
 }
 
 static void on_tz_exp_changed(PilotUiOption *opt, void *user)
@@ -1321,8 +1307,8 @@ static void on_tz_exp_changed(PilotUiOption *opt, void *user)
         opt->value = 0;
     pthread_mutex_unlock(&g_lock);
 
-    (void)pilot_ui_show_text((r == 0) ? (en ? "Still 3D LUT: ON" : "Still 3D LUT: OFF")
-                                      : "Still 3D LUT: FAIL", 2500u);
+    (void)pilot_ui_show_text(pplut_toggle_toast(pilot_ui_get_language_code(), 1, en, r),
+                             2500u);
 }
 
 static void on_tz_mode_changed(PilotUiOption *opt, void *user)
@@ -1338,7 +1324,7 @@ static void on_tz_mode_changed(PilotUiOption *opt, void *user)
         ? apply_cp_tz_mode(g_api, g_tz_mode, 1) : 0;
     pthread_mutex_unlock(&g_lock);
 
-    snprintf(toast, sizeof(toast), "Mode %s%s", kTzModeChoices[md], (r == 0) ? "" : " FAIL");
+    (void)pplut_mode_toast(toast, sizeof(toast), pilot_ui_get_language_code(), 0, md, r);
     (void)pilot_ui_show_text(toast, 2500u);
 }
 
@@ -1367,7 +1353,7 @@ static void on_lv_mode_changed(PilotUiOption *opt, void *user)
     }
     pthread_mutex_unlock(&g_lock);
 
-    snprintf(toast, sizeof(toast), "LV %s%s", kLvModeChoices[md], (r == 0) ? "" : " FAIL");
+    (void)pplut_mode_toast(toast, sizeof(toast), pilot_ui_get_language_code(), 1, md, r);
     (void)pilot_ui_show_text(toast, 2500u);
 }
 
@@ -1419,7 +1405,7 @@ static PilotUiOption g_options[6] = {
         .label        = "LUT调试模式",
         .kind         = PILOT_UI_OPT_ENUM,
         .value        = 0,
-        .choices      = kTzModeChoices,
+        .choices      = kTzModeChoicesZh,
         .choice_count = 6u,
         .on_change    = on_tz_mode_changed,
     },
@@ -1427,7 +1413,7 @@ static PilotUiOption g_options[6] = {
         .label        = "取景3D LUT",
         .kind         = PILOT_UI_OPT_ENUM,
         .value        = 1,
-        .choices      = kLvModeChoices,
+        .choices      = kLvModeChoicesZh,
         .choice_count = 3u,
         .on_change    = on_lv_mode_changed,
     },
@@ -1438,6 +1424,18 @@ static PilotUiOption g_options[6] = {
         .on_change   = on_diag_snapshot,
     },
 };
+
+static PilotStatus register_pplut_menu(void)
+{
+    const PilotUiMenuSpec spec = {
+        .struct_size = sizeof(PilotUiMenuSpec),
+        .options = g_options,
+        .option_count = sizeof(g_options) / sizeof(g_options[0]),
+        .langs = kUiLangs,
+        .lang_count = sizeof(kUiLangs) / sizeof(kUiLangs[0]),
+    };
+    return pilot_ui_register_menu(MODULE_SO_NAME, &spec);
+}
 
 __attribute__((visibility("default")))
 PilotStatus pilot_module_init(const PilotApi *api)
@@ -1482,8 +1480,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
     (void)apply_disp_exp(api, 1);
     apply_sysmode_hook(api, 1);
 
-    (void)pilot_ui_register_options(MODULE_SO_NAME, g_options,
-                                    sizeof(g_options) / sizeof(g_options[0]));
+    (void)register_pplut_menu();
 
     if (g_appfw_base) {
         pthread_attr_init(&attr);
