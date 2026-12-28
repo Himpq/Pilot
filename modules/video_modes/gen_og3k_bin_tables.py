@@ -11,8 +11,8 @@ All CP RO patches are chunked to <= 48 B (al6k_cp_patch_t), AP/AV-CAM patches
 to <= 16 B (al6k_ap_patch_t), and DRVREC 6-mode diffs are computed by executing
 Sony's exact CP calculator (0x003910E8) in ARM32 Unicorn for both PAL and NTSC.
 
-Reuses AL6K_LCD_CP_RO (10 sites) from al6k_tables.h and emits only the 9 extra
-3:2 Live-View / RcCalc / Distortion-aspect sites in AL3K_BIN_S16_EXTRA.
+Reuses AL6K_LCD_CP_RO (10 sites) from al6k_tables.h and emits the 10 extra
+3:2 Live-View / RcCalc / Distortion-aspect / ZPD-to-Face rcout_x sites in AL3K_BIN_S16_EXTRA.
 """
 from __future__ import annotations
 
@@ -801,7 +801,7 @@ def build_rom_sites(cp: bytes) -> tuple[list[tuple[int, bytes, bytes]], bytes, b
 
 
 def build_s16_extra_sites(cp: bytes) -> list[tuple[int, bytes, bytes]]:
-    """9 extra 3:2 Live-View + RcCalc + Distortion-aspect sites NOT in AL6K_LCD_CP_RO."""
+    """10 extra 3:2 Live-View + RcCalc + Distortion-aspect + ZPD-Face rcout_x sites NOT in AL6K_LCD_CP_RO."""
     al6k_text = (MOD_DIR / "al6k_tables.h").read_text(encoding="utf-8")
     m = re.search(r"AL6K_LCD_CP_RO\[\d+\]\s*=\s*\{(.*?)\};", al6k_text, re.S)
     assert m, "AL6K_LCD_CP_RO not found"
@@ -820,6 +820,11 @@ def build_s16_extra_sites(cp: bytes) -> list[tuple[int, bytes, bytes]]:
         (0x004C8B82, bytes.fromhex("092010210122"), bytes.fromhex("022003210222")),
         (0x004C94A4, bytes.fromhex("0000000001000000"), bytes.fromhex("0000000000000000")),
         (0x004C9684, bytes.fromhex("06"), bytes.fromhex("07")),
+        # DefocusInfoTranslator cb2 (0x007DABC4): zero rcout_x (ldrh r6,[r1,#0xe] -> movs r6,#0).
+        # Under 0x5002 2x2 binning, FCTop passes an oversized/wrapped rcout_x to cb1/cb2, causing
+        # `px < off_x` (0x007DAC54) to reject all valid ZPD points (rc=0) and triggering Movie
+        # Lock-On ngr=8 Face<->Eye AF flicker. Full-width 3K Bin OG has true rcout_x ~8/3096 (~0px).
+        (0x007DAC22, bytes.fromhex("ce89"), bytes.fromhex("0026")),
     ]
     for a, o, n in extra:
         assert cp_rd(cp, a, len(o)) == o, f"S16 extra mismatch @ {a:#x}"
