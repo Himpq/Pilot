@@ -21,9 +21,8 @@ static int playing = 1, presents, hides, fail_hide;
 #define pilot_ux_overlay_init(a,b) 0
 #define pilot_ux_overlay_present_argb8888(...) (++presents, 0)
 #define pilot_ux_overlay_hide(a) (++hides, fail_hide ? -10 : 0)
-static int test_zh;
-#define sigma_is_zh() test_zh
-#define sigma_tr(a,b) (test_zh ? (b) : (a))
+static const char *test_language = "en";
+const char *pilot_ui_get_language_code_v1(void) { return test_language; }
 #include "../sigma_playback.c"
 #include "../../pilot_share/share_ui.h"
 
@@ -301,7 +300,7 @@ int main(void)
     }
     /* Real tool registration -> root -> result snapshot -> button hit/key routing. */
     for (int n = 0; n < 6; ++n) {
-        test_zh = n & 1;
+        test_language = (const char *[]){"en", "zh", "de"}[n % 3];
         sigma_pb_open(); sigma_pb_tick(); key(SIGMA_KEY_CENTER);
         assert(share.job == PS_SCAN);
         share.job = 0; share.peers.count = 0; share.changed = 1;
@@ -325,6 +324,17 @@ int main(void)
             }
         }
         if (n == 0) {
+            /* Changing languages while the retry page is visible forces a redraw.
+             * The existing third-party snapshot ABI remains strictly EN/ZH. */
+            assert(language == SIGMA_LANG_EN);
+            test_language = "zh"; sigma_pb_tick();
+            assert(language == SIGMA_LANG_ZH);
+            assert(strcmp(view.headline, "未找到设备") == 0);
+            test_language = "de"; sigma_pb_tick();
+            assert(language == SIGMA_LANG_DE);
+            assert(strcmp(view.headline, "No device found") == 0);
+            test_language = "en"; sigma_pb_tick();
+            assert(language == SIGMA_LANG_EN);
             SigmaInputEvent click = {.source=SIGMA_SRC_TOUCH,.words={SIGMA_TOUCH_DOWN,
                 PB_UI_X + PB_ACTION_X + 12, PB_UI_Y + PB_ACTION_Y + 19, 0}};
             sigma_pb_event(&click);

@@ -147,6 +147,12 @@ static const char *const k_mode_choices_zh[] = {
     "按键嗅探 (Sniffer)",
 };
 
+static const char *const k_mode_choices_de[] = {
+    "Aus",
+    "Pilot-Schnellmenü",
+    "Tastentest",
+};
+
 static const char *const k_trigger_choices_en[] = {
     "Hold Fn",
     "Hold MENU",
@@ -165,6 +171,15 @@ static const char *const k_trigger_choices_zh[] = {
     "长按 AF-ON",
 };
 
+static const char *const k_trigger_choices_de[] = {
+    "Fn halten",
+    "MENU halten",
+    "C1 drücken",
+    "C3 halten",
+    "Fn drücken",
+    "AF-ON halten",
+};
+
 static const char *const k_dial_role_choices_en[] = {
     "Navigate",
     "Adjust Value",
@@ -177,6 +192,12 @@ static const char *const k_dial_role_choices_zh[] = {
     "无",
 };
 
+static const char *const k_dial_role_choices_de[] = {
+    "Navigieren",
+    "Wert ändern",
+    "Keine",
+};
+
 static const char *const k_toggle_choices_en[] = {
     "Off",
     "On",
@@ -185,6 +206,11 @@ static const char *const k_toggle_choices_en[] = {
 static const char *const k_toggle_choices_zh[] = {
     "关闭",
     "开启",
+};
+
+static const char *const k_toggle_choices_de[] = {
+    "Aus",
+    "Ein",
 };
 
 static const PilotUiOptionText k_sigma_texts_en[] = {
@@ -205,9 +231,19 @@ static const PilotUiOptionText k_sigma_texts_zh[] = {
     { .label = "嗅探 OSD 显示",.choices = k_toggle_choices_zh },
 };
 
+static const PilotUiOptionText k_sigma_texts_de[] = {
+    { .label = "SigmaUI-Modus", .choices = k_mode_choices_de },
+    { .label = "Aufruf", .choices = k_trigger_choices_de },
+    { .label = "Vorderes Rad", .choices = k_dial_role_choices_de },
+    { .label = "Hinteres Rad", .choices = k_dial_role_choices_de },
+    { .label = "Steuerrad", .choices = k_dial_role_choices_de },
+    { .label = "Tastentest-Anzeige", .choices = k_toggle_choices_de },
+};
+
 static const PilotUiLangTexts k_sigma_langs[] = {
     { .language = "en", .items = k_sigma_texts_en, .item_count = 6 },
     { .language = "zh", .items = k_sigma_texts_zh, .item_count = 6 },
+    { .language = "de", .items = k_sigma_texts_de, .item_count = 6 },
 };
 
 static void on_opt_trigger(PilotUiOption *opt, void *user);

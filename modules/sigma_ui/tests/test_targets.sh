@@ -20,6 +20,7 @@ flags=(-DPILOT_MODEL_A6700 -DSIGMA_FW_200 -Wall -Wextra -Werror
        -I../../sdk -I../../patch -I../menu_ui -I../pilot_canvas -I.)
 gcc "${flags[@]}" -fsyntax-only sigma_cam.c
 gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Wl,--export-dynamic-symbol=pilot_ui_get_language_code_v1 \
     tests/test_overview.c sigma_live_sd_bench.c sigma_font_rm.c -ldl -pthread -o "$tmp/navigation"
 "$tmp/navigation"
 gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -29,3 +30,5 @@ gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
 gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -rdynamic tests/test_playback.c -ldl -pthread -o "$tmp/playback"
 "$tmp/playback"
+
+bash tests/run_localization.sh

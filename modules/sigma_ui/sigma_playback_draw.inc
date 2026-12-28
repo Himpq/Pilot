@@ -168,7 +168,9 @@ static inline int pb_paint(const char *title, int progress_only, int start, int 
         pb_label(ops, &ctx, left, PB_BODY + 51, end, view.detail, small, muted);
         ops->fill_rect(&ctx, PB_ACTION_X, PB_ACTION_Y, PB_ACTION_W, PB_ACTION_H, 0xFF112233u);
         ops->draw_rect(&ctx, PB_ACTION_X, PB_ACTION_Y, PB_ACTION_W, PB_ACTION_H, 1, 0xFF2288CCu);
-        const SigmaAaIcon *caption = sigma_is_zh() ? &pb_retry_zh : &pb_retry_en;
+        SigmaLang lang = sigma_language();
+        const SigmaAaIcon *caption = lang == SIGMA_LANG_DE ? &pb_retry_de
+                                   : lang == SIGMA_LANG_ZH ? &pb_retry_zh : &pb_retry_en;
         sigma_argb_draw_icon_aa(ctx.fb, ctx.fb_w, ctx.fb_h,
             PB_ACTION_X + (PB_ACTION_W - caption->w) / 2,
             PB_ACTION_Y + (PB_ACTION_H - caption->h) / 2, caption, bright);
