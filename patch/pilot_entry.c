@@ -70,6 +70,7 @@ static unsigned int g_sm_down_hold_count;
 static int g_sm_triggered;
 #endif
 
+#ifdef PILOT_ENABLE_BOOT_TIMING
 static uint64_t g_boot_log_append_calls;
 static uint64_t g_boot_log_append_us;
 static uint64_t g_boot_module_dir_calls;
@@ -146,6 +147,7 @@ void pilot_boot_dump_io_summary(void)
                      (unsigned long long)(dir_us / 1000u),
                      (unsigned long long)(dir_us % 1000u));
 }
+#endif
 
 struct pilot_runtime g_pilot = {
     .optional_features_enabled = 0,
@@ -486,6 +488,7 @@ static long pilot_elapsed_ms(void)
     return sec * 1000l + nsec / 1000000l;
 }
 
+#ifdef PILOT_ENABLE_BOOT_TIMING
 static void pilot_write_all_fd(int fd, const char *data, size_t length)
 {
     const char *cursor = data;
@@ -534,6 +537,7 @@ static void pilot_snapshot_early_mounts(void)
     close(in_fd);
     close(out_fd);
 }
+#endif
 
 static int pilot_read_prefix(const char *path, char *buf, size_t cap)
 {
@@ -814,17 +818,21 @@ static void *pilot_worker(void *unused)
     (void)unused;
     {
         (void)mkdir("/tmp_wbshd/pilot", 0700);
+#ifdef PILOT_ENABLE_BOOT_TIMING
         int tfd = open("/tmp_wbshd/pilot/boot-timing.log",
                        O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (tfd >= 0) close(tfd);
+#endif
         int mfd = open("/tmp_wbshd/pilot/pilot-boot-sd.log",
                        O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (mfd >= 0) close(mfd);
     }
     pilot_boot_trace("worker_start");
     pilot_runtime_log("pilot_worker started\n");
+#ifdef PILOT_ENABLE_BOOT_TIMING
     pilot_snapshot_early_mounts();
     pilot_boot_trace("early_mounts_done");
+#endif
 
     uint64_t core_fp = 0x50494c31u;
     (void)pilot_file_fingerprint(PILOT_CORE_SO_PATH, &core_fp);
