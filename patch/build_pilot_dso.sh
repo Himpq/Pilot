@@ -50,6 +50,9 @@ pilot_extra_cflags=()
 if [ "${PILOT_ENABLE_EARLY_DEBUG:-0}" = "1" ]; then
     pilot_extra_cflags+=(-DPILOT_ENABLE_EARLY_DEBUG=1)
 fi
+if [ "${PILOT_ENABLE_BOOT_TIMING:-0}" = "1" ]; then
+    pilot_extra_cflags+=(-DPILOT_ENABLE_BOOT_TIMING=1)
+fi
 
 for pilot_input in \
     "$pilot_root/patch/pilot_entry.c" \
@@ -64,18 +67,15 @@ for pilot_input in \
     pilot_object="$pilot_build/$(basename "${pilot_input%.c}").o"
     "$pilot_cc" --sysroot="$pilot_sysroot" \
         -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
-        -fno-stack-protector -fPIC -fvisibility=hidden \
+        -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
+        -ffunction-sections -fdata-sections -fPIC -fvisibility=hidden \
         -Wall -Wextra -Werror -D"$pilot_build_macro" "$pilot_version_define" \
         "${pilot_extra_cflags[@]}" \
         -c "$pilot_input" -o "$pilot_object"
 done
 
-# Keep the A7 C II DSO within the 64 KiB staging limit on cross-linkers
-# that otherwise pad load segments to 64 KiB boundaries.
-link_flags=()
-if [ "$pilot_model" = a7c2 ]; then
-    link_flags+=(-Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096)
-fi
+# Keep all model DSOs well within the 64 KiB staging limit.
+link_flags=(-Wl,--gc-sections -Wl,-s -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096)
 mkdir -p "$(dirname "$pilot_output")"
 "$pilot_cc" --sysroot="$pilot_sysroot" -shared -nostdlib "${link_flags[@]}" \
     -Wl,-soname,"$pilot_soname" -Wl,--no-undefined -Wl,--no-as-needed \
