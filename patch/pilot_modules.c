@@ -25,6 +25,10 @@ struct pilot_loader_workspace {
     char seen[PILOT_MODULE_CATALOG_MAX][PILOT_MODULE_NAME_CAPACITY];
     char names[PILOT_MODULE_ACTIVE_MAX][PILOT_MODULE_NAME_CAPACITY];
     char staged_paths[PILOT_MODULE_ACTIVE_MAX][160];
+    uint32_t stage_ms[PILOT_MODULE_ACTIVE_MAX];
+    uint32_t dlopen_ms[PILOT_MODULE_ACTIVE_MAX];
+    uint32_t init_ms[PILOT_MODULE_ACTIVE_MAX];
+    uint32_t total_ms[PILOT_MODULE_ACTIVE_MAX];
     char stage_buf[PILOT_STAGE_IO_BUF_SIZE];
 };
 
@@ -568,16 +572,19 @@ void pilot_load_modules(void)
         goto cleanup;
     }
     size_t staged_total_bytes = 0;
-    uint64_t t_stage_all0 = pilot_boot_now_us();
+    uint64_t t_mount_us = pilot_boot_now_us();
+    uint64_t t_stage_all0 = t_mount_us;
     for (size_t i = 0; i < count; ++i) {
         if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE))
             goto cleanup;
 
+        uint64_t t_st0 = pilot_boot_now_us();
         PilotStatus stage_status = stage_module(ws->names[i], ws->staged_paths[i],
                                                 &staged_total_bytes,
                                                 &package_hash,
                                                 ws->stage_buf,
                                                 sizeof(ws->stage_buf));
+        ws->stage_ms[i] = (uint32_t)((pilot_boot_now_us() - t_st0) / 1000u);
         if (stage_status != PILOT_STATUS_OK) {
             module_log_named(ws->names[i], "Pilot module staging failed status=%d; remaining modules skipped",
                              (int)stage_status);
@@ -585,6 +592,7 @@ void pilot_load_modules(void)
             goto cleanup;
         }
     }
+    uint64_t stage_all_ms = (pilot_boot_now_us() - t_stage_all0) / 1000u;
     {
         uint64_t dt = pilot_boot_now_us() - t_stage_all0;
         pilot_boot_trace("stage_all_done count=%zu total_bytes=%zu dt_ms=%llu.%03llu",
@@ -633,6 +641,8 @@ void pilot_load_modules(void)
     }
 
     int traversal_complete = 1;
+    uint64_t t_load_all0 = pilot_boot_now_us();
+    size_t loaded_count = 0;
     for (size_t i = 0; i < count; ++i) {
         if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE)) {
             traversal_complete = 0;
@@ -728,6 +738,10 @@ void pilot_load_modules(void)
         module_log_named(ws->names[i], "Pilot module initialized index=%zu/%zu status=0",
                          i + 1, count);
         uint64_t tot_us = pilot_boot_now_us() - t_m0;
+        ws->dlopen_ms[i] = (uint32_t)(dl_us / 1000u);
+        ws->init_ms[i] = (uint32_t)(init_us / 1000u);
+        ws->total_ms[i] = (uint32_t)(tot_us / 1000u);
+        loaded_count = i + 1u;
         pilot_boot_trace("mod_load name=%s total_ms=%llu.%03llu dlopen_ms=%llu.%03llu dir_ms=%llu.%03llu init_ms=%llu.%03llu",
                          ws->names[i],
                          (unsigned long long)(tot_us / 1000u),
@@ -738,6 +752,45 @@ void pilot_load_modules(void)
                          (unsigned long long)(dir_us % 1000u),
                          (unsigned long long)(init_us / 1000u),
                          (unsigned long long)(init_us % 1000u));
+    }
+
+    /* Always write compact per-module boot timing summary to tmpfs for UI/diagnostics. */
+    {
+        uint64_t t_done_us = pilot_boot_now_us();
+        uint64_t load_all_ms = (t_done_us >= t_load_all0) ? ((t_done_us - t_load_all0) / 1000u) : 0u;
+        char *tsv = ws->stage_buf;
+        size_t cap = sizeof(ws->stage_buf);
+        size_t pos = 0;
+        int n = snprintf(tsv, cap,
+                         "# summary mount_ms=%llu stage_ms=%llu load_ms=%llu total_ms=%llu\n",
+                         (unsigned long long)(t_mount_us / 1000u),
+                         (unsigned long long)stage_all_ms,
+                         (unsigned long long)load_all_ms,
+                         (unsigned long long)(t_done_us / 1000u));
+        if (n > 0 && (size_t)n < cap) pos = (size_t)n;
+        for (size_t i = 0; i < loaded_count && pos + 128u < cap; ++i) {
+            n = snprintf(tsv + pos, cap - pos, "%s\t%u\t%u\t%u\t%u\n",
+                         ws->names[i],
+                         (unsigned)ws->stage_ms[i],
+                         (unsigned)ws->dlopen_ms[i],
+                         (unsigned)ws->init_ms[i],
+                         (unsigned)ws->total_ms[i]);
+            if (n > 0 && pos + (size_t)n < cap) pos += (size_t)n;
+        }
+        (void)mkdir("/tmp_wbshd/pilot", 0700);
+        int fd = open("/tmp_wbshd/pilot/boot-modules.tsv",
+                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            const char *p = tsv;
+            size_t rem = pos;
+            while (rem) {
+                ssize_t w = write(fd, p, rem);
+                if (w <= 0) break;
+                p += w;
+                rem -= (size_t)w;
+            }
+            close(fd);
+        }
     }
 
     if (traversal_complete) {

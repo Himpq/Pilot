@@ -20,7 +20,7 @@ flags=(-DPILOT_MODEL_A6700 -DSIGMA_FW_200 -Wall -Wextra -Werror
        -I../../sdk -I../../patch -I../menu_ui -I../pilot_canvas -I.)
 gcc "${flags[@]}" -fsyntax-only sigma_cam.c
 gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    tests/test_overview.c sigma_live_sd_bench.c sigma_font_rm.c -ldl -pthread -o "$tmp/navigation"
+    tests/test_overview.c sigma_live_sd_bench.c sigma_live_modules.c sigma_font_rm.c -ldl -pthread -o "$tmp/navigation"
 "$tmp/navigation"
 gcc "${flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/test_input_wait.c -ldl -pthread -o "$tmp/input_wait"

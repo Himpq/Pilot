@@ -319,6 +319,8 @@ static const char *live_page_title(const SigmaLiveUiPage *pg)
         return sigma_tr("System Settings", "系统设置");
     if (pg->id && strcmp(pg->id, "sd_bench") == 0)
         return sigma_tr("SD Benchmark", "SD 卡测速");
+    if (pg->id && strcmp(pg->id, "module_mgr") == 0)
+        return sigma_tr("Modules", "模块管理");
     return pg->title ? pg->title : (pg->id ? pg->id : "");
 }
 
@@ -327,6 +329,8 @@ static const char *live_page_subtitle(const SigmaLiveUiPage *pg)
     if (!pg) return NULL;
     if (pg->id && strcmp(pg->id, "sd_bench") == 0)
         return sigma_tr("Seq Write", "顺序写入");
+    if (pg->id && strcmp(pg->id, "module_mgr") == 0)
+        return sigma_tr("Boot & Toggle", "开关与耗时");
     return pg->subtitle;
 }
 
@@ -1497,6 +1501,7 @@ static int is_worker_safe_live_page(const SigmaLiveUiPage *pg)
         return 0;
     return strcmp(pg->id, "pilot_overview") == 0 ||
            strcmp(pg->id, "sd_bench") == 0 ||
+           strcmp(pg->id, "module_mgr") == 0 ||
            strcmp(pg->id, "bg_tasks") == 0;
 }
 
@@ -1646,6 +1651,7 @@ void sigma_menu_init(void)
     memset(&g_menu, 0, sizeof(g_menu));
     g_live_page_count = 0;
     sigma_live_sd_bench_init(g_api);
+    sigma_live_modules_init(g_api);
     (void)sigma_ui_register_page_v2(&k_overview_page);
     const PilotUiRegistryOps *ops = pilot_ui_registry_ops();
     if (ops && ops->register_observer)

@@ -202,14 +202,13 @@ void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
                                 pilot_mkdir_fn mkdir_path,
                                 pilot_write_file_fn write_file,
                                 char drive_letter);
-#ifdef PILOT_ENABLE_BOOT_TIMING
 uint64_t pilot_boot_now_us(void);
+#ifdef PILOT_ENABLE_BOOT_TIMING
 void pilot_boot_trace(const char *fmt, ...);
 void pilot_boot_add_log_append_us(uint64_t us);
 void pilot_boot_add_module_dir_us(uint64_t us);
 void pilot_boot_dump_io_summary(void);
 #else
-static inline uint64_t pilot_boot_now_us(void) { return 0u; }
 static inline void pilot_boot_trace_noop(const char *fmt, ...) { (void)fmt; }
 #define pilot_boot_trace(...) do { if (0) pilot_boot_trace_noop(__VA_ARGS__); } while (0)
 static inline void pilot_boot_add_log_append_us(uint64_t us) { (void)us; }
