@@ -3,7 +3,6 @@
 
 #include "../../patch/pilot.h"
 #include "targets/target.h"
-#include "pilot_a6700_playback_keys.h"
 
 #include <stddef.h>
 #include <stdint.h>

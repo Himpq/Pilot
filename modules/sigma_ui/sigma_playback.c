@@ -218,7 +218,7 @@ void sigma_pb_open(void)
 {
     pthread_mutex_lock(&lock);
     if (sigma_pb_available()) begin(NULL);
-    else sigma_input_set_menu_open(0, PILOT_A6700_PLAYBACK_C2);
+    else sigma_input_set_menu_open(0, SIGMA_KEY_PLAYBACK_C2);
     pthread_mutex_unlock(&lock);
 }
 

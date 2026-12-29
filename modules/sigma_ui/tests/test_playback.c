@@ -10,9 +10,6 @@
 #include "pilot_appfw_state.h"
 #include "pilot_ux_layer.h"
 #include "../sigma_i18n.h"
-static int lcd_editing;
-int pilot_lcdcal_editing_v1(void) { return lcd_editing; }
-
 static unsigned photo = 17;
 static int playing = 1, presents, hides, fail_hide;
 #define pilot_appfw_is_playback_sysmode(a,b) (playing)
@@ -61,8 +58,8 @@ static int snapshot(SigmaPbView *v, int reload, int zh)
 }
 static const SigmaPbTool tool = {sizeof(tool),"one","One",enter,leave,snapshot,select_row};
 static const SigmaPbTool other = {sizeof(other),"two","Two",enter,leave,snapshot,select_row};
-static uint32_t press[SIGMA_INPUT_WORDS] = {PILOT_A6700_PLAYBACK_C2,0,1};
-static uint32_t release[SIGMA_INPUT_WORDS] = {PILOT_A6700_PLAYBACK_C2};
+static uint32_t press[SIGMA_INPUT_WORDS] = {SIGMA_KEY_PLAYBACK_C2,0,1};
+static uint32_t release[SIGMA_INPUT_WORDS] = {SIGMA_KEY_PLAYBACK_C2};
 static void *pending;
 static int receive(unsigned q, void **msg, long t)
 {
@@ -131,12 +128,8 @@ int main(void)
     assert(!strcmp(sigma_key_name(SIGMA_KEY_DELETE, SIGMA_SRC_APP_INPUT), "DEL_C3"));
     assert(feed(press)==press);
     playing=1;
-    assert(PILOT_A6700_PLAYBACK_C2 == 0x70E7u);
+    assert(SIGMA_KEY_PLAYBACK_C2 == 0x70E7u);
     assert(!strcmp(sigma_key_name(press[0], SIGMA_SRC_APP_INPUT), "PB_C2"));
-    lcd_editing = 1;
-    assert(feed(press) == press && feed(release) == release);
-    assert(g_hold_state == HOLD_IDLE && !g_held_msg);
-    lcd_editing = 0;
     assert(!feed(press) && feed(release)==press && feed(NULL)==release);
     assert(!feed(press));
     g_hold_start_ms=now_ms()-400;
@@ -195,7 +188,7 @@ int main(void)
         assert(!opened && !hide && !sigma_input_is_menu_open());
     }
     uint32_t buttons[] = {SIGMA_KEY_FN, SIGMA_KEY_C1, SIGMA_KEY_AEL, SIGMA_KEY_AF_ON,
-                          SIGMA_KEY_C2, PILOT_A6700_PLAYBACK_C2};
+                          SIGMA_KEY_C2, SIGMA_KEY_PLAYBACK_C2};
     for (int i = 0; i < 6; ++i) {
         sigma_pb_open();
         sigma_pb_tick();
@@ -280,7 +273,7 @@ int main(void)
      * so every consumed key and native shutter/playback pair are exercised. */
     const uint32_t done_keys[] = {SIGMA_KEY_CENTER, SIGMA_KEY_RIGHT, SIGMA_KEY_UP,
         SIGMA_KEY_DOWN, SIGMA_KEY_MENU, SIGMA_KEY_FN, SIGMA_KEY_C1, SIGMA_KEY_C2,
-        PILOT_A6700_PLAYBACK_C2, SIGMA_KEY_AF_ON, SIGMA_KEY_AEL, SIGMA_KEY_SHUTTER_HALF,
+        SIGMA_KEY_PLAYBACK_C2, SIGMA_KEY_AF_ON, SIGMA_KEY_AEL, SIGMA_KEY_SHUTTER_HALF,
         SIGMA_KEY_SHUTTER_FULL, SIGMA_KEY_PLAYBACK};
     for (size_t i=0; i<sizeof(done_keys)/sizeof(done_keys[0]); ++i) {
         if (!opened) { sigma_pb_open(); sigma_pb_tick(); }
@@ -399,7 +392,7 @@ int main(void)
     /* Real physical APP_INPUT codes, not symbolic values that could be reversed. */
     _Static_assert(SIGMA_KEY_C1 == 0x66u, "physical C1");
     _Static_assert(SIGMA_KEY_PLAYBACK == 0x1f7u, "physical playback");
-    _Static_assert(PILOT_A6700_PLAYBACK_C2 == 0x70e7u, "photo playback C2");
+    _Static_assert(SIGMA_KEY_PLAYBACK_C2 == 0x70e7u, "photo playback C2");
     SigmaInputEvent drained;
     while (sigma_input_pop(&drained)) {}
     uint32_t physical_c1[SIGMA_INPUT_WORDS] = {0x66u,0,1};

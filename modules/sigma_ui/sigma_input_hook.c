@@ -373,7 +373,7 @@ int sigma_pb_exit_key(uint32_t code)
     case SIGMA_KEY_FN:
     case SIGMA_KEY_C1:
     case SIGMA_KEY_C2:
-    case PILOT_A6700_PLAYBACK_C2:
+    case SIGMA_KEY_PLAYBACK_C2:
     case SIGMA_KEY_AEL:
     case SIGMA_KEY_AF_ON:
         return 1;
@@ -463,22 +463,12 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                         trigger_key_info(__atomic_load_n(&g_trigger_mode, __ATOMIC_ACQUIRE),
                                          &trig_key, &is_hold);
 
-#ifdef PILOT_MODEL_A6700
-                        // An inner Sigma hook sees presses before the LCD editor.
-                        // Leave an existing hold alone, including its release.
-                        if ((words[0] == PILOT_A6700_PLAYBACK_C2 || words[0] == trig_key) &&
-                            __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE) == HOLD_IDLE &&
-                            !sw_rel && words[2] == 1u) {
-                            int (*editing)(void) = dlsym(RTLD_DEFAULT, "pilot_lcdcal_editing_v1");
-                            if (editing && editing()) return result;
-                        }
-#endif
                         int pb = 0;
-                        if (words[0] == PILOT_A6700_PLAYBACK_C2) {
+                        if (words[0] == SIGMA_KEY_PLAYBACK_C2) {
                             int pending = __atomic_load_n(&g_hold_state, __ATOMIC_ACQUIRE);
                             pb = pending != HOLD_IDLE ? __atomic_load_n(&g_hold_playback, __ATOMIC_ACQUIRE)
                                                       : words[2] == 1u && sigma_pb_available();
-                            if (pb) { trig_key = PILOT_A6700_PLAYBACK_C2; is_hold = 1; }
+                            if (pb) { trig_key = SIGMA_KEY_PLAYBACK_C2; is_hold = 1; }
                         }
                         /* Keep pending release/replay intact across a mode change.
                          * A blocked press belongs to Sony from the start. */
@@ -850,7 +840,7 @@ const char *sigma_key_name(uint32_t code, uint8_t source)
         default: return "WRAP";
         }
     }
-    if (code == PILOT_A6700_PLAYBACK_C2 && sigma_pb_in_playback())
+    if (code == SIGMA_KEY_PLAYBACK_C2 && sigma_pb_in_playback())
         return "PB_C2";
     switch (code) {
     case SIGMA_KEY_POWER_OFF:    return "PWR_OFF";
