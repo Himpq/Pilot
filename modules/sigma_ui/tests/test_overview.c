@@ -2,6 +2,8 @@
 #include <assert.h>
 
 static int trigger, roles[SIGMA_DIAL_ID_COUNT], writes;
+static const char *test_language = "en";
+const char *pilot_ui_get_language_code_v1(void) { return test_language; }
 int sigma_ui_get_trigger_setting(void) { return trigger; }
 void sigma_ui_set_trigger_setting(int v) { trigger = v; ++writes; }
 int sigma_ui_get_dial_role(int id) { return roles[id]; }
@@ -90,6 +92,15 @@ int main(void)
 {
     sigma_menu_init();
     assert(g_live_page_count == 3);
+    test_language = "de";
+    assert(!strcmp(live_page_title(&g_live_pages[0]), "SD-Kartentest"));
+    assert(!strcmp(live_page_title(&g_live_pages[1]), "Module"));
+    assert(!strcmp(live_page_title(&g_live_pages[2]), "Systemeinst."));
+    assert(!strcmp(ov_label(OV_LOG), "Eingabeprotokoll"));
+    test_language = "zh";
+    assert(!strcmp(live_page_title(&g_live_pages[0]), "SD 卡测速"));
+    test_language = "en";
+    assert(!strcmp(live_page_title(&g_live_pages[0]), "SD Benchmark"));
     g_menu.open = 1;
     roles[SIGMA_DIAL_ID_FRONT] = SIGMA_DIAL_ROLE_VALUE;
     roles[SIGMA_DIAL_ID_REAR] = SIGMA_DIAL_ROLE_NAV;

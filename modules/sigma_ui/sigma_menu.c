@@ -292,23 +292,23 @@ static uint32_t active_trigger_key(void)
 static const char *trigger_mode_name(int trig)
 {
     switch (trig) {
-    case SIGMA_TRIG_FN_HOLD:   return sigma_tr("Hold Fn",    "长按 Fn");
-    case SIGMA_TRIG_MENU_HOLD: return sigma_tr("Hold MENU",  "长按 MENU");
-    case SIGMA_TRIG_C1_TAP:    return sigma_tr("Tap C1",     "单按 C1");
-    case SIGMA_TRIG_C3_HOLD:   return sigma_tr("Hold C3",    "长按 C3");
-    case SIGMA_TRIG_FN_TAP:    return sigma_tr("Tap Fn",     "单按 Fn");
-    case SIGMA_TRIG_AFON_HOLD: return sigma_tr("Hold AF-ON", "长按 AF-ON");
-    default:                   return sigma_tr("Hold Fn",    "长按 Fn");
+    case SIGMA_TRIG_FN_HOLD:   return sigma_tr("Hold Fn",    "长按 Fn", "Fn halten");
+    case SIGMA_TRIG_MENU_HOLD: return sigma_tr("Hold MENU",  "长按 MENU", "MENU halten");
+    case SIGMA_TRIG_C1_TAP:    return sigma_tr("Tap C1",     "单按 C1", "C1 drücken");
+    case SIGMA_TRIG_C3_HOLD:   return sigma_tr("Hold C3",    "长按 C3", "C3 halten");
+    case SIGMA_TRIG_FN_TAP:    return sigma_tr("Tap Fn",     "单按 Fn", "Fn drücken");
+    case SIGMA_TRIG_AFON_HOLD: return sigma_tr("Hold AF-ON", "长按 AF-ON", "AF-ON halten");
+    default:                   return sigma_tr("Hold Fn",    "长按 Fn", "Fn halten");
     }
 }
 
 static const char *dial_role_name(int role)
 {
     switch (role) {
-    case SIGMA_DIAL_ROLE_NAV:   return sigma_tr("Navigate",     "调整选中");
-    case SIGMA_DIAL_ROLE_VALUE: return sigma_tr("Adjust Value", "切换值");
-    case SIGMA_DIAL_ROLE_NONE:  return sigma_tr("None",         "无");
-    default:                    return sigma_tr("Navigate",     "调整选中");
+    case SIGMA_DIAL_ROLE_NAV:   return sigma_tr("Navigate",     "调整选中", "Navigieren");
+    case SIGMA_DIAL_ROLE_VALUE: return sigma_tr("Adjust Value", "切换值", "Wert ändern");
+    case SIGMA_DIAL_ROLE_NONE:  return sigma_tr("None",         "无", "Keine");
+    default:                    return sigma_tr("Navigate",     "调整选中", "Navigieren");
     }
 }
 
@@ -316,11 +316,11 @@ static const char *live_page_title(const SigmaLiveUiPage *pg)
 {
     if (!pg) return "";
     if (pg->id && strcmp(pg->id, "pilot_overview") == 0)
-        return sigma_tr("System Settings", "系统设置");
+        return sigma_tr("System Settings", "系统设置", "Systemeinst.");
     if (pg->id && strcmp(pg->id, "sd_bench") == 0)
-        return sigma_tr("SD Benchmark", "SD 卡测速");
+        return sigma_tr("SD Benchmark", "SD 卡测速", "SD-Kartentest");
     if (pg->id && strcmp(pg->id, "module_mgr") == 0)
-        return sigma_tr("Modules", "模块管理");
+        return sigma_tr("Modules", "模块管理", "Module");
     return pg->title ? pg->title : (pg->id ? pg->id : "");
 }
 
@@ -328,9 +328,9 @@ static const char *live_page_subtitle(const SigmaLiveUiPage *pg)
 {
     if (!pg) return NULL;
     if (pg->id && strcmp(pg->id, "sd_bench") == 0)
-        return sigma_tr("Seq Write", "顺序写入");
+        return sigma_tr("Seq Write", "顺序写入", "Seq. Schreiben");
     if (pg->id && strcmp(pg->id, "module_mgr") == 0)
-        return sigma_tr("Boot & Toggle", "开关与耗时");
+        return sigma_tr("Boot & Toggle", "开关与耗时", "Start & Status");
     return pg->subtitle;
 }
 
@@ -589,7 +589,7 @@ static void refresh_pilot_modules(void)
         g_menu.mods[out] = raw[sigma_idx];
         snprintf(g_menu.mods[out].display_title,
                  sizeof(g_menu.mods[out].display_title), "%s",
-                 sigma_tr("SigmaUI Settings", "SigmaUI 设置"));
+                 sigma_tr("SigmaUI Settings", "SigmaUI 设置", "SigmaUI-Setup"));
         ++out;
     }
     g_menu.mod_count = out;
@@ -622,7 +622,7 @@ static void active_options(PilotUiOption **opts_out, size_t *cnt_out, const char
     if (!mod) {
         if (opts_out)  *opts_out  = NULL;
         if (cnt_out)   *cnt_out   = 0u;
-        if (title_out) *title_out = sigma_tr("Tools", "功能");
+        if (title_out) *title_out = sigma_tr("Tools", "功能", "Werkzeuge");
         return;
     }
     if (g_menu.sub_depth > 0) {
@@ -924,7 +924,7 @@ static void enter_submenu(PilotUiOption *opt, int opt_row)
     g_menu.sub_opts[d]   = opt->sub_options;
     g_menu.sub_counts[d] = opt->sub_count;
     snprintf(g_menu.sub_titles[d], sizeof(g_menu.sub_titles[d]),
-             "%.63s", txt.label ? txt.label : sigma_tr("Submenu", "子菜单"));
+             "%.63s", txt.label ? txt.label : sigma_tr("Submenu", "子菜单", "Untermenü"));
     g_menu.opt_idx       = 0;
     g_menu.opt_scroll_px = 0;
     g_menu.picker_open   = 0;
@@ -1080,7 +1080,7 @@ static void paint_overlay_picker(uint32_t *fb, const PilotUiModuleInfo *mod,
     sigma_argb_draw_chevron_left(fb, SIGMA_FB_W, SIGMA_FB_H,
                                  P_X + 14, P_Y + P_HDR_H / 2, COL_ACCENT);
     draw_text_truncated_aa(fb, P_X + 32, P_Y + 32,
-                           txt.label ? txt.label : sigma_tr("Option", "选项"),
+                           txt.label ? txt.label : sigma_tr("Option", "选项", "Option"),
                            &g_sigma_font_24, P_W - 46, COL_TEXT_BRIGHT);
 
     int clip0 = P_VP_Y;
@@ -1114,15 +1114,15 @@ static void paint_overlay_picker(uint32_t *fb, const PilotUiModuleInfo *mod,
 
         const char *clbl = "?";
         if (opt->kind == PILOT_UI_OPT_BOOL) {
-            clbl = (i == 0) ? sigma_tr("Off", "关闭") : sigma_tr("On", "开启");
+            clbl = (i == 0) ? sigma_tr("Off", "关闭", "Aus") : sigma_tr("On", "开启", "Ein");
         } else if (opt->kind == PILOT_UI_OPT_ENUM) {
             if (txt.choices && txt.choices[i])
                 clbl = txt.choices[i];
         } else if (opt->kind == PILOT_UI_OPT_ACTION) {
             if (i == 0)
-                clbl = (txt.action_text && txt.action_text[0]) ? txt.action_text : sigma_tr("Confirm", "确认执行");
+                clbl = (txt.action_text && txt.action_text[0]) ? txt.action_text : sigma_tr("Confirm", "确认执行", "Bestätigen");
             else
-                clbl = sigma_tr("Cancel", "取消");
+                clbl = sigma_tr("Cancel", "取消", "Abbrechen");
         }
 
         uint32_t tcol = is_foc ? COL_TEXT_BRIGHT : (is_cur ? COL_GOOD : COL_TEXT_MUTED);
@@ -1172,7 +1172,7 @@ static void paint_quick_pilot(uint32_t *fb)
     g_menu.rail_scroll_px = clamp_int(g_menu.rail_scroll_px, 0, max_rail_scroll_px());
     if (g_menu.mod_count == 0u) {
         sigma_argb_draw_text_aa(fb, SIGMA_FB_W, SIGMA_FB_H,
-                                14, Q_RAIL_VP_Y + 42, sigma_tr("No modules", "未检测到模块"),
+                                14, Q_RAIL_VP_Y + 42, sigma_tr("No modules", "未检测到模块", "Keine Module"),
                                 &g_sigma_font_18, 0, COL_TEXT_DIM);
     } else {
         int clip0 = Q_RAIL_VP_Y;
@@ -1230,7 +1230,7 @@ static void paint_quick_pilot(uint32_t *fb)
                              0xFF000000u | COL_ACCENT);
     }
     sigma_argb_draw_text_aa(fb, SIGMA_FB_W, SIGMA_FB_H,
-                            14, Q_LIVE_Y + 35, sigma_tr("Tools", "功能"),
+                            14, Q_LIVE_Y + 35, sigma_tr("Tools", "功能", "Werkzeuge"),
                             &g_sigma_font_24, 0,
                             live_sel ? COL_TEXT_BRIGHT : COL_ACCENT);
 
@@ -1247,10 +1247,10 @@ static void paint_quick_pilot(uint32_t *fb)
                                Q_PANEL_X, Q_PANEL_Y, Q_PANEL_W, ph, 1, COL_LINE);
         sigma_argb_draw_text_aa(fb, SIGMA_FB_W, SIGMA_FB_H,
                                 Q_PANEL_X + 18, Q_PANEL_Y + 48,
-                                sigma_tr("Tools", "功能"), &g_sigma_font_24, 0, COL_TEXT_BRIGHT);
+                                sigma_tr("Tools", "功能", "Werkzeuge"), &g_sigma_font_24, 0, COL_TEXT_BRIGHT);
         sigma_argb_draw_text_aa(fb, SIGMA_FB_W, SIGMA_FB_H,
                                 Q_PANEL_X + 18, Q_PANEL_Y + 88,
-                                sigma_tr("Press OK/Right for settings & bench", "按 OK 或右键进入系统设置和测速"),
+                                sigma_tr("Press OK/Right for settings & bench", "按 OK 或右键进入系统设置和测速", "OK/Rechts: Einstellungen & Test"),
                                 &g_sigma_font_18, 0, COL_TEXT_SUB);
         return;
     }
@@ -1306,7 +1306,7 @@ static void paint_quick_pilot(uint32_t *fb)
     if (opt_cnt == 0u) {
         sigma_argb_draw_text_aa(fb, SIGMA_FB_W, SIGMA_FB_H,
                                 Q_PANEL_X + 18, vp_y + 42,
-                                sigma_tr("No quick options", "当前模块无快捷选项"),
+                                sigma_tr("No quick options", "当前模块无快捷选项", "Keine Schnelloptionen"),
                                 &g_sigma_font_18, 0, COL_TEXT_DIM);
         return;
     }
@@ -1345,7 +1345,7 @@ static void paint_quick_pilot(uint32_t *fb)
         uint32_t vcol = is_foc ? COL_TEXT_BRIGHT : COL_TEXT_MUTED;
         if (opt->kind == PILOT_UI_OPT_BOOL) {
             snprintf(val_buf, sizeof(val_buf), "%s",
-                     opt->value ? sigma_tr("On", "开") : sigma_tr("Off", "关"));
+                     opt->value ? sigma_tr("On", "开", "Ein") : sigma_tr("Off", "关", "Aus"));
             vcol = opt->value ? COL_ACCENT : COL_TEXT_DIM;
         } else if (opt->kind == PILOT_UI_OPT_ENUM) {
             const char *v = "?";
@@ -1359,7 +1359,7 @@ static void paint_quick_pilot(uint32_t *fb)
             if (is_foc)
                 vcol = COL_ACCENT;
         } else if (opt->kind == PILOT_UI_OPT_ACTION) {
-            const char *act = (txt.action_text && txt.action_text[0]) ? txt.action_text : sigma_tr("Run", "执行");
+            const char *act = (txt.action_text && txt.action_text[0]) ? txt.action_text : sigma_tr("Run", "执行", "Ausführen");
             format_utf8_truncated(val_buf, sizeof(val_buf), act, &g_sigma_font_24, 120);
             vcol = is_foc ? COL_ACCENT : COL_TEXT_SUB;
         }
@@ -1371,7 +1371,7 @@ static void paint_quick_pilot(uint32_t *fb)
             label_max_w = 96;
 
         draw_text_truncated_clip(fb, Q_PANEL_X + 16, ry + 40,
-                                 txt.label ? txt.label : sigma_tr("Option", "选项"),
+                                 txt.label ? txt.label : sigma_tr("Option", "选项", "Option"),
                                  &g_sigma_font_24, label_max_w,
                                  clip0, clip1,
                                  is_foc ? COL_TEXT_BRIGHT : COL_TEXT_MUTED);
@@ -1422,7 +1422,7 @@ static void paint_live_full(uint32_t *fb)
 
     sigma_argb_draw_chevron_left(fb, SIGMA_FB_W, SIGMA_FB_H, 14, L_HDR_H / 2, COL_ACCENT);
     sigma_argb_draw_text_aa(fb, SIGMA_FB_W, SIGMA_FB_H, 30, 32,
-                            sigma_tr("Quick Menu", "快捷菜单"),
+                            sigma_tr("Quick Menu", "快捷菜单", "Schnellmenü"),
                             &g_sigma_font_24, 0, COL_TEXT_BRIGHT);
 
     /* Left rail */

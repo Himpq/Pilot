@@ -130,10 +130,11 @@ static uint32_t fnv1a_str(const char *s)
     return h;
 }
 
-static int has_non_ascii(const char *s)
+/* German umlauts and sharp S belong to the Latin font, not CJK. */
+static int has_non_latin1(const char *s)
 {
-    for (; *s; ++s) {
-        if ((unsigned char)*s >= 0x80u)
+    while (*s) {
+        if (sigma_utf8_next(&s) > 0xFFu)
             return 1;
     }
     return 0;
@@ -222,7 +223,7 @@ static void rm_render_on_ui_cb(void *user)
     if (!g_rm_ready)
         return;
 
-    uint32_t fid = has_non_ascii(req->key) ? g_fid_cjk : g_fid_latin;
+    uint32_t fid = has_non_latin1(req->key) ? g_fid_cjk : g_fid_latin;
     TextRmAttrs attrs;
     memset(&attrs, 0, sizeof(attrs));
     attrs.font_id        = fid;

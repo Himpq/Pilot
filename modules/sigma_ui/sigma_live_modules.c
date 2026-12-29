@@ -522,7 +522,8 @@ static void toggle_enabled_locked(int idx)
     if (idx < 0 || idx >= g_mgr.count) return;
     if (strcmp(g_mgr.items[idx].name, "pilot_sigma_ui.so") == 0 && g_mgr.items[idx].enabled) {
         snprintf(g_mgr.status_msg, sizeof(g_mgr.status_msg), "%s",
-                 sigma_tr("Cannot disable SigmaUI itself", "不可在此关闭 SigmaUI 自身"));
+                 sigma_tr("Cannot disable SigmaUI itself", "不可在此关闭 SigmaUI 自身",
+                          "SigmaUI kann nicht deaktiviert werden"));
         g_mgr.status_col = COL_WARN_RGB;
         g_mgr.dirty = 1;
         return;
@@ -531,12 +532,14 @@ static void toggle_enabled_locked(int idx)
     if (save_manifest_locked()) {
         g_mgr.modified = 1;
         snprintf(g_mgr.status_msg, sizeof(g_mgr.status_msg), "%s",
-                 sigma_tr("Saved · Reboot to apply", "已保存 · 重启生效"));
+                 sigma_tr("Saved · Reboot to apply", "已保存 · 重启生效",
+                          "Gespeichert · Neustart erforderlich"));
         g_mgr.status_col = COL_GOOD_RGB;
     } else {
         g_mgr.items[idx].enabled = !g_mgr.items[idx].enabled;
         snprintf(g_mgr.status_msg, sizeof(g_mgr.status_msg), "%s",
-                 sigma_tr("Failed to write modules.json", "写入 modules.json 失败"));
+                 sigma_tr("Failed to write modules.json", "写入 modules.json 失败",
+                          "Fehler beim Schreiben von modules.json"));
         g_mgr.status_col = COL_BAD_RGB;
     }
     g_mgr.dirty = 1;
@@ -548,7 +551,8 @@ static void toggle_storage_locked(int idx)
     ModMgrItem *it = &g_mgr.items[idx];
     if (!it->can_internal) {
         snprintf(g_mgr.status_msg, sizeof(g_mgr.status_msg), "%s",
-                 sigma_tr("Module does not declare internal=1", "该模块不支持机内保存 (未声明 internal=1)"));
+                 sigma_tr("Module does not declare internal=1", "该模块不支持机内保存 (未声明 internal=1)",
+                          "Modul unterstützt kein internal=1"));
         g_mgr.status_col = COL_WARN_RGB;
         g_mgr.dirty = 1;
         return;
@@ -558,13 +562,16 @@ static void toggle_storage_locked(int idx)
         g_mgr.modified = 1;
         snprintf(g_mgr.status_msg, sizeof(g_mgr.status_msg), "%s",
                  it->pref_internal
-                     ? sigma_tr("Set to Internal · Reboot to sync", "已设为机内保存 · 重启后同步")
-                     : sigma_tr("Set to External SD · Reboot to apply", "已设为外置 SD · 重启生效"));
+                     ? sigma_tr("Set to Internal · Reboot to sync", "已设为机内保存 · 重启后同步",
+                                "Intern gesetzt · Neustart zum Sync")
+                     : sigma_tr("Set to External SD · Reboot to apply", "已设为外置 SD · 重启生效",
+                                "Externe SD · Neustart erforderlich"));
         g_mgr.status_col = COL_GOOD_RGB;
     } else {
         it->pref_internal = !it->pref_internal;
         snprintf(g_mgr.status_msg, sizeof(g_mgr.status_msg), "%s",
-                 sigma_tr("Failed to write pilot.conf", "写入 pilot.conf 失败"));
+                 sigma_tr("Failed to write pilot.conf", "写入 pilot.conf 失败",
+                          "Fehler beim Schreiben von pilot.conf"));
         g_mgr.status_col = COL_BAD_RGB;
     }
     g_mgr.dirty = 1;
@@ -708,9 +715,9 @@ static void draw_modal_overlay(uint32_t *fb, int fw, int fh, const ModMgrState *
             sigma_argb_fill_rect(fb, fw, fh, MODAL_X + 14, ry + MODAL_ROW_H - 1, MODAL_W - 28, 1, 0xFF1F262Eu);
         }
 
-        const char *label = (r == 0) ? sigma_tr("Disabled (Off)", "关闭模块")
-                          : (r == 1) ? sigma_tr("External SD", "外置 SD")
-                                     : sigma_tr("Internal", "机内保存");
+        const char *label = (r == 0) ? sigma_tr("Disabled (Off)", "关闭模块", "Deaktiviert (Aus)")
+                          : (r == 1) ? sigma_tr("External SD", "外置 SD", "Externe SD")
+                                     : sigma_tr("Internal", "机内保存", "Intern");
         uint32_t tcol = (hov || foc) ? 0xFFFFFFu : (is_cur ? COL_GOOD_RGB : COL_TEXT_MID);
         sigma_argb_draw_text_aa(fb, fw, fh, MODAL_X + 18, ry + 36,
                                 label, &g_sigma_font_24, 0, tcol);
@@ -754,11 +761,13 @@ static void mod_mgr_on_render(const SigmaUiDrawCtx *ctx, const SigmaUiDrawOps *d
     if (snap.has_summary) {
         snprintf(sum, sizeof(sum),
                  sigma_tr("Boot %.2fs · Mount %.2fs · Load %.2fs",
-                          "开机 %.2fs · 挂卡 %.2fs · 加载 %.2fs"),
+                          "开机 %.2fs · 挂卡 %.2fs · 加载 %.2fs",
+                          "Start %.2fs · Mount %.2fs · Laden %.2fs"),
                  snap.total_ms / 1000.0, snap.mount_ms / 1000.0, snap.load_ms / 1000.0);
     } else {
         snprintf(sum, sizeof(sum), "%s",
-                 sigma_tr("Boot timing unavailable", "暂无本次开机耗时数据"));
+                 sigma_tr("Boot timing unavailable", "暂无本次开机耗时数据",
+                          "Startzeiten nicht verfügbar"));
     }
     sigma_argb_draw_text_aa(fb, fw, fh, ix + 10, hdr_y + 25,
                             sum, &g_sigma_font_18, 0, COL_TEXT_HI);
@@ -781,7 +790,8 @@ static void mod_mgr_on_render(const SigmaUiDrawCtx *ctx, const SigmaUiDrawOps *d
     if (snap.count == 0) {
         sigma_argb_draw_text_aa(fb, fw, fh, ix + 12, list_y + 44,
                                 sigma_tr("No modules found in modules.json",
-                                         "未在 modules.json 中找到模块"),
+                                         "未在 modules.json 中找到模块",
+                                         "Keine Module in modules.json gefunden"),
                                 &g_sigma_font_18, 0, COL_TEXT_SUB);
     } else {
         for (int i = 0; i < snap.count; ++i) {
@@ -878,7 +888,8 @@ static void mod_mgr_on_render(const SigmaUiDrawCtx *ctx, const SigmaUiDrawOps *d
     const char *fmsg = snap.status_msg[0]
         ? snap.status_msg
         : sigma_tr("Tap / OK: options   Drag / Dial: scroll   Left: back",
-                   "点击 / OK 展开详情   滑动 / 拨轮滚动   左键返回");
+                   "点击 / OK 展开详情   滑动 / 拨轮滚动   左键返回",
+                   "Tippen / OK: Optionen   Ziehen / Rad: Scrollen   Links: Zurück");
     sigma_argb_draw_text_aa(fb, fw, fh, ix + 4, foot_y,
                             fmsg, &g_sigma_font_18, 0,
                             snap.status_msg[0] ? snap.status_col : COL_TEXT_SUB);
