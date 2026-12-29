@@ -225,7 +225,7 @@ static void keycap(int i, int x, int y, int w, int h, int active)
 
 static void render_editor(uint8_t *host, const Editor *e)
 {
-    static const char *const short_names[] = {"T", "Ti", "S", "C", "Ga", "R", "G", "B"};
+    const LcdStrings *strings = lcd_ui_strings(e->language);
     if (panel->host != host ||
         ((*(uintptr_t *)(panel->text[0] + 0x18) & ~(uintptr_t)3) != (uintptr_t)host + 0x100))
         mount_controls(host);
@@ -258,12 +258,11 @@ static void render_editor(uint8_t *host, const Editor *e)
     ux.visible(panel->sprite, 1);
     char text[72];
     for (int i = 0; i < PARAMS; ++i) {
-        snprintf(text, sizeof text, "%s%+d", short_names[i], e->values[i]);
+        snprintf(text, sizeof text, "%s%+d", strings->short_names[i], e->values[i]);
         label(i, 17 + 78 * i, PARAM_Y + 9, 71, text);
     }
-    const char *compare = e->zh ? "对比 C2" : "C2 Compare";
-    if (e->unconfirmed) compare = e->zh ? "未确认" : "No preview";
-    label(COMPARE, e->zh ? 34 : 28, COMPARE_Y + 12, 112, compare);
+    const char *compare = e->unconfirmed ? strings->unconfirmed : strings->compare;
+    label(COMPARE, e->language == LCD_LANG_ZH ? 34 : 28, COMPARE_Y + 12, 112, compare);
     show_footer(1);
     show_gauge(1, e->compare ? 0 : e->values[e->focus]);
 }

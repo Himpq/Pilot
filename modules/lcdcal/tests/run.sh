@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 mod=modules/lcdcal
+bash "$mod/tests/run_localization.sh"
 mkdir -p build/lcdcal-tests
 out=$(mktemp -d build/lcdcal-tests/run.XXXXXX)
 trap 'rm -rf "$out"' EXIT

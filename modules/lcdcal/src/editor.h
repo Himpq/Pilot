@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "calibration.h"
+#include "localization.h"
 #include "pilot_a6700_playback_keys.h"
 
 enum { CLOSED, ARMED, EDITING, CONFIRM, CANCEL, BROWSE };
 typedef struct {
-    int phase, focus, compare, zh;
+    int phase, focus, compare;
+    LcdLanguage language;
     int chart, photo, opening_c2;
     int unconfirmed, retry;
     int values[PARAMS];
