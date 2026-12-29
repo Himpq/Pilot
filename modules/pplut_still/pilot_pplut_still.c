@@ -14,6 +14,7 @@
 #include "pilot_compat.h"
 #include "pilot_ui.h"
 #include "cp_still_image.h"
+#include "cp_mlut_look.h"
 #include "localization.h"
 
 #include <pthread.h>
@@ -21,6 +22,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+
+PILOT_MODULE_META("pplut_still", "0.1.0-test.2", "still=1,lv=1,input_gamut=1")
 
 #define MODULE_SO_NAME "pilot_pplut_still.so"
 
@@ -380,13 +383,14 @@ static void log_diag(const PilotApi *api, const char *tag, const struct diag_sna
 
     if (s->cp_ok) {
         snprintf(line, sizeof(line),
-                 "PPLUT_DIAG_CP tag=%s cc=%04x/%08x mon=%u,%u,%u,%u ulut=%x/%x(%x),%x/%x(%x) useq=%u pool=%04x dfs=%u/%u,%u bp=%u,%u,%u,%u,%u ml=%u,%u,%u wcb=%u vc=%x,%x,%x,%x mo=%x",
+                 "PPLUT_DIAG_CP tag=%s cc=%04x/%08x mon=%u,%u,%u,%u ulut=%x/%x(%x),%x/%x(%x) useq=%u pool=%04x dfs=%u/%u,%u bp=%u,%u,%u,%u,%u ml=%u,%u,%u last_tz_lv=%u,%u wcb=%u vc=%x,%x,%x,%x mo=%x",
                  tag, (unsigned)s->cc_w0, s->cc_br,
                  (unsigned)s->mon[0], (unsigned)s->mon[1], (unsigned)s->mon[2], (unsigned)s->mon[3],
                  s->ulut[0], s->ulut[1], s->ulut[4], s->ulut[2], s->ulut[3], s->ulut[5],
                  s->ulut_seq, (unsigned)s->pool_w0, s->dfs, s->e604, s->e608,
                  s->bp[0], s->bp[1], s->bp[2], s->bp[3], s->bp[4],
-                 s->ml[0], s->ml[1], s->ml[5], (unsigned)s->wcb,
+                 s->ml[0], s->ml[1], s->ml[5], s->tz[CP_TZ_LAST_LOOK], s->lv[CP_LV_LAST_LOOK],
+                 (unsigned)s->wcb,
                  s->vc[0], s->vc[1], s->vc[2], s->vc[3], s->mlut_owner);
         pm_emit_log(api, line);
 
@@ -1012,6 +1016,7 @@ static int diag_changed(const struct diag_snap *a, const struct diag_snap *b)
             memcmp(a->vc, b->vc, sizeof(a->vc)) != 0 ||
             memcmp(a->tz, b->tz, sizeof(a->tz)) != 0 ||
             a->lv[0] != b->lv[0] || a->lv[1] != b->lv[1] ||
+            a->lv[CP_LV_LAST_LOOK] != b->lv[CP_LV_LAST_LOOK] ||
             a->lv[2] != b->lv[2] || a->lv[14] != b->lv[14] ||
             ((a->lv[3] == 0u) != (b->lv[3] == 0u)) ||
             ((a->lv[5] == 0u) != (b->lv[5] == 0u)) ||
