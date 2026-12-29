@@ -1993,6 +1993,20 @@ static void handle_touch_event(const SigmaInputEvent *ev, int *should_close)
                                                     max_picker_scroll_px(ch_cnt));
                 g_menu.dirty = 1;
             }
+        } else if (g_menu.touch_zone == ZONE_LIVE_VP &&
+                   g_menu.live_idx >= 0 && g_menu.live_idx < g_live_page_count &&
+                   g_live_pages_v2[g_menu.live_idx].on_event) {
+            SigmaUiEvent sev = {
+                .struct_size = sizeof(SigmaUiEvent),
+                .action      = SIGMA_UI_ACT_TOUCH_MOVE,
+                .delta       = dy,
+                .x           = tx,
+                .y           = ty,
+                .ts_ms       = ev->ts_ms,
+            };
+            if (g_live_pages_v2[g_menu.live_idx].on_event(
+                    &sev, g_live_pages_v2[g_menu.live_idx].user))
+                g_menu.dirty = 1;
         }
         return;
     }
