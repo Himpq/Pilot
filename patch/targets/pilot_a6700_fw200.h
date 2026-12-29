@@ -11,4 +11,11 @@
 #define PILOT_SM_RECEIVE_SIGNATURE \
     { 0x12800002u, 0xAA1303E1u, 0x52807C00u, 0x72A00AA0u, 0x97F97BC4u }
 
+/* A6700 FW 2.00 verified appFw.so Fsys_Mount / Fsys_Unmount GOT offsets. */
+#define PILOT_HAS_FSYS_MOUNT_HOOK    1
+#define PILOT_FSYS_MOUNT_CALL_OFF    0x0350CAC0u
+#define PILOT_FSYS_MOUNT_CALL_INSN   0x97897D50u /* bl 0x176c000 <Fsys_Mount@plt> */
+#define PILOT_FSYS_MOUNT_GOT_OFF     0x04F200F8u
+#define PILOT_FSYS_UNMOUNT_GOT_OFF   0x04F200C0u
+
 #endif

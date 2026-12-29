@@ -13,4 +13,8 @@
 #define PILOT_HAS_SAFE_MODE_KEY 0
 #endif
 
+#ifndef PILOT_HAS_FSYS_MOUNT_HOOK
+#define PILOT_HAS_FSYS_MOUNT_HOOK 0
+#endif
+
 #endif
