@@ -61,6 +61,7 @@ typedef struct {
     int             count;
     int             selected;
     int             scroll;
+    int             drag_accum_y;
     int             has_summary;
     uint32_t        mount_ms;
     uint32_t        stage_ms;
@@ -651,7 +652,33 @@ static int mod_mgr_on_event(const SigmaUiEvent *ev, void *user)
             handled = 1;
         }
         break;
+    case SIGMA_UI_ACT_TOUCH_MOVE: {
+        if (g_mgr.count > MOD_MGR_VISIBLE_ROWS && ev->delta != 0) {
+            g_mgr.drag_accum_y += ev->delta;
+            const int row_h = 39;
+            int max_scroll = g_mgr.count - MOD_MGR_VISIBLE_ROWS;
+            int moved = 0;
+            while (g_mgr.drag_accum_y <= -row_h) {
+                g_mgr.drag_accum_y += row_h;
+                if (g_mgr.scroll < max_scroll) { ++g_mgr.scroll; moved = 1; }
+            }
+            while (g_mgr.drag_accum_y >= row_h) {
+                g_mgr.drag_accum_y -= row_h;
+                if (g_mgr.scroll > 0) { --g_mgr.scroll; moved = 1; }
+            }
+            if (moved) {
+                if (g_mgr.selected < g_mgr.scroll)
+                    g_mgr.selected = g_mgr.scroll;
+                else if (g_mgr.selected >= g_mgr.scroll + MOD_MGR_VISIBLE_ROWS)
+                    g_mgr.selected = g_mgr.scroll + MOD_MGR_VISIBLE_ROWS - 1;
+                g_mgr.dirty = 1;
+                handled = 1;
+            }
+        }
+        break;
+    }
     case SIGMA_UI_ACT_TOUCH_UP: {
+        g_mgr.drag_accum_y = 0;
         int list_y = SIGMA_CONTENT_Y + 8 + 38 + 8;
         int row_h  = 39;
         if (ev->x >= SIGMA_CONTENT_X + 12 && ev->x < 640 - 12 &&
