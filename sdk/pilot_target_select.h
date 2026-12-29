@@ -20,6 +20,8 @@
 /* Select target at compile time via -DPILOT_TARGET_<ID>=1 (default: A6700 FW 2.00) */
 #if defined(PILOT_TARGET_A6700_FW200)
 #include "targets/pilot_target_a6700_fw200.h"
+#elif defined(PILOT_TARGET_A7C2_FW201)
+#include "targets/pilot_target_a7c2_fw201.h"
 #else
 #include "targets/pilot_target_a6700_fw200.h"
 #endif

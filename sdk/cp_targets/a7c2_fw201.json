@@ -1,0 +1,49 @@
+{
+  "attribution": {"copyright": "2026 Himpq and Pilot contributors", "license": "GPL-3.0-only", "project": "https://github.com/Himpq/Pilot", "research": "https://github.com/Himpq/FireHydrant"},
+  "schema": "pilot.cp-target.v1",
+  "target_id": "a7c2_fw201",
+  "model": "Sony ILCE-7CM2 (A7C II)",
+  "firmware": "2.01",
+  "cp_image_sha256": "60a9de1a0636c7f6b5b98607a4d25eeb48634e25294f632743a6d256e583b370",
+  "cp_base_va": "0x00108000",
+  "uipc_v4": {
+    "hook_site_va": "0x004B3B0A",
+    "handler_va": "0x00C63EA4",
+    "status_slot_va": "0x00C64230",
+    "scratch_va": "0x00C64250",
+    "scratch_size": 64,
+    "trigger_site_va": "0x004B3B32",
+    "trigger_orig_hex": "2ef112ea",
+    "trigger_callee_va": "0x005E1F58",
+    "trigger_callee_is_thumb": false,
+    "trigger_resume_va": "0x004B3B36"
+  },
+  "rodata_unlock": {
+    "enabled": false,
+    "note": "Disabled: group 2 .rodata (0x00C30000..0x010C6B84) is already mapped XN=0 (attr 0xF) by readonly-exec-flag (0x4EC) in targets/a7c2/patch.json, which is applied together with UIPC v4 and required for api->cp_mem. No runtime L1 unlock stub is needed."
+  },
+  "code_caves": [
+    {
+      "name": "pilot_uipc_cave_tail_a",
+      "start_va": "0x00C64C00",
+      "end_va": "0x00C65400",
+      "requires_rodata_unlock": false,
+      "note": "2048 B zero padding inside the UIPC .rodata alignment hole (0x00C63EA4..0x00C65F24), well after SELF_END (0x00C64250) and scratch (0x00C64250..0x00C64290), so UIPC v4 classify_range accepts writes and group 2 is executable under Pilot CP patch. Audited: 0 literal/pointer words, 0 movw/movt pairs, 0 ADR targets; all blind B.W/BL hits were mid-instruction second-halfword false positives."
+    },
+    {
+      "name": "pilot_uipc_cave_tail_b",
+      "start_va": "0x00C65500",
+      "end_va": "0x00C65D00",
+      "requires_rodata_unlock": false,
+      "note": "Second 2048 B block in the same UIPC alignment hole with a 256 B guard gap after pilot_uipc_cave_tail_a; same zero, reference and executable-mapping properties as cave A."
+    }
+  ],
+  "state_caves": [
+    {
+      "name": "bss_tail_unreferenced_18f7",
+      "start_va": "0x018F7000",
+      "end_va": "0x018FD000",
+      "note": "24576 B unreferenced block inside RW DATA mapping 0x0120A000..0x01B85F5C. 0 direct pointers/movw values inside; nearest code-loaded/materialized addresses are >=53 KiB below (0x018EA0F0) and >=217 KiB above (0x01932103), avoiding base+large-offset arrays. Far below L1 page table at 0x01B88000 and L2 pool at 0x01B8C000 (computed from CP live header fields)."
+    }
+  ]
+}

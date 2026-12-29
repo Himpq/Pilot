@@ -91,9 +91,9 @@ cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_pm_hook.c -o /t
 
 ### 添加新机型 / 固件 Target
 
-1. 参考 `a6700_fw200.json` 新增 `sdk/targets/<model>_<fw>.json`（如需 CP 内存洞与 UIPC 常量，同步新增 `sdk/cp_targets/<model>_<fw>.json`）。
-2. 运行 `python3 sdk/targets/gen_target.py` 重新生成 `sdk/targets/pilot_target_<id>.h` 与 `sdk/pilot_target_select.h`，运行 `python3 sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_targets/cp_target_<id>.h` 生成 CP 头文件。
-3. `ap_appfw.pm` 为可选项：未配置 `"pm"` 或使用其他 `-DPILOT_MODEL_*` 编译时仍可零警告通过，并在运行时通过 `pilot_pm_target_matches_model()` 安全跳过。
+1. 参考 `a6700_fw200.json` 新增 `sdk/targets/<model>_<fw>.json`（如需 CP 内存洞与 UIPC 常量，同步新增 `sdk/cp_targets/<model>_<fw>.json`；ILCE-7CM2 2.01 可参考 `a7c2_fw201.json`，用 `-DPILOT_TARGET_A7C2_FW201=1` 选择）。
+2. 运行 `python3 sdk/targets/gen_target.py` 重新生成 `sdk/targets/pilot_target_<id>.h` 与 `sdk/pilot_target_select.h`，运行 `python3 sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_targets/cp_target_<id>.h` 生成 CP 头文件。由于 `pilot_target_<id>.h` 会包含 `pilot_general_hook_blob_<id>.h`，当目标的 `ImageParam_Capture` `r4` 结构体偏移或 `stock_encoder` 与 A6700 不同时，还需运行 `python3 sdk/targets/gen_still_hook_blob.py --target <id> ...` 传入已核实的偏移与地址（不传覆盖参数则保持默认 `a6700_fw200` blob 逐字节不变）。
+3. `ap_appfw.pm` 为可选项：未配置 `"pm"` 或使用其他 `-DPILOT_MODEL_*` 编译时仍可零警告通过，并在运行时通过 `pilot_pm_target_matches_model()` 安全跳过。`ap_appfw.state` 同样可选（仅 `pilot_appfw_state.h` 使用；未核实的偏移应当省略）。
 
 ## 5. 通用 CP 拍照拦截总线（`pilot_general_hook.h`）
 

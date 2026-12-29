@@ -20,7 +20,7 @@ Pilot 将**框架引导层配置**与**模块 SDK 层目标配置**拆开，让�
 | 机型 | 固件 | 第一层（`targets/` 与 `models.json`） | 第二层（`sdk/targets/` 与 `sdk/cp_targets/`） | 当前说明 |
 |---|---|---|---|---|
 | **Sony α6700**（`ILCE-6700`） | `2.00` | 已实机验证（`targets/a6700/`） | 已就绪（`a6700_fw200.json`） | 主力基线机型，全部官方模块均已支持 |
-| **Sony α7C II**（`ILCE-7CM2`） | `2.01` | 已合入（`targets/a7c2/patch.json`、`targets/a7c2/cp/uipc_v4/`） | 待补齐 | AP 刷写兼容 `stock` 与 `fl23` 源镜像（`patch/on_camera_profiles.py`）；社区移植 [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) 已收录至 `community.json` |
+| **Sony α7C II**（`ILCE-7CM2`） | `2.01` | 已合入（`targets/a7c2/patch.json`、`targets/a7c2/cp/uipc_v4/`） | 离线就绪（`a7c2_fw201.json`，待实机验证；未含可选 `state` 组） | AP 刷写兼容 `stock` 与 `fl23` 源镜像（`patch/on_camera_profiles.py`）；社区移植 [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) 已收录至 `community.json`；用 `-DPILOT_TARGET_A7C2_FW201=1` 选择 SDK target（`cpmem` 与拍照 Hook 需先安装 Pilot CP UIPC v4） |
 | **Sony FX30**（`ILME-FX30`） | `6.01` | 已合入（`targets/fx30/`、`pilot_fx30.so`） | 待补齐 | `menu_ui` 已完成移植（`modules/menu_ui/targets/fx30.h`）；`cp_flash.py` 已接入 FX30 6.01 |
 
 ## 3. 移植第一层：机型身份与 AP / CP 引导
@@ -69,12 +69,18 @@ Pilot 将**框架引导层配置**与**模块 SDK 层目标配置**拆开，让�
 - `target_id`（如 `fx30_fw601`）、`macro_name`（`PILOT_TARGET_FX30_FW601`）、`model`、`firmware`。
 - `ap_appfw.pm`：`suspend_bl_off` / `resume_bl_off`、原指令/目标地址以及 `engine_state_off` / `engine_mgr_ptr_off`（供 `pilot_pm_hook.h` 使用）。
 - `cp_still_sites`、`ap_appfw.dmm`、`ap_appfw.media_db`（供 `pilot_general_hook.h` / `pilot_media_db.h` 使用）。
+- `ap_appfw.state`（可选）：`pilot_appfw_state.h` 所需的拍摄/AF/录像/回放状态全局变量偏移（不包含 `pilot_appfw_state.h` 的消费者不需要它）。未核实的偏移应当省略，不要填猜测值。
 
-执行脚本重新生成 `sdk/pilot_target_<id>.h` 与 `sdk/pilot_target_select.h`：
+`gen_target.py` 生成的 `sdk/targets/pilot_target_<id>.h` 会包含 `pilot_general_hook_blob_<id>.h` 与 `../cp_targets/cp_target_<id>.h`。若目标机的 `ImageParam_Capture` 结构体偏移或 `stock_encoder` 与 A6700 不同，需先用已核实的 `r4` 结构体偏移和 Thumb `stock_encoder` 地址生成该目标专属 blob（`cp_still_hook.S` 默认值保持 A6700 不变）：
 
 ```sh
+python3 sdk/targets/gen_still_hook_blob.py --target <id> \
+    --stock-encoder 0x... --yc-handle-off 0x... --seq-id-off 0x... \
+    --planned-off 0x... --frame-idx-off 0x... --sub-type-off 0x... --desc-off 0x...
 python sdk/targets/gen_target.py
 ```
+
+执行脚本重新生成 `sdk/pilot_target_<id>.h` 与 `sdk/pilot_target_select.h`。
 
 ### CP 内存洞目标（`sdk/cp_targets/<model>_fw<ver>.json`）
 
@@ -84,11 +90,13 @@ python sdk/targets/gen_target.py
 - `rodata_unlock`：若存在位于 `.rodata`（`XN=1`）的代码洞，填写需要清除 `XN` 位的 L1 页表项范围。
 - `code_caves` 与 `state_caves`：经静态审计确认未使用的 `.text` / `.rodata` / `.bss` 空洞区间。
 
-执行脚本生成 `sdk/cp_target_<id>.h`：
+执行脚本生成 `sdk/cp_targets/cp_target_<id>.h`：
 
 ```sh
-python sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_target_<id>.h
+python sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_targets/cp_target_<id>.h
 ```
+
+实机测试前可先跑宿主离线检查（例如用 `-DPILOT_MODEL_A7C2=1 -DPILOT_TARGET_A7C2_FW201=1` 编译运行 `sdk/tests/test_target_a7c2_fw201.c`）。
 
 ## 5. 模块清单与构建脚本规范
 
