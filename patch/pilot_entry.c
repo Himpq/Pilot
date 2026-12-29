@@ -70,6 +70,21 @@ static unsigned int g_sm_down_hold_count;
 static int g_sm_triggered;
 #endif
 
+#if PILOT_HAS_FSYS_MOUNT_HOOK
+typedef int (*pilot_fsys_mount_fn)(const char *dev_path, uint32_t flags,
+                                   void *out_drive, uint32_t *out_err);
+
+#define PILOT_FM_QUEUE_CAP 16u
+static pilot_fsys_mount_fn g_fm_orig_mount;
+static int g_fm_hooked;
+static pthread_mutex_t g_fm_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_fm_cond;
+static int g_fm_cond_ready;
+static char g_fm_queue[PILOT_FM_QUEUE_CAP];
+static unsigned int g_fm_head;
+static unsigned int g_fm_tail;
+#endif
+
 #ifdef PILOT_ENABLE_BOOT_TIMING
 static uint64_t g_boot_log_append_calls;
 static uint64_t g_boot_log_append_us;
@@ -813,6 +828,167 @@ static void pilot_safe_mode_unhook(void) {}
 static int pilot_safe_mode_check_and_unhook(void) { return 0; }
 #endif
 
+#if PILOT_HAS_FSYS_MOUNT_HOOK
+struct pilot_fm_appfw {
+    uintptr_t base;
+    uintptr_t got_addr;
+    int got_prot;
+    int found;
+};
+
+static int pilot_fm_find_appfw_cb(struct dl_phdr_info *info,
+                                  size_t size,
+                                  void *opaque)
+{
+    (void)size;
+    struct pilot_fm_appfw *out = opaque;
+    if (!info->dlpi_name || !strstr(info->dlpi_name, "appFw.so"))
+        return 0;
+
+    uintptr_t base = (uintptr_t)info->dlpi_addr;
+    uintptr_t got_addr = base + PILOT_FSYS_MOUNT_GOT_OFF;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD) continue;
+        uintptr_t start = base + (uintptr_t)ph->p_vaddr;
+        uintptr_t end = start + (uintptr_t)ph->p_memsz;
+        if (got_addr >= start && got_addr + sizeof(uintptr_t) <= end) {
+            out->base = base;
+            out->got_addr = got_addr;
+            out->got_prot = (ph->p_flags & PF_R ? PROT_READ : 0) |
+                            (ph->p_flags & PF_W ? PROT_WRITE : 0) |
+                            (ph->p_flags & PF_X ? PROT_EXEC : 0);
+            out->found = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int pilot_fsys_mount_hook(const char *dev_path, uint32_t flags,
+                                 void *out_drive, uint32_t *out_err)
+{
+    int rc = g_fm_orig_mount
+                 ? g_fm_orig_mount(dev_path, flags, out_drive, out_err)
+                 : -1;
+    if ((rc == 0 || (uint32_t)rc == 0x80000021u) && out_drive) {
+        char drive = *(const char *)out_drive;
+        if (is_drive_letter((unsigned char)drive)) {
+            pthread_mutex_lock(&g_fm_lock);
+            unsigned int next = (g_fm_head + 1u) % PILOT_FM_QUEUE_CAP;
+            if (next != g_fm_tail) {
+                g_fm_queue[g_fm_head] = drive;
+                g_fm_head = next;
+            }
+            if (g_fm_cond_ready)
+                pthread_cond_signal(&g_fm_cond);
+            pthread_mutex_unlock(&g_fm_lock);
+        }
+    }
+    return rc;
+}
+
+static void pilot_fsys_mount_hook_install(void)
+{
+    struct pilot_fm_appfw info;
+    memset(&info, 0, sizeof(info));
+    (void)dl_iterate_phdr(pilot_fm_find_appfw_cb, &info);
+    if (!info.found) return;
+
+    uint32_t insn = 0;
+    memcpy(&insn, (const void *)(info.base + PILOT_FSYS_MOUNT_CALL_OFF),
+           sizeof(insn));
+    if (insn != PILOT_FSYS_MOUNT_CALL_INSN) return;
+
+    void *sym_mount = dlsym(RTLD_DEFAULT, "Fsys_Mount");
+    if (!sym_mount || sizeof(g_fm_orig_mount) != sizeof(sym_mount)) return;
+
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) return;
+    (void)pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    int cond_rc = pthread_cond_init(&g_fm_cond, &attr);
+    (void)pthread_condattr_destroy(&attr);
+    if (cond_rc != 0) return;
+    g_fm_cond_ready = 1;
+
+    memcpy(&g_fm_orig_mount, &sym_mount, sizeof(g_fm_orig_mount));
+
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) return;
+    uintptr_t page_start = info.got_addr & ~((uintptr_t)page_size - 1u);
+    if (mprotect((void *)page_start, (size_t)page_size,
+                 info.got_prot | PROT_WRITE) != 0)
+        return;
+
+    uintptr_t hook_ptr = (uintptr_t)&pilot_fsys_mount_hook;
+    __atomic_store_n((uintptr_t *)info.got_addr, hook_ptr, __ATOMIC_RELEASE);
+    __builtin___clear_cache((char *)info.got_addr,
+                            (char *)(info.got_addr + sizeof(hook_ptr)));
+    (void)mprotect((void *)page_start, (size_t)page_size, info.got_prot);
+
+    __atomic_store_n(&g_fm_hooked, 1, __ATOMIC_RELEASE);
+}
+
+static int pilot_fsys_mount_wait(char *drive_out, unsigned int timeout_ms)
+{
+    if (!drive_out || !g_fm_cond_ready) return 0;
+    pthread_mutex_lock(&g_fm_lock);
+    if (g_fm_tail == g_fm_head) {
+        if (timeout_ms == 0u) {
+            (void)pthread_cond_wait(&g_fm_cond, &g_fm_lock);
+        } else {
+            struct timespec ts;
+            if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+                ts.tv_sec += (time_t)(timeout_ms / 1000u);
+                ts.tv_nsec += (long)(timeout_ms % 1000u) * 1000000l;
+                if (ts.tv_nsec >= 1000000000l) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000l;
+                }
+                (void)pthread_cond_timedwait(&g_fm_cond, &g_fm_lock, &ts);
+            }
+        }
+    }
+    int got = 0;
+    if (g_fm_tail != g_fm_head) {
+        *drive_out = g_fm_queue[g_fm_tail];
+        g_fm_tail = (g_fm_tail + 1u) % PILOT_FM_QUEUE_CAP;
+        got = 1;
+    }
+    pthread_mutex_unlock(&g_fm_lock);
+    return got;
+}
+
+static void pilot_handle_drive_switch(const struct pilot_fsys_api *fsys,
+                                      char new_drive)
+{
+    if (!fsys || !is_drive_letter((unsigned char)new_drive)) return;
+    if (!drive_has_card(fsys, new_drive)) return;
+
+    pthread_mutex_lock(&runtime_lock);
+    char old_drive = g_pilot.drive_letter;
+    if (runtime_active && old_drive != new_drive) {
+        char new_log[40];
+        int n = snprintf(new_log, sizeof(new_log), "%c:/pilot/log.txt", new_drive);
+        if (n > 0 && (size_t)n < sizeof(new_log)) {
+            pthread_mutex_lock(&g_pilot.log_lock);
+            g_pilot.drive_letter = new_drive;
+            memcpy(g_pilot.log_path, new_log, (size_t)n + 1u);
+            pthread_mutex_unlock(&g_pilot.log_lock);
+
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "PILOT_DRIVE_SWITCH old=%c new=%c\n",
+                     old_drive ? old_drive : '?', new_drive);
+            pilot_runtime_log(msg);
+        }
+    }
+    pthread_mutex_unlock(&runtime_lock);
+}
+#else
+static void pilot_fsys_mount_hook_install(void) {}
+#endif
+
 static void *pilot_worker(void *unused)
 {
     (void)unused;
@@ -840,6 +1016,7 @@ static void *pilot_worker(void *unused)
         return 0;
 
     pilot_safe_mode_install();
+    pilot_fsys_mount_hook_install();
 
     pilot_fuse_complete(PILOT_CORE_FUSE_PATH, core_fp);
     pilot_boot_trace("core_fuse_and_sm_ready");
@@ -862,6 +1039,101 @@ static void *pilot_worker(void *unused)
     memset(&fsys, 0, sizeof(fsys));
     pilot_mkdir_fn fsys_mkdir = 0;
     int fsys_ready = 0;
+#if PILOT_HAS_FSYS_MOUNT_HOOK
+    if (__atomic_load_n(&g_fm_hooked, __ATOMIC_ACQUIRE)) {
+        pilot_boot_trace("fsys_mount_hook_active");
+        for (unsigned int round = 0; round < 120u; ++round) {
+            if (__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE))
+                break;
+
+            if (!fsys_ready && pilot_fsys_resolve(&fsys, 0)) {
+                void *mkdir_symbol = dlsym(RTLD_DEFAULT, "Fsys_Mkdir");
+                if (mkdir_symbol && sizeof(fsys_mkdir) == sizeof(mkdir_symbol))
+                    memcpy(&fsys_mkdir, &mkdir_symbol, sizeof(fsys_mkdir));
+                if (fsys_mkdir) {
+                    fsys_ready = 1;
+                    pilot_boot_trace("fsys_resolve_ok round=%u", round);
+                }
+            }
+
+            char drive = 0;
+            int from_hook = pilot_fsys_mount_wait(&drive, 500u);
+            if (!fsys_ready && pilot_fsys_resolve(&fsys, 0)) {
+                void *mkdir_symbol = dlsym(RTLD_DEFAULT, "Fsys_Mkdir");
+                if (mkdir_symbol && sizeof(fsys_mkdir) == sizeof(mkdir_symbol))
+                    memcpy(&fsys_mkdir, &mkdir_symbol, sizeof(fsys_mkdir));
+                if (fsys_mkdir) {
+                    fsys_ready = 1;
+                    pilot_boot_trace("fsys_resolve_ok round=%u", round);
+                }
+            }
+            if (!fsys_ready) continue;
+
+            if (from_hook) {
+                unsigned int index = drive_index(drive);
+                pthread_mutex_lock(&card_state_lock);
+                unsigned int state = card_worker_state[index];
+                pthread_mutex_unlock(&card_state_lock);
+                if (state == 0 && drive_has_card(&fsys, drive)) {
+                    pilot_boot_trace("card_detected_hook drive=%c round=%u",
+                                     drive, round);
+                    pthread_mutex_lock(&card_state_lock);
+                    if (card_worker_state[index] == 0) {
+                        card_worker_state[index] = 2;
+                        pthread_mutex_unlock(&card_state_lock);
+                        if (!pilot_fuse_begin(PILOT_CORE_FUSE_PATH, core_fp,
+                                              "PILOT_CORE", 1))
+                            return 0;
+                        struct pilot_mount_args args = {0, 0};
+                        pilot_runtime_mount_worker(args, fsys_mkdir, 0, drive);
+                        pilot_fuse_complete(PILOT_CORE_FUSE_PATH, core_fp);
+                        if (__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE))
+                            break;
+                    } else {
+                        pthread_mutex_unlock(&card_state_lock);
+                    }
+                }
+            } else {
+                /* Fallback scan if card was mounted before GOT hook attached. */
+                for (size_t i = 0; candidates[i] != '\0'; ++i) {
+                    char cand = candidates[i];
+                    unsigned int index = drive_index(cand);
+                    pthread_mutex_lock(&card_state_lock);
+                    unsigned int state = card_worker_state[index];
+                    pthread_mutex_unlock(&card_state_lock);
+                    if (state != 0 || !drive_has_card(&fsys, cand)) continue;
+                    pilot_boot_trace("card_detected_fallback drive=%c round=%u",
+                                     cand, round);
+                    pthread_mutex_lock(&card_state_lock);
+                    if (card_worker_state[index] != 0) {
+                        pthread_mutex_unlock(&card_state_lock);
+                        continue;
+                    }
+                    card_worker_state[index] = 2;
+                    pthread_mutex_unlock(&card_state_lock);
+                    if (!pilot_fuse_begin(PILOT_CORE_FUSE_PATH, core_fp,
+                                          "PILOT_CORE", 1))
+                        return 0;
+                    struct pilot_mount_args args = {0, 0};
+                    pilot_runtime_mount_worker(args, fsys_mkdir, 0, cand);
+                    pilot_fuse_complete(PILOT_CORE_FUSE_PATH, core_fp);
+                    if (__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE))
+                        break;
+                }
+            }
+        }
+        pilot_safe_mode_unhook();
+        if (__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE)) {
+            /* Stay resident at 0% CPU to track hot-swap / WBI drive-letter changes. */
+            for (;;) {
+                char new_drive = 0;
+                if (pilot_fsys_mount_wait(&new_drive, 0u))
+                    pilot_handle_drive_switch(&fsys, new_drive);
+            }
+        }
+        return 0;
+    }
+#endif
     for (unsigned int round = 0; round < 300u; ++round) {
         if (__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE))
             return 0;
