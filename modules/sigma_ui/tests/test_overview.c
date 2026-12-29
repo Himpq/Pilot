@@ -89,7 +89,7 @@ static void test_scrolled_options(void)
 int main(void)
 {
     sigma_menu_init();
-    assert(g_live_page_count == 2);
+    assert(g_live_page_count == 3);
     g_menu.open = 1;
     roles[SIGMA_DIAL_ID_FRONT] = SIGMA_DIAL_ROLE_VALUE;
     roles[SIGMA_DIAL_ID_REAR] = SIGMA_DIAL_ROLE_NAV;
@@ -101,6 +101,8 @@ int main(void)
     touch(SIGMA_TOUCH_UP, 18, Q_LIVE_Y + 10);
     assert(g_menu.view == VIEW_LIVE_FULL && !g_menu.live_focus);
     assert(!strcmp(active_live_page()->id, "sd_bench"));
+    key(SIGMA_DIAL_REAR);
+    assert(!strcmp(active_live_page()->id, "module_mgr"));
     key(SIGMA_DIAL_REAR);
     assert(!strcmp(active_live_page()->id, "pilot_overview"));
     key(SIGMA_DIAL_WHEEL);
@@ -121,6 +123,7 @@ int main(void)
     touch(SIGMA_TOUCH_UP, button.x + 40, button.y + 4);
     assert(g_menu.control == 2);
     navigate_page(0, 0, 0, 0, 1);
+    navigate_page(1, 0, 0, 0, 0);
     navigate_page(1, 0, 0, 0, 0);
     assert(!g_menu.live_focus && page_controls() == &overview_controls);
     key(SIGMA_KEY_RIGHT);

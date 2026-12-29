@@ -85,12 +85,6 @@ static unsigned int g_fm_head;
 static unsigned int g_fm_tail;
 #endif
 
-#ifdef PILOT_ENABLE_BOOT_TIMING
-static uint64_t g_boot_log_append_calls;
-static uint64_t g_boot_log_append_us;
-static uint64_t g_boot_module_dir_calls;
-static uint64_t g_boot_module_dir_us;
-
 uint64_t pilot_boot_now_us(void)
 {
     if (!pilot_boot_t0_valid) return 0u;
@@ -101,6 +95,12 @@ uint64_t pilot_boot_now_us(void)
     int64_t total_us = sec * 1000000ll + nsec / 1000ll;
     return total_us > 0 ? (uint64_t)total_us : 0u;
 }
+
+#ifdef PILOT_ENABLE_BOOT_TIMING
+static uint64_t g_boot_log_append_calls;
+static uint64_t g_boot_log_append_us;
+static uint64_t g_boot_module_dir_calls;
+static uint64_t g_boot_module_dir_us;
 
 void pilot_boot_trace(const char *fmt, ...)
 {
