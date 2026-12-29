@@ -158,7 +158,7 @@ int pilot_internal_scan_meta(const char *so_path, char ver_out[32], int *is_inte
                 if (vp && ver_out) {
                     vp += 4;
                     size_t vl = 0;
-                    while (vp[vl] && vp[vl] != ';' && vp[vl] != ' ' && vl + 1u < 32u)
+                    while (vp[vl] && vp[vl] != ';' && vp[vl] != ' ' && vp[vl] != '@' && vl + 1u < 32u)
                         ++vl;
                     if (vl > 0) {
                         memcpy(ver_out, vp, vl);
@@ -172,7 +172,7 @@ int pilot_internal_scan_meta(const char *so_path, char ver_out[32], int *is_inte
                         char prev = (ip == cp + 5) ? ' ' : ip[-1];
                         char next = ip[10];
                         if ((prev == ' ' || prev == ';' || prev == ',' || prev == '=') &&
-                            (next == '\0' || next == ' ' || next == ';' || next == ',')) {
+                            (next == '\0' || next == ' ' || next == ';' || next == ',' || next == '@')) {
                             *is_internal_out = 1;
                         }
                     }

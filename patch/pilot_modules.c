@@ -25,6 +25,9 @@ struct pilot_loader_workspace {
     char seen[PILOT_MODULE_CATALOG_MAX][PILOT_MODULE_NAME_CAPACITY];
     char names[PILOT_MODULE_ACTIVE_MAX][PILOT_MODULE_NAME_CAPACITY];
     char staged_paths[PILOT_MODULE_ACTIVE_MAX][160];
+    char vers[PILOT_MODULE_ACTIVE_MAX][32];
+    uint8_t src_internal[PILOT_MODULE_ACTIVE_MAX];
+    uint8_t cap_internal[PILOT_MODULE_ACTIVE_MAX];
     uint32_t stage_ms[PILOT_MODULE_ACTIVE_MAX];
     uint32_t dlopen_ms[PILOT_MODULE_ACTIVE_MAX];
     uint32_t init_ms[PILOT_MODULE_ACTIVE_MAX];
@@ -550,6 +553,9 @@ void pilot_load_modules(void)
                     pilot_internal_verify_entry(&int_entries[i], int_path)) {
                     memcpy(ws->names[count], int_entries[i].name, strlen(int_entries[i].name) + 1u);
                     memcpy(ws->staged_paths[count], int_path, strlen(int_path) + 1u);
+                    snprintf(ws->vers[count], sizeof(ws->vers[count]), "%s", int_entries[i].ver);
+                    ws->src_internal[count] = 1u;
+                    ws->cap_internal[count] = 1u;
                     package_hash = package_hash_update(package_hash, &int_entries[i].hash,
                                                        sizeof(int_entries[i].hash));
                     ++count;
@@ -608,23 +614,53 @@ void pilot_load_modules(void)
             __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
             goto cleanup;
         }
+        struct pilot_internal_entry int_entries[PILOT_MODULE_ACTIVE_MAX];
+        size_t int_count = pilot_internal_is_disabled()
+            ? 0u
+            : pilot_internal_load_manifest(int_entries, PILOT_MODULE_ACTIVE_MAX);
+
         uint64_t t_stage_all0 = pilot_boot_now_us();
         for (size_t i = 0; i < count; ++i) {
             if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE))
                 goto cleanup;
 
             uint64_t t_st0 = pilot_boot_now_us();
+            size_t prev_staged_bytes = staged_total_bytes;
             PilotStatus stage_status = stage_module(ws->names[i], ws->staged_paths[i],
                                                     &staged_total_bytes,
                                                     &package_hash,
                                                     ws->stage_buf,
                                                     sizeof(ws->stage_buf));
+            size_t mod_size = staged_total_bytes - prev_staged_bytes;
             ws->stage_ms[i] = (uint32_t)((pilot_boot_now_us() - t_st0) / 1000u);
             if (stage_status != PILOT_STATUS_OK) {
                 module_log_named(ws->names[i], "Pilot module staging failed status=%d; remaining modules skipped",
                                  (int)stage_status);
                 __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
                 goto cleanup;
+            }
+
+            char sd_ver[32] = "0.0.0";
+            int can_int = 0;
+            (void)pilot_internal_scan_meta(ws->staged_paths[i], sd_ver, &can_int);
+            snprintf(ws->vers[i], sizeof(ws->vers[i]), "%s", sd_ver);
+            ws->cap_internal[i] = can_int ? 1u : 0u;
+
+            /* Prefer verified internal copy when not excluded and SD is same/older version. */
+            if (can_int && int_count > 0 && !pilot_internal_is_excluded(ws->names[i])) {
+                for (size_t k = 0; k < int_count; ++k) {
+                    if (strcmp(int_entries[k].name, ws->names[i]) != 0) continue;
+                    int cmp = pilot_internal_ver_cmp(sd_ver, int_entries[k].ver);
+                    char int_path[160];
+                    if (cmp <= 0 && pilot_internal_verify_entry(&int_entries[k], int_path)) {
+                        if (cmp < 0 || mod_size == int_entries[k].size) {
+                            memcpy(ws->staged_paths[i], int_path, strlen(int_path) + 1u);
+                            snprintf(ws->vers[i], sizeof(ws->vers[i]), "%s", int_entries[k].ver);
+                            ws->src_internal[i] = 1u;
+                        }
+                    }
+                    break;
+                }
             }
         }
         stage_all_ms = (pilot_boot_now_us() - t_stage_all0) / 1000u;
@@ -772,7 +808,8 @@ void pilot_load_modules(void)
         loaded_count = i + 1u;
 
         /* Sync verified internal=1 modules to /usr/lib/pilot/ after successful init. */
-        if (!loaded_from_internal_fallback && !pilot_internal_is_disabled()) {
+        if (!loaded_from_internal_fallback && !ws->src_internal[i] &&
+            !pilot_internal_is_disabled()) {
             char sync_msg[160];
             if (pilot_internal_sync_one(ws->names[i], ws->staged_paths[i], sync_msg) ||
                 sync_msg[0]) {
@@ -805,13 +842,16 @@ void pilot_load_modules(void)
                          (unsigned long long)load_all_ms,
                          (unsigned long long)(t_done_us / 1000u));
         if (n > 0 && (size_t)n < cap) pos = (size_t)n;
-        for (size_t i = 0; i < loaded_count && pos + 128u < cap; ++i) {
-            n = snprintf(tsv + pos, cap - pos, "%s\t%u\t%u\t%u\t%u\n",
+        for (size_t i = 0; i < loaded_count && pos + 160u < cap; ++i) {
+            n = snprintf(tsv + pos, cap - pos, "%s\t%u\t%u\t%u\t%u\t%s\t%u\t%s\n",
                          ws->names[i],
                          (unsigned)ws->stage_ms[i],
                          (unsigned)ws->dlopen_ms[i],
                          (unsigned)ws->init_ms[i],
-                         (unsigned)ws->total_ms[i]);
+                         (unsigned)ws->total_ms[i],
+                         ws->src_internal[i] ? "int" : "sd",
+                         (unsigned)ws->cap_internal[i],
+                         ws->vers[i][0] ? ws->vers[i] : "0.0.0");
             if (n > 0 && pos + (size_t)n < cap) pos += (size_t)n;
         }
         (void)mkdir("/tmp_wbshd/pilot", 0700);

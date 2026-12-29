@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -31,8 +32,14 @@
 #ifndef PILOT_EARLY_DEBUG_SO_PATH
 #define PILOT_EARLY_DEBUG_SO_PATH "/usr/lib/pilot/debug.so"
 #endif
-#ifndef PILOT_EARLY_DEBUG_FUSE_PATH
-#define PILOT_EARLY_DEBUG_FUSE_PATH "/tmp/pilot_early_debug.fuse"
+#ifndef PILOT_EARLY_DEBUG_REMOVE_PATH
+#define PILOT_EARLY_DEBUG_REMOVE_PATH "/usr/lib/pilot/debug.remove"
+#endif
+#ifndef PILOT_EARLY_DEBUG_DIR_PATH
+#define PILOT_EARLY_DEBUG_DIR_PATH "/usr/lib/pilot"
+#endif
+#ifndef PILOT_EARLY_DEBUG_REMOUNT_TARGET
+#define PILOT_EARLY_DEBUG_REMOUNT_TARGET "/usr"
 #endif
 #endif
 
@@ -665,23 +672,49 @@ static void pilot_fuse_complete(const char *fuse_path, uint64_t fp)
 #ifdef PILOT_ENABLE_EARLY_DEBUG
 static void pilot_run_early_debug(void)
 {
-    uint64_t fp = 0;
-    if (!pilot_file_fingerprint(PILOT_EARLY_DEBUG_SO_PATH, &fp))
+    if (access(PILOT_EARLY_DEBUG_SO_PATH, F_OK) != 0)
         return;
 
-    if (!pilot_fuse_begin(PILOT_EARLY_DEBUG_FUSE_PATH, fp,
-                          "PILOT_EARLY_DEBUG", 0))
-        return;
+    /* Unconditionally disarm on disk BEFORE dlopen():
+     * rename debug.so -> debug.remove, fsync directory, and verify debug.so
+     * is gone.  If disarm fails for any reason, refuse to dlopen(). */
+    int remounted = 0;
+    if (PILOT_EARLY_DEBUG_REMOUNT_TARGET[0] != '\0' &&
+        mount(0, PILOT_EARLY_DEBUG_REMOUNT_TARGET, 0, MS_REMOUNT, 0) == 0) {
+        remounted = 1;
+    }
 
-    pilot_runtime_log("PILOT_EARLY_DEBUG=loading\n");
-    void *handle = dlopen(PILOT_EARLY_DEBUG_SO_PATH, RTLD_NOW | RTLD_LOCAL);
+    int renamed = (rename(PILOT_EARLY_DEBUG_SO_PATH,
+                          PILOT_EARLY_DEBUG_REMOVE_PATH) == 0);
+    if (renamed) {
+        int dfd = open(PILOT_EARLY_DEBUG_DIR_PATH,
+                       O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dfd >= 0) {
+            (void)fsync(dfd);
+            (void)close(dfd);
+        }
+        sync();
+    }
+
+    int still_exists = (access(PILOT_EARLY_DEBUG_SO_PATH, F_OK) == 0);
+    if (remounted) {
+        (void)mount(0, PILOT_EARLY_DEBUG_REMOUNT_TARGET, 0,
+                    MS_REMOUNT | MS_RDONLY, 0);
+    }
+
+    if (!renamed || still_exists) {
+        pilot_runtime_log("PILOT_EARLY_DEBUG=disarm_failed_refusing_dlopen\n");
+        return;
+    }
+
+    pilot_runtime_log("PILOT_EARLY_DEBUG=disarmed_and_loading\n");
+    void *handle = dlopen(PILOT_EARLY_DEBUG_REMOVE_PATH, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char *err = dlerror();
         char msg[256];
         snprintf(msg, sizeof(msg), "PILOT_EARLY_DEBUG=dlopen_failed err=%s\n",
                  err ? err : "unknown");
         pilot_runtime_log(msg);
-        pilot_fuse_complete(PILOT_EARLY_DEBUG_FUSE_PATH, fp);
         return;
     }
 
@@ -693,7 +726,6 @@ static void pilot_run_early_debug(void)
     if (entry)
         entry();
 
-    pilot_fuse_complete(PILOT_EARLY_DEBUG_FUSE_PATH, fp);
     pilot_runtime_log("PILOT_EARLY_DEBUG=done\n");
 }
 #endif
