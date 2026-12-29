@@ -21,6 +21,7 @@
 #define PILOT_CPMEM_LOCK_PATH "/tmp/pilot_test_a7c2_cp_alloc.lock"
 #include "pilot_general_hook.h"
 #include "pilot_media_db.h"
+#include "pilot_appfw_state.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -79,6 +80,35 @@ static uint32_t rd_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Mock AP memory slots backing pilot_appfw_state.h readers. */
+static struct { uint32_t off; uint32_t val; } g_ap_slots[16];
+#define MOCK_APPFW_BASE 0x40000000u
+
+static PilotStatus mock_ap_read(uint64_t addr, void *out, size_t len)
+{
+    if (addr < MOCK_APPFW_BASE || len != sizeof(uint32_t) || !out)
+        return PILOT_STATUS_RANGE;
+    uint32_t off = (uint32_t)(addr - MOCK_APPFW_BASE);
+    uint32_t v = 0u;
+    for (size_t i = 0u; i < sizeof(g_ap_slots) / sizeof(g_ap_slots[0]); ++i) {
+        if (g_ap_slots[i].off == off) { v = g_ap_slots[i].val; break; }
+    }
+    memcpy(out, &v, sizeof(v));
+    return PILOT_STATUS_OK;
+}
+
+static void wr_ap_u32(uint32_t off, uint32_t v)
+{
+    for (size_t i = 0u; i < sizeof(g_ap_slots) / sizeof(g_ap_slots[0]); ++i) {
+        if (g_ap_slots[i].off == off || g_ap_slots[i].off == 0u) {
+            g_ap_slots[i].off = off;
+            g_ap_slots[i].val = v;
+            return;
+        }
+    }
+    assert(!"g_ap_slots overflow");
 }
 
 int main(void)
@@ -177,6 +207,56 @@ int main(void)
     assert(pilot_cpmem_encode_thumb2_branch(PILOT_STILL_SITE_THM_VA, entry_va, 1, br_thm) == 0);
 
     assert(pilot_cpmem_free(&api, code_va, PILOT_STILL_CP_CODE_TAG) == PILOT_STATUS_OK);
+
+    /* 7. Runtime state group (ap_appfw.state) offsets and reader semantics */
+    assert(PILOT_APPFW_SYSMODE_OFF == 0x07e5d428u);
+    assert(PILOT_APPFW_EXPOSURE_MODE_OFF == 0x07e825f0u);
+    assert(PILOT_APPFW_MOVIE_REC_STATE_OFF == 0x07e82b70u);
+    assert(PILOT_APPFW_MOVIE_REC_STATE2_OFF == 0x07e82b90u);
+    assert(PILOT_APPFW_MOVIE_REC_HAITA_OFF == 0x07e82bb0u);
+    assert(PILOT_APPFW_MOVIE_REC_STARTED_OFF == 0x07e82bd0u);
+    assert(PILOT_APPFW_AF_TRIG_AFON_OFF == 0x07e82100u);
+    assert(PILOT_APPFW_AF_TRIG_USER_OFF == 0x07e82120u);
+    assert(PILOT_TARGET_APPFW_PB_CUR_UID_OFF == 0x07e5d6d8u);
+    assert(PILOT_TARGET_APPFW_PB_PLAY_UID_OFF == 0x07e5177cu);
+
+    memset(g_ap_slots, 0, sizeof(g_ap_slots));
+    PilotApi ap_api;
+    memset(&ap_api, 0, sizeof(ap_api));
+    ap_api.memory_read = mock_ap_read;
+
+    /* sysmode: 2=REC_STILL idle still, 3=REC_MOVIE, 4=PLAY_STILL */
+    wr_ap_u32(PILOT_APPFW_SYSMODE_OFF, 2u);
+    wr_ap_u32(PILOT_APPFW_EXPOSURE_MODE_OFF, 2u);
+    wr_ap_u32(PILOT_APPFW_MOVIE_REC_HAITA_OFF, 2u); /* standby=2, mirrors A6700 idle 0/0/2/0 */
+    assert(pilot_appfw_read_sysmode(&ap_api, MOCK_APPFW_BASE) == 2u);
+    assert(pilot_appfw_is_still_shooting_idle(&ap_api, MOCK_APPFW_BASE) == 1);
+    assert(pilot_appfw_is_shooting_sysmode(&ap_api, MOCK_APPFW_BASE) == 1);
+    assert(pilot_appfw_is_movie_recording_active(&ap_api, MOCK_APPFW_BASE, NULL, NULL, NULL, NULL, NULL) == 0);
+
+    wr_ap_u32(PILOT_APPFW_SYSMODE_OFF, 3u);
+    wr_ap_u32(PILOT_APPFW_EXPOSURE_MODE_OFF, 14u); /* normal movie exposure mode (12..16) */
+    assert(pilot_appfw_is_movie_recording_active(&ap_api, MOCK_APPFW_BASE, NULL, NULL, NULL, NULL, NULL) == 1);
+
+    /* AF trigger held flags (tu==1 or ta==1) */
+    wr_ap_u32(PILOT_APPFW_AF_TRIG_USER_OFF, 1u);
+    wr_ap_u32(PILOT_APPFW_AF_TRIG_AFON_OFF, 0u);
+    uint32_t tu = 0u, ta = 0u;
+    assert(pilot_appfw_is_s1_or_afon_held(&ap_api, MOCK_APPFW_BASE, &tu, &ta) == 1 && tu == 1u && ta == 0u);
+    wr_ap_u32(PILOT_APPFW_AF_TRIG_USER_OFF, 0u);
+    wr_ap_u32(PILOT_APPFW_AF_TRIG_AFON_OFF, 1u);
+    assert(pilot_appfw_is_s1_or_afon_held(&ap_api, MOCK_APPFW_BASE, NULL, NULL) == 1);
+
+    /* playback sysmode == 4 and playback unique id (play preferred over cur when non-zero/non-0xffffffff) */
+    wr_ap_u32(PILOT_APPFW_SYSMODE_OFF, 4u);
+    wr_ap_u32(PILOT_TARGET_APPFW_PB_CUR_UID_OFF, 0x11112222u);
+    wr_ap_u32(PILOT_TARGET_APPFW_PB_PLAY_UID_OFF, 0x33334444u);
+    uint32_t cur = 0u, play = 0u;
+    assert(pilot_appfw_is_playback_sysmode(&ap_api, MOCK_APPFW_BASE) == 1);
+    assert(pilot_appfw_read_playback_unique_id(&ap_api, MOCK_APPFW_BASE, &cur, &play) == 0x33334444u);
+    assert(cur == 0x11112222u && play == 0x33334444u);
+    wr_ap_u32(PILOT_TARGET_APPFW_PB_PLAY_UID_OFF, 0u);
+    assert(pilot_appfw_read_playback_unique_id(&ap_api, MOCK_APPFW_BASE, NULL, NULL) == 0x11112222u);
 
     printf("test_target_a7c2_fw201: all assertions passed\n");
     return 0;

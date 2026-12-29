@@ -40,6 +40,18 @@
       "resume_tgt_off": "0x0267f518",
       "engine_state_off": "0x05bc35b0",
       "engine_mgr_ptr_off": "0x07e4dc68"
+    },
+    "state": {
+      "sysmode_off": "0x07e5d428",
+      "exposure_mode_off": "0x07e825f0",
+      "movie_rec_state_off": "0x07e82b70",
+      "movie_rec_state2_off": "0x07e82b90",
+      "movie_rec_haita_off": "0x07e82bb0",
+      "movie_rec_started_off": "0x07e82bd0",
+      "af_trig_afon_off": "0x07e82100",
+      "af_trig_user_off": "0x07e82120",
+      "pb_cur_uid_off": "0x07e5d6d8",
+      "pb_play_uid_off": "0x07e5177c"
     }
   }
 }
