@@ -197,6 +197,23 @@ PilotStatus pilot_module_log_set_buffered(const PilotModuleLogApi *log,
 PilotStatus pilot_module_log_flush(const PilotModuleLogApi *log);
 void pilot_module_log_flush_all(void);
 void pilot_log_trim_if_needed(void);
+struct pilot_internal_entry {
+    char name[65];
+    char ver[32];
+    size_t size;
+    uint64_t hash;
+};
+
+void pilot_internal_set_config(int disabled, const char *exclude_csv);
+int pilot_internal_is_disabled(void);
+int pilot_internal_is_excluded(const char *name);
+int pilot_internal_ver_cmp(const char *a, const char *b);
+int pilot_internal_scan_meta(const char *so_path, char ver_out[32], int *is_internal_out);
+size_t pilot_internal_load_manifest(struct pilot_internal_entry *entries, size_t max_entries);
+int pilot_internal_verify_entry(const struct pilot_internal_entry *e, char path_out[160]);
+void pilot_internal_clear_all(void);
+int pilot_internal_sync_one(const char *name, const char *staged_so_path, char log_out[160]);
+
 void pilot_load_modules(void);
 void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
                                 pilot_mkdir_fn mkdir_path,

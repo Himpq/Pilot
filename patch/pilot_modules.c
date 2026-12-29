@@ -516,6 +516,16 @@ void pilot_load_modules(void)
     if (!pilot_log_is_global_sync())
         pilot_log_set_buffered(1);
 
+    if (pilot_internal_is_disabled())
+        pilot_internal_clear_all();
+
+    int loaded_from_internal_fallback = 0;
+    size_t count = 0;
+    uint64_t package_hash = PILOT_FNV64_OFFSET;
+    size_t staged_total_bytes = 0;
+    uint64_t t_mount_us = pilot_boot_now_us();
+    uint64_t stage_all_ms = 0;
+
     size_t manifest_length = 0;
     int not_found = 0;
     uint64_t t_man0 = pilot_boot_now_us();
@@ -531,74 +541,100 @@ void pilot_load_modules(void)
                      (unsigned long long)(man_us / 1000u),
                      (unsigned long long)(man_us % 1000u));
     if (read_status != PILOT_STATUS_OK) {
-        if (not_found) {
-            module_log("Pilot modules.json not found; no modules loaded");
-            if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
-                                        PILOT_FNV64_OFFSET) != PILOT_STATUS_OK)
-                module_log("Pilot module fuse completion record failed");
-            goto cleanup;
+        if (not_found && !pilot_internal_is_disabled()) {
+            struct pilot_internal_entry int_entries[PILOT_MODULE_ACTIVE_MAX];
+            size_t int_count = pilot_internal_load_manifest(int_entries, PILOT_MODULE_ACTIVE_MAX);
+            for (size_t i = 0; i < int_count && count < PILOT_MODULE_ACTIVE_MAX; ++i) {
+                char int_path[160];
+                if (!pilot_internal_is_excluded(int_entries[i].name) &&
+                    pilot_internal_verify_entry(&int_entries[i], int_path)) {
+                    memcpy(ws->names[count], int_entries[i].name, strlen(int_entries[i].name) + 1u);
+                    memcpy(ws->staged_paths[count], int_path, strlen(int_path) + 1u);
+                    package_hash = package_hash_update(package_hash, &int_entries[i].hash,
+                                                       sizeof(int_entries[i].hash));
+                    ++count;
+                }
+            }
+            if (count > 0) {
+                loaded_from_internal_fallback = 1;
+                char message[128];
+                int length = snprintf(message, sizeof(message),
+                                      "Pilot modules.json not found; using internal modules count=%zu",
+                                      count);
+                if (length > 0 && (size_t)length < sizeof(message))
+                    module_log(message);
+            }
         }
-        __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        goto cleanup;
-    }
-    ws->manifest[manifest_length] = '\0';
-
-    size_t count = 0;
-    if (!parse_modules_json(ws->manifest, manifest_length, ws, &count)) {
-        module_log("Pilot modules.json rejected; optional features disabled");
-        __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        goto cleanup;
-    }
-    {
-        char message[128];
-        int length = snprintf(message, sizeof(message),
-                              "Pilot modules.json loaded count=%zu", count);
-        if (length > 0 && (size_t)length < sizeof(message))
-            module_log(message);
-    }
-
-    uint64_t package_hash = package_hash_update(PILOT_FNV64_OFFSET,
-                                               ws->manifest, manifest_length);
-    if (count == 0) {
-        if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
-                                    package_hash) != PILOT_STATUS_OK)
-            module_log("Pilot module fuse completion record failed");
-        goto cleanup;
-    }
-
-    if (!ensure_stage_directory()) {
-        log_system_error("stage directory", PILOT_MODULE_STAGE_DIR, errno);
-        __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-        goto cleanup;
-    }
-    size_t staged_total_bytes = 0;
-    uint64_t t_mount_us = pilot_boot_now_us();
-    uint64_t t_stage_all0 = t_mount_us;
-    for (size_t i = 0; i < count; ++i) {
-        if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE))
-            goto cleanup;
-
-        uint64_t t_st0 = pilot_boot_now_us();
-        PilotStatus stage_status = stage_module(ws->names[i], ws->staged_paths[i],
-                                                &staged_total_bytes,
-                                                &package_hash,
-                                                ws->stage_buf,
-                                                sizeof(ws->stage_buf));
-        ws->stage_ms[i] = (uint32_t)((pilot_boot_now_us() - t_st0) / 1000u);
-        if (stage_status != PILOT_STATUS_OK) {
-            module_log_named(ws->names[i], "Pilot module staging failed status=%d; remaining modules skipped",
-                             (int)stage_status);
+        if (!loaded_from_internal_fallback) {
+            if (not_found) {
+                module_log("Pilot modules.json not found; no modules loaded");
+                if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
+                                            PILOT_FNV64_OFFSET) != PILOT_STATUS_OK)
+                    module_log("Pilot module fuse completion record failed");
+                goto cleanup;
+            }
             __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
             goto cleanup;
         }
     }
-    uint64_t stage_all_ms = (pilot_boot_now_us() - t_stage_all0) / 1000u;
-    {
-        uint64_t dt = pilot_boot_now_us() - t_stage_all0;
-        pilot_boot_trace("stage_all_done count=%zu total_bytes=%zu dt_ms=%llu.%03llu",
-                         count, staged_total_bytes,
-                         (unsigned long long)(dt / 1000u),
-                         (unsigned long long)(dt % 1000u));
+
+    if (!loaded_from_internal_fallback) {
+        ws->manifest[manifest_length] = '\0';
+
+        if (!parse_modules_json(ws->manifest, manifest_length, ws, &count)) {
+            module_log("Pilot modules.json rejected; optional features disabled");
+            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
+            goto cleanup;
+        }
+        {
+            char message[128];
+            int length = snprintf(message, sizeof(message),
+                                  "Pilot modules.json loaded count=%zu", count);
+            if (length > 0 && (size_t)length < sizeof(message))
+                module_log(message);
+        }
+
+        package_hash = package_hash_update(PILOT_FNV64_OFFSET,
+                                           ws->manifest, manifest_length);
+        if (count == 0) {
+            if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
+                                        package_hash) != PILOT_STATUS_OK)
+                module_log("Pilot module fuse completion record failed");
+            goto cleanup;
+        }
+
+        if (!ensure_stage_directory()) {
+            log_system_error("stage directory", PILOT_MODULE_STAGE_DIR, errno);
+            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
+            goto cleanup;
+        }
+        uint64_t t_stage_all0 = pilot_boot_now_us();
+        for (size_t i = 0; i < count; ++i) {
+            if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE))
+                goto cleanup;
+
+            uint64_t t_st0 = pilot_boot_now_us();
+            PilotStatus stage_status = stage_module(ws->names[i], ws->staged_paths[i],
+                                                    &staged_total_bytes,
+                                                    &package_hash,
+                                                    ws->stage_buf,
+                                                    sizeof(ws->stage_buf));
+            ws->stage_ms[i] = (uint32_t)((pilot_boot_now_us() - t_st0) / 1000u);
+            if (stage_status != PILOT_STATUS_OK) {
+                module_log_named(ws->names[i], "Pilot module staging failed status=%d; remaining modules skipped",
+                                 (int)stage_status);
+                __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
+                goto cleanup;
+            }
+        }
+        stage_all_ms = (pilot_boot_now_us() - t_stage_all0) / 1000u;
+        {
+            uint64_t dt = pilot_boot_now_us() - t_stage_all0;
+            pilot_boot_trace("stage_all_done count=%zu total_bytes=%zu dt_ms=%llu.%03llu",
+                             count, staged_total_bytes,
+                             (unsigned long long)(dt / 1000u),
+                             (unsigned long long)(dt % 1000u));
+        }
     }
 
     enum pilot_fuse_state previous_state = PILOT_FUSE_STATE_INVALID;
@@ -734,6 +770,15 @@ void pilot_load_modules(void)
         ws->init_ms[i] = (uint32_t)(init_us / 1000u);
         ws->total_ms[i] = (uint32_t)(tot_us / 1000u);
         loaded_count = i + 1u;
+
+        /* Sync verified internal=1 modules to /usr/lib/pilot/ after successful init. */
+        if (!loaded_from_internal_fallback && !pilot_internal_is_disabled()) {
+            char sync_msg[160];
+            if (pilot_internal_sync_one(ws->names[i], ws->staged_paths[i], sync_msg) ||
+                sync_msg[0]) {
+                module_log(sync_msg);
+            }
+        }
         pilot_boot_trace("mod_load name=%s total_ms=%llu.%03llu dlopen_ms=%llu.%03llu dir_ms=%llu.%03llu init_ms=%llu.%03llu",
                          ws->names[i],
                          (unsigned long long)(tot_us / 1000u),

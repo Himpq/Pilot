@@ -338,8 +338,7 @@ void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
                 sync_log = 1;
             }
         }
-        if (!sync_log &&
-            snprintf(conf_path, sizeof(conf_path), "%c:/pilot/pilot.conf",
+        if (snprintf(conf_path, sizeof(conf_path), "%c:/pilot/pilot.conf",
                      drive_letter) > 0) {
             char conf_buf[512];
             size_t conf_len = 0;
@@ -352,9 +351,21 @@ void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
                 while (p && *p) {
                     const char *nl = strchr(p, '\n');
                     size_t llen = nl ? (size_t)(nl - p) : strlen(p);
-                    if (llen >= 10 && memcmp(p, "sync_log=", 9) == 0) {
+                    while (llen > 0 && (p[llen - 1u] == '\r' || p[llen - 1u] == ' ' || p[llen - 1u] == '\t'))
+                        --llen;
+                    if (!sync_log && llen >= 10 && memcmp(p, "sync_log=", 9) == 0) {
                         if (p[9] == '1') sync_log = 1;
                         else if (p[9] == '0') sync_log = 0;
+                    } else if (llen >= 12 && memcmp(p, "no_internal=", 12) == 0) {
+                        char val[256];
+                        size_t vlen = llen - 12u;
+                        if (vlen >= sizeof(val)) vlen = sizeof(val) - 1u;
+                        memcpy(val, p + 12, vlen);
+                        val[vlen] = '\0';
+                        if (strcmp(val, "false") == 0)
+                            pilot_internal_set_config(1, 0);
+                        else
+                            pilot_internal_set_config(0, val);
                     }
                     p = nl ? nl + 1 : 0;
                 }
