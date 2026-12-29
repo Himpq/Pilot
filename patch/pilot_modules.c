@@ -665,11 +665,9 @@ void pilot_load_modules(void)
         uint64_t dl_us = pilot_boot_now_us() - t_dl0;
         if (!handle) {
             const char *error = dlerror();
-            module_log_named(ws->names[i], "Pilot module dlopen failed error=%s",
+            module_log_named(ws->names[i], "Pilot module dlopen failed error=%s; skipped",
                              error ? error : "unknown");
-            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            traversal_complete = 0;
-            break;
+            continue;
         }
         g_pilot.module_handles[g_pilot.module_count++] = handle;
 
@@ -689,10 +687,8 @@ void pilot_load_modules(void)
         if (symbol && sizeof(init) == sizeof(symbol))
             memcpy(&init, &symbol, sizeof(init));
         if (!init) {
-            module_log_named(ws->names[i], "Pilot module init symbol missing; remaining modules skipped");
-            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            traversal_complete = 0;
-            break;
+            module_log_named(ws->names[i], "Pilot module init symbol missing; skipped");
+            continue;
         }
 
         char data_name[PILOT_MODULE_NAME_CAPACITY];
@@ -701,11 +697,9 @@ void pilot_load_modules(void)
             ? pilot_api_for_module(data_name, &module_api)
             : PILOT_STATUS_INVALID_ARGUMENT;
         if (api_status != PILOT_STATUS_OK || !module_api) {
-            module_log_named(ws->names[i], "Pilot module API binding failed status=%d",
+            module_log_named(ws->names[i], "Pilot module API binding failed status=%d; skipped",
                              (int)api_status);
-            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            traversal_complete = 0;
-            break;
+            continue;
         }
 
         /* Create <drive>:/pilot/modules/<stem>/ eagerly, so a module that
@@ -728,11 +722,9 @@ void pilot_load_modules(void)
         PilotStatus init_status = init(module_api);
         uint64_t init_us = pilot_boot_now_us() - t_init0;
         if (init_status != PILOT_STATUS_OK) {
-            module_log_named(ws->names[i], "Pilot module initialization failed status=%d; remaining modules skipped",
+            module_log_named(ws->names[i], "Pilot module initialization failed status=%d; skipped",
                              (int)init_status);
-            __atomic_store_n(&g_pilot.optional_features_enabled, 0, __ATOMIC_RELEASE);
-            traversal_complete = 0;
-            break;
+            continue;
         }
 
         module_log_named(ws->names[i], "Pilot module initialized index=%zu/%zu status=0",
