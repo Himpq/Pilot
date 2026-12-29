@@ -25,8 +25,11 @@
 #define PILOT_FSYS_OPEN_READ 1
 #define PILOT_FSYS_OPEN_WRITE 2
 #define PILOT_FSYS_OPEN_CREATE 0xE
+#define PILOT_FSYS_SEEK_SET 0
 #define PILOT_FSYS_SEEK_END 2
 #define PILOT_LOG_BUF_CAPACITY 8192u
+#define PILOT_LOG_TRIM_THRESHOLD (1024u * 1024u) /* 1 MiB */
+#define PILOT_LOG_TRIM_KEEP      (64u * 1024u)   /* keep last 64 KiB */
 
 static char g_log_buf[PILOT_LOG_BUF_CAPACITY];
 static size_t g_log_buf_used;
@@ -523,6 +526,69 @@ PilotStatus pilot_fuse_append_state(enum pilot_fuse_state state,
     /* Keep the fuse transitions visible alongside the ordinary Pilot log. */
     (void)pilot_log_append(visible_line, (size_t)visible_length, 0);
     return PILOT_STATUS_OK;
+}
+
+void pilot_log_trim_if_needed(void)
+{
+    struct pilot_fsys_api *api = &g_pilot.fsys;
+    if (!g_pilot.log_path[0] || !api->open_file || !api->read_file ||
+        !api->write_file || !api->seek_file || !api->flush_file ||
+        !api->close_file)
+        return;
+
+    pthread_mutex_lock(&g_pilot.log_lock);
+
+    void *handle = 0;
+    int status = api->open_file(g_pilot.log_path, &handle, PILOT_FSYS_OPEN_READ);
+    if (status != 0 || !handle) {
+        (void)pilot_fsys_is_not_found(api, status);
+        pthread_mutex_unlock(&g_pilot.log_lock);
+        return;
+    }
+
+    int64_t file_size = 0;
+    status = api->seek_file(handle, 0, PILOT_FSYS_SEEK_END, &file_size);
+    if (status != 0 || file_size <= (int64_t)PILOT_LOG_TRIM_THRESHOLD) {
+        (void)api->close_file(handle);
+        pthread_mutex_unlock(&g_pilot.log_lock);
+        return;
+    }
+
+    int64_t start_off = file_size - (int64_t)PILOT_LOG_TRIM_KEEP;
+    if (start_off < 0) start_off = 0;
+    int64_t seek_pos = 0;
+    status = api->seek_file(handle, start_off, PILOT_FSYS_SEEK_SET, &seek_pos);
+    char *tail = (status == 0) ? (char *)malloc(PILOT_LOG_TRIM_KEEP) : 0;
+    size_t read_total = 0;
+    if (tail) {
+        while (read_total < PILOT_LOG_TRIM_KEEP) {
+            int n = api->read_file(handle, tail + read_total,
+                                   PILOT_LOG_TRIM_KEEP - read_total);
+            if (n <= 0) break;
+            read_total += (size_t)n;
+        }
+    }
+    (void)api->close_file(handle);
+
+    if (tail && read_total > 0) {
+        size_t skip = 0;
+        if (start_off > 0) {
+            const char *nl = memchr(tail, '\n', read_total);
+            if (nl && (size_t)(nl - tail) + 1u < read_total)
+                skip = (size_t)(nl - tail) + 1u;
+        }
+
+        static const char banner[] = "[Pilot log trimmed to last 64 KiB]\n";
+        void *out = 0;
+        if (api->open_file(g_pilot.log_path, &out, PILOT_FSYS_OPEN_CREATE) == 0 && out) {
+            (void)write_all(api, out, banner, sizeof(banner) - 1u);
+            (void)write_all(api, out, tail + skip, read_total - skip);
+            (void)api->close_file(out);
+        }
+    }
+    free(tail);
+
+    pthread_mutex_unlock(&g_pilot.log_lock);
 }
 
 static PilotStatus log_write_direct_locked(const char *data, size_t length)
