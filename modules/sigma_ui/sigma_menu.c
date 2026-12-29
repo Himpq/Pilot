@@ -1953,6 +1953,22 @@ static void handle_touch_event(const SigmaInputEvent *ev, int *should_close)
         g_menu.pressed_row = -1;
         g_menu.pressed = touch_target(tx, ty);
         if (g_menu.pressed.w) g_menu.dirty = 1;
+        if (g_menu.view == VIEW_LIVE_FULL && g_menu.touch_zone == ZONE_LIVE_VP &&
+            !page_controls() &&
+            g_menu.live_idx >= 0 && g_menu.live_idx < g_live_page_count &&
+            g_live_pages_v2[g_menu.live_idx].on_event) {
+            SigmaUiEvent sev = {
+                .struct_size = sizeof(SigmaUiEvent),
+                .action      = SIGMA_UI_ACT_TOUCH_DOWN,
+                .delta       = 1,
+                .x           = tx,
+                .y           = ty,
+                .ts_ms       = ev->ts_ms,
+            };
+            if (g_live_pages_v2[g_menu.live_idx].on_event(
+                    &sev, g_live_pages_v2[g_menu.live_idx].user))
+                g_menu.dirty = 1;
+        }
         return;
     }
 
@@ -2021,8 +2037,23 @@ static void handle_touch_event(const SigmaInputEvent *ev, int *should_close)
         g_menu.touch_active  = 0;
         g_menu.touch_dragged = 0;
         g_menu.touch_zone    = ZONE_NONE;
-        if (was_drag)
+        if (was_drag) {
+            if (g_menu.view == VIEW_LIVE_FULL && !page_controls() &&
+                g_menu.live_idx >= 0 && g_menu.live_idx < g_live_page_count &&
+                g_live_pages_v2[g_menu.live_idx].on_event) {
+                SigmaUiEvent sev = {
+                    .struct_size = sizeof(SigmaUiEvent),
+                    .action      = SIGMA_UI_ACT_TOUCH_UP,
+                    .delta       = 0, /* drag ended: clear hover, do not activate */
+                    .x           = tx,
+                    .y           = ty,
+                    .ts_ms       = ev->ts_ms,
+                };
+                (void)g_live_pages_v2[g_menu.live_idx].on_event(
+                    &sev, g_live_pages_v2[g_menu.live_idx].user);
+            }
             return;
+        }
         if (!g_menu.pressed.w) {
             g_menu.touch_zone = g_menu.view == VIEW_QUICK_PILOT
                 ? quick_touch_zone_at(tx, ty) : ZONE_NONE;
