@@ -196,6 +196,7 @@ PilotStatus pilot_module_log_set_buffered(const PilotModuleLogApi *log,
                                           int enabled);
 PilotStatus pilot_module_log_flush(const PilotModuleLogApi *log);
 void pilot_module_log_flush_all(void);
+void pilot_log_trim_if_needed(void);
 void pilot_load_modules(void);
 void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
                                 pilot_mkdir_fn mkdir_path,

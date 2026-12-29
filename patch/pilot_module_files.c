@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PILOT_MODULE_FILE_NAME_CAPACITY 128u
-#define PILOT_MODULE_FILE_PATH_CAPACITY 256u
+#define PILOT_MODULE_FILE_NAME_CAPACITY 160u
+#define PILOT_MODULE_FILE_PATH_CAPACITY 288u
 #define PILOT_FSYS_OPEN_WRITE 2
 #define PILOT_FSYS_SEEK_END 2
 #define PILOT_MLOG_BUF_CAPACITY 2048u
@@ -278,15 +278,12 @@ PilotStatus pilot_module_log_print(const PilotModuleLogApi *log,
     return pilot_module_log_print_ex(log, PILOT_LOG_INFO, 0u, message);
 }
 
-static int valid_file_name(const char *name)
+static int valid_path_segment(const char *seg, size_t len)
 {
-    if (!name || !*name || name[0] == '.') return 0;
-    size_t length = strlen(name);
-    if (length >= PILOT_MODULE_FILE_NAME_CAPACITY || strstr(name, ".."))
-        return 0;
-
-    for (size_t i = 0; i < length; ++i) {
-        unsigned char ch = (unsigned char)name[i];
+    if (!seg || len == 0 || seg[0] == '.') return 0;
+    if (len == 2 && seg[0] == '.' && seg[1] == '.') return 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char ch = (unsigned char)seg[i];
         if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
               (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' ||
               ch == '.'))
@@ -295,11 +292,79 @@ static int valid_file_name(const char *name)
     return 1;
 }
 
-static PilotStatus module_file_path(const char *module_name,
-                                   const char *file_name,
-                                   char path[PILOT_MODULE_FILE_PATH_CAPACITY])
+static int valid_rel_subpath(const char *name)
 {
-    if (!valid_file_name(file_name)) return PILOT_STATUS_INVALID_ARGUMENT;
+    if (!name || !*name || name[0] == '/') return 0;
+    size_t length = strlen(name);
+    if (length >= PILOT_MODULE_FILE_NAME_CAPACITY || name[length - 1u] == '/')
+        return 0;
+
+    const char *p = name;
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t seg_len = slash ? (size_t)(slash - p) : strlen(p);
+        if (!valid_path_segment(p, seg_len))
+            return 0;
+        if (!slash) break;
+        p = slash + 1;
+    }
+    return 1;
+}
+
+static void ensure_parent_dirs(const char *full_path)
+{
+    if (!full_path || !g_pilot.mkdir_path) return;
+    /* Expect "<drive>:/..." */
+    if (!full_path[0] || full_path[1] != ':' || full_path[2] != '/')
+        return;
+
+    char dir_buf[PILOT_MODULE_FILE_PATH_CAPACITY];
+    size_t total = strlen(full_path);
+    if (total >= sizeof(dir_buf)) return;
+    memcpy(dir_buf, full_path, total + 1u);
+
+    for (size_t i = 3u; i < total; ++i) {
+        if (dir_buf[i] == '/') {
+            dir_buf[i] = '\0';
+            (void)g_pilot.mkdir_path(dir_buf);
+            dir_buf[i] = '/';
+        }
+    }
+}
+
+static PilotStatus module_file_path(const char *module_name,
+                                    const char *file_name,
+                                    int for_write,
+                                    char path[PILOT_MODULE_FILE_PATH_CAPACITY])
+{
+    if (!file_name || !*file_name) return PILOT_STATUS_INVALID_ARGUMENT;
+
+    if (file_name[0] == '/') {
+        /* Root-relative SD path ("/pilot/...", "/DCIM/..."):
+         * - Reads are allowed anywhere on the mounted SD card (no '..').
+         * - Writes/appends are restricted to "/pilot/shared/<subpath>". */
+        char drive = g_pilot.drive_letter;
+        if (!drive) return PILOT_STATUS_DISABLED;
+        if (for_write) {
+            static const char shared_prefix[] = "/pilot/shared/";
+            const size_t prefix_len = sizeof(shared_prefix) - 1u;
+            if (strncmp(file_name, shared_prefix, prefix_len) != 0 ||
+                !valid_rel_subpath(file_name + prefix_len))
+                return PILOT_STATUS_INVALID_ARGUMENT;
+        } else {
+            if (!valid_rel_subpath(file_name + 1))
+                return PILOT_STATUS_INVALID_ARGUMENT;
+        }
+        int length = snprintf(path, PILOT_MODULE_FILE_PATH_CAPACITY, "%c:%s",
+                              drive, file_name);
+        if (length <= 0 || (size_t)length >= PILOT_MODULE_FILE_PATH_CAPACITY)
+            return PILOT_STATUS_RANGE;
+        if (for_write)
+            ensure_parent_dirs(path);
+        return PILOT_STATUS_OK;
+    }
+
+    if (!valid_rel_subpath(file_name)) return PILOT_STATUS_INVALID_ARGUMENT;
 
     char module_dir[128];
     PilotStatus status = pilot_get_module_dir_impl(module_name, module_dir,
@@ -311,6 +376,8 @@ static PilotStatus module_file_path(const char *module_name,
     if (length <= 0 ||
         (size_t)length >= PILOT_MODULE_FILE_PATH_CAPACITY)
         return PILOT_STATUS_RANGE;
+    if (for_write && strchr(file_name, '/') != 0)
+        ensure_parent_dirs(path);
     return PILOT_STATUS_OK;
 }
 
@@ -374,7 +441,7 @@ PilotStatus pilot_module_file_read_impl(const char *module_name,
         (void)mlog_flush_module(module_name);
 
     char path[PILOT_MODULE_FILE_PATH_CAPACITY];
-    PilotStatus result = module_file_path(module_name, file_name, path);
+    PilotStatus result = module_file_path(module_name, file_name, 0, path);
     if (result != PILOT_STATUS_OK) return result;
 
     int not_found = 0;
@@ -402,7 +469,7 @@ PilotStatus pilot_module_file_write_impl(const char *module_name,
         (void)mlog_flush_module(module_name);
 
     char path[PILOT_MODULE_FILE_PATH_CAPACITY];
-    PilotStatus result = module_file_path(module_name, file_name, path);
+    PilotStatus result = module_file_path(module_name, file_name, 1, path);
     if (result != PILOT_STATUS_OK) return result;
 
     static const char empty_file = '\0';
@@ -429,7 +496,7 @@ PilotStatus pilot_module_file_append_impl(const char *module_name,
     if (!file_api_ready()) return PILOT_STATUS_UNSUPPORTED;
 
     char path[PILOT_MODULE_FILE_PATH_CAPACITY];
-    PilotStatus result = module_file_path(module_name, file_name, path);
+    PilotStatus result = module_file_path(module_name, file_name, 1, path);
     if (result != PILOT_STATUS_OK) return result;
     if (!length) return PILOT_STATUS_OK;
 

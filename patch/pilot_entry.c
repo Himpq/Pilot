@@ -387,6 +387,7 @@ void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
     }
 
     PilotStatus log_status = PILOT_STATUS_IO;
+    pilot_log_trim_if_needed();
     uint64_t t_log_start = pilot_boot_now_us();
     const struct timespec retry_delay = {0, PILOT_MOUNT_RETRY_NS};
     for (unsigned int attempt = 0; attempt < PILOT_MOUNT_RETRY_COUNT;
@@ -733,7 +734,7 @@ static int pilot_safe_mode_rcv_hook(unsigned int queue,
         g_sm_msg_size(*message) == 32u) {
         uint32_t w[4];
         memcpy(w, *message, sizeof(w));
-        if (w[0] == PILOT_SM_KEY_DOWN && w[2] == 1u && w[3] == 1u) {
+        if (w[0] == PILOT_SM_KEY_DOWN && w[2] == 1u) {
             unsigned int cnt =
                 __atomic_add_fetch(&g_sm_down_hold_count, 1u, __ATOMIC_ACQ_REL);
             if (cnt >= PILOT_SM_HOLD_THRESHOLD)
