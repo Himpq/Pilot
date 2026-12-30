@@ -16,7 +16,12 @@ cp_receiver_hook:
     b.w     orig_zero_cmd
 .Lpatch:
     mov     r0, r6
-    bl      osal_msg_size
+    @ A direct BL to the absolute linker symbol can interwork to ARM.
+    @ Keep the verified four-byte call site and the Thumb bit in the literal.
+    .global fx30_size_call
+fx30_size_call:
+    ldr     r3, [pc, #0x254]  @ aligned PC + 0x254 = handler + 0x268
+    blx     r3
     mov     r1, r0
     mov     r0, r6
     bl      cp_patch_apply

@@ -1,0 +1,13 @@
+{
+  "name": "burst",
+  "description": "FX30 continuous-drive speed submenu exposure, runtime-patched at load",
+  "version": "0.1.0",
+  "abi": 2,
+  "devices": [
+    "fx30"
+  ],
+  "modules": [
+    "pilot_burst.so"
+  ],
+  "requires": []
+}

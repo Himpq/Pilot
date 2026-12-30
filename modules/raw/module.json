@@ -1,0 +1,13 @@
+{
+  "name": "raw",
+  "description": "FX30 RAW File Type menu (Uncompressed/Lossless/Compressed) exposure, native 0x387 slot with ADC14 monitoring or opt-in paired selector sync",
+  "version": "0.2.0",
+  "abi": 2,
+  "devices": [
+    "fx30"
+  ],
+  "modules": [
+    "pilot_raw.so"
+  ],
+  "requires": []
+}

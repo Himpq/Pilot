@@ -1,0 +1,13 @@
+{
+  "name": "Fan Control",
+  "description": "Still Fan On/Off; leaves Sony Fan Control unchanged",
+  "version": "0.2.0-test.1",
+  "abi": 2,
+  "devices": [
+    "fx30"
+  ],
+  "modules": [
+    "pilot_fan.so"
+  ],
+  "requires": []
+}

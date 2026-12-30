@@ -2,7 +2,9 @@
 
 Extension modules for the Pilot framework. Each folder contains one module: sources, a build script, and, where available, a `module.json` describing it (name, description, version, ABI, devices, provided `.so` files, and load-order requirements).
 
-Compatibility: module ABI 2, Sony ILCE-6700 firmware 2.00. Install by copying the `.so` files to `/pilot/` on the SD card and listing them in `/pilot/modules.json` — required modules must appear **before** the modules that depend on them. See [docs/USAGE.md](../docs/USAGE.md); per-module details in each folder's README (中文).
+For the Sony ILME-FX30 6.01 RAW + ADC14, Fan and Burst modules, see [FX30 builds and limitations](../targets/fx30/README.md).
+
+Compatibility for the release table below: module ABI 2, Sony ILCE-6700 firmware 2.00. Install by copying the `.so` files to `/pilot/` on the SD card and listing them in `/pilot/modules.json` — required modules must appear **before** the modules that depend on them. See [docs/USAGE.md](../docs/USAGE.md); per-module details in each folder's README (中文).
 
 | Module | Provides | Description | Version | Requires | Release |
 |---|---|---|---|---|---|
