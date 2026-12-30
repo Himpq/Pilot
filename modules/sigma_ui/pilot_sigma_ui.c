@@ -29,7 +29,11 @@ typedef struct {
     int trigger;
     int dial_front;
     int dial_rear;
+#if SIGMA_DIAL_COUNT >= 4
+    int dial_rear_r;
+#endif
     int dial_wheel;
+    int pb_trigger;
 } SigmaConfig;
 
 static const PilotConfigInt k_sigma_cfg_fields[] = {
@@ -39,7 +43,11 @@ static const PilotConfigInt k_sigma_cfg_fields[] = {
     { "trigger",    offsetof(SigmaConfig, trigger),    SIGMA_TRIG_FN_HOLD,    0, SIGMA_TRIG_COUNT - 1 },
     { "dial_front", offsetof(SigmaConfig, dial_front), SIGMA_DIAL_ROLE_VALUE, 0, SIGMA_DIAL_ROLE_COUNT - 1 },
     { "dial_rear",  offsetof(SigmaConfig, dial_rear),  SIGMA_DIAL_ROLE_NAV,   0, SIGMA_DIAL_ROLE_COUNT - 1 },
+#if SIGMA_DIAL_COUNT >= 4
+    { "dial_rear_r",offsetof(SigmaConfig, dial_rear_r),SIGMA_DIAL_ROLE_NAV,   0, SIGMA_DIAL_ROLE_COUNT - 1 },
+#endif
     { "dial_wheel", offsetof(SigmaConfig, dial_wheel), SIGMA_DIAL_ROLE_NAV,   0, SIGMA_DIAL_ROLE_COUNT - 1 },
+    { "pb_trigger", offsetof(SigmaConfig, pb_trigger), SIGMA_DEFAULT_PB_TRIGGER, 0, 2 },
 };
 
 static const PilotConfigSchema k_sigma_cfg_schema = {
@@ -56,7 +64,12 @@ static pthread_mutex_t g_cfg_lock  = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static SigmaConfig     g_cfg = {
     SIGMA_MODE_MENU, 0, 0, SIGMA_TRIG_FN_HOLD,
-    SIGMA_DIAL_ROLE_VALUE, SIGMA_DIAL_ROLE_NAV, SIGMA_DIAL_ROLE_NAV
+    SIGMA_DIAL_ROLE_VALUE, SIGMA_DIAL_ROLE_NAV,
+#if SIGMA_DIAL_COUNT >= 4
+    SIGMA_DIAL_ROLE_NAV,
+#endif
+    SIGMA_DIAL_ROLE_NAV,
+    SIGMA_DEFAULT_PB_TRIGGER
 };
 
 static void mlogf(const char *fmt, ...)
@@ -90,7 +103,11 @@ static void sigma_load_config(void)
         return;
     SigmaConfig loaded = {
         SIGMA_MODE_MENU, 0, 0, SIGMA_TRIG_FN_HOLD,
-        SIGMA_DIAL_ROLE_VALUE, SIGMA_DIAL_ROLE_NAV, SIGMA_DIAL_ROLE_NAV
+        SIGMA_DIAL_ROLE_VALUE, SIGMA_DIAL_ROLE_NAV,
+#if SIGMA_DIAL_COUNT >= 4
+        SIGMA_DIAL_ROLE_NAV,
+#endif
+        SIGMA_DIAL_ROLE_NAV, SIGMA_DEFAULT_PB_TRIGGER
     };
     (void)g_sdk->config->load(g_sdk->config, "settings.cfg", &loaded, &k_sigma_cfg_schema);
     pthread_mutex_lock(&g_cfg_lock);
@@ -215,43 +232,87 @@ static const char *const k_toggle_choices_de[] = {
     "Ein",
 };
 
+static const char *const k_pb_trigger_choices_en[] = {
+    "C1", "C2", "Off",
+};
+
+static const char *const k_pb_trigger_choices_zh[] = {
+    "C1", "C2", "关闭",
+};
+
+static const char *const k_pb_trigger_choices_de[] = {
+    "C1", "C2", "Aus",
+};
+
+enum {
+    OPT_MODE = 0, OPT_TRIGGER,
+    OPT_DIAL_FRONT, OPT_DIAL_REAR,
+#if SIGMA_DIAL_COUNT >= 4
+    OPT_DIAL_REAR_R,
+#endif
+    OPT_DIAL_WHEEL, OPT_OSD, OPT_PB_TRIGGER,
+    OPT_COUNT
+};
+
 static const PilotUiOptionText k_sigma_texts_en[] = {
     { .label = "SigmaUI Mode", .choices = k_mode_choices_en },
     { .label = "Trigger",      .choices = k_trigger_choices_en },
     { .label = "Front Dial",   .choices = k_dial_role_choices_en },
+#if SIGMA_DIAL_COUNT >= 4
+    { .label = "Rear Dial L",  .choices = k_dial_role_choices_en },
+    { .label = "Rear Dial R",  .choices = k_dial_role_choices_en },
+#else
     { .label = "Rear Dial",    .choices = k_dial_role_choices_en },
+#endif
     { .label = "Control Wheel",.choices = k_dial_role_choices_en },
     { .label = "Sniffer OSD",  .choices = k_toggle_choices_en },
+    { .label = "Playback Key", .choices = k_pb_trigger_choices_en },
 };
 
 static const PilotUiOptionText k_sigma_texts_zh[] = {
     { .label = "SigmaUI 模式", .choices = k_mode_choices_zh },
     { .label = "呼出方式",     .choices = k_trigger_choices_zh },
     { .label = "前拨轮",       .choices = k_dial_role_choices_zh },
+#if SIGMA_DIAL_COUNT >= 4
+    { .label = "后拨轮 L",     .choices = k_dial_role_choices_zh },
+    { .label = "后拨轮 R",     .choices = k_dial_role_choices_zh },
+#else
     { .label = "后拨轮",       .choices = k_dial_role_choices_zh },
+#endif
     { .label = "控制转盘",     .choices = k_dial_role_choices_zh },
     { .label = "嗅探 OSD 显示",.choices = k_toggle_choices_zh },
+    { .label = "回放触发键",   .choices = k_pb_trigger_choices_zh },
 };
 
 static const PilotUiOptionText k_sigma_texts_de[] = {
     { .label = "SigmaUI-Modus", .choices = k_mode_choices_de },
     { .label = "Aufruf", .choices = k_trigger_choices_de },
     { .label = "Vorderes Rad", .choices = k_dial_role_choices_de },
+#if SIGMA_DIAL_COUNT >= 4
+    { .label = "Hinteres Rad L", .choices = k_dial_role_choices_de },
+    { .label = "Hinteres Rad R", .choices = k_dial_role_choices_de },
+#else
     { .label = "Hinteres Rad", .choices = k_dial_role_choices_de },
+#endif
     { .label = "Steuerrad", .choices = k_dial_role_choices_de },
     { .label = "Tastentest-Anzeige", .choices = k_toggle_choices_de },
+    { .label = "Wiedergabetaste", .choices = k_pb_trigger_choices_de },
 };
 
 static const PilotUiLangTexts k_sigma_langs[] = {
-    { .language = "en", .items = k_sigma_texts_en, .item_count = 6 },
-    { .language = "zh", .items = k_sigma_texts_zh, .item_count = 6 },
-    { .language = "de", .items = k_sigma_texts_de, .item_count = 6 },
+    { .language = "en", .items = k_sigma_texts_en, .item_count = OPT_COUNT },
+    { .language = "zh", .items = k_sigma_texts_zh, .item_count = OPT_COUNT },
+    { .language = "de", .items = k_sigma_texts_de, .item_count = OPT_COUNT },
 };
 
 static void on_opt_trigger(PilotUiOption *opt, void *user);
 static void on_opt_dial_front(PilotUiOption *opt, void *user);
 static void on_opt_dial_rear(PilotUiOption *opt, void *user);
+#if SIGMA_DIAL_COUNT >= 4
+static void on_opt_dial_rear_r(PilotUiOption *opt, void *user);
+#endif
 static void on_opt_dial_wheel(PilotUiOption *opt, void *user);
+static void on_opt_pb_trigger(PilotUiOption *opt, void *user);
 
 static PilotUiOption g_sigma_opts[] = {
     {
@@ -278,6 +339,24 @@ static PilotUiOption g_sigma_opts[] = {
         .choice_count = SIGMA_DIAL_ROLE_COUNT,
         .on_change    = on_opt_dial_front,
     },
+#if SIGMA_DIAL_COUNT >= 4
+    {
+        .label        = "Rear Dial L",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = SIGMA_DIAL_ROLE_NAV,
+        .choices      = k_dial_role_choices_en,
+        .choice_count = SIGMA_DIAL_ROLE_COUNT,
+        .on_change    = on_opt_dial_rear,
+    },
+    {
+        .label        = "Rear Dial R",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = SIGMA_DIAL_ROLE_NAV,
+        .choices      = k_dial_role_choices_en,
+        .choice_count = SIGMA_DIAL_ROLE_COUNT,
+        .on_change    = on_opt_dial_rear_r,
+    },
+#else
     {
         .label        = "Rear Dial",
         .kind         = PILOT_UI_OPT_ENUM,
@@ -286,6 +365,7 @@ static PilotUiOption g_sigma_opts[] = {
         .choice_count = SIGMA_DIAL_ROLE_COUNT,
         .on_change    = on_opt_dial_rear,
     },
+#endif
     {
         .label        = "Control Wheel",
         .kind         = PILOT_UI_OPT_ENUM,
@@ -302,6 +382,14 @@ static PilotUiOption g_sigma_opts[] = {
         .choice_count = 2,
         .on_change    = on_opt_osd,
     },
+    {
+        .label        = "Playback Key",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = SIGMA_DEFAULT_PB_TRIGGER,
+        .choices      = k_pb_trigger_choices_en,
+        .choice_count = 3,
+        .on_change    = on_opt_pb_trigger,
+    },
 };
 
 static void on_opt_dial_front(PilotUiOption *opt, void *user)
@@ -311,7 +399,7 @@ static void on_opt_dial_front(PilotUiOption *opt, void *user)
     pthread_mutex_lock(&g_cfg_lock);
     g_cfg.dial_front = next;
     pthread_mutex_unlock(&g_cfg_lock);
-    g_sigma_opts[2].value = next;
+    g_sigma_opts[OPT_DIAL_FRONT].value = next;
     sigma_save_config();
     mlogf("SIGMA_UI_DIAL front=%d", next);
 }
@@ -323,10 +411,24 @@ static void on_opt_dial_rear(PilotUiOption *opt, void *user)
     pthread_mutex_lock(&g_cfg_lock);
     g_cfg.dial_rear = next;
     pthread_mutex_unlock(&g_cfg_lock);
-    g_sigma_opts[3].value = next;
+    g_sigma_opts[OPT_DIAL_REAR].value = next;
     sigma_save_config();
     mlogf("SIGMA_UI_DIAL rear=%d", next);
 }
+
+#if SIGMA_DIAL_COUNT >= 4
+static void on_opt_dial_rear_r(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    int next = clamp_i(opt ? opt->value : SIGMA_DIAL_ROLE_NAV, 0, SIGMA_DIAL_ROLE_COUNT - 1);
+    pthread_mutex_lock(&g_cfg_lock);
+    g_cfg.dial_rear_r = next;
+    pthread_mutex_unlock(&g_cfg_lock);
+    g_sigma_opts[OPT_DIAL_REAR_R].value = next;
+    sigma_save_config();
+    mlogf("SIGMA_UI_DIAL rear_r=%d", next);
+}
+#endif
 
 static void on_opt_dial_wheel(PilotUiOption *opt, void *user)
 {
@@ -335,7 +437,7 @@ static void on_opt_dial_wheel(PilotUiOption *opt, void *user)
     pthread_mutex_lock(&g_cfg_lock);
     g_cfg.dial_wheel = next;
     pthread_mutex_unlock(&g_cfg_lock);
-    g_sigma_opts[4].value = next;
+    g_sigma_opts[OPT_DIAL_WHEEL].value = next;
     sigma_save_config();
     mlogf("SIGMA_UI_DIAL wheel=%d", next);
 }
@@ -347,6 +449,9 @@ int sigma_ui_get_dial_role(int dial_id)
     if (dial_id == SIGMA_DIAL_ID_FRONT) v = g_cfg.dial_front;
     else if (dial_id == SIGMA_DIAL_ID_REAR) v = g_cfg.dial_rear;
     else if (dial_id == SIGMA_DIAL_ID_WHEEL) v = g_cfg.dial_wheel;
+#if SIGMA_DIAL_COUNT >= 4
+    else if (dial_id == SIGMA_DIAL_ID_REAR_R) v = g_cfg.dial_rear_r;
+#endif
     pthread_mutex_unlock(&g_cfg_lock);
     return clamp_i(v, 0, SIGMA_DIAL_ROLE_COUNT - 1);
 }
@@ -355,14 +460,19 @@ void sigma_ui_set_dial_role(int dial_id, int role)
 {
     int next = clamp_i(role, 0, SIGMA_DIAL_ROLE_COUNT - 1);
     if (dial_id == SIGMA_DIAL_ID_FRONT) {
-        g_sigma_opts[2].value = next;
-        on_opt_dial_front(&g_sigma_opts[2], NULL);
+        g_sigma_opts[OPT_DIAL_FRONT].value = next;
+        on_opt_dial_front(&g_sigma_opts[OPT_DIAL_FRONT], NULL);
     } else if (dial_id == SIGMA_DIAL_ID_REAR) {
-        g_sigma_opts[3].value = next;
-        on_opt_dial_rear(&g_sigma_opts[3], NULL);
+        g_sigma_opts[OPT_DIAL_REAR].value = next;
+        on_opt_dial_rear(&g_sigma_opts[OPT_DIAL_REAR], NULL);
+#if SIGMA_DIAL_COUNT >= 4
+    } else if (dial_id == SIGMA_DIAL_ID_REAR_R) {
+        g_sigma_opts[OPT_DIAL_REAR_R].value = next;
+        on_opt_dial_rear_r(&g_sigma_opts[OPT_DIAL_REAR_R], NULL);
+#endif
     } else if (dial_id == SIGMA_DIAL_ID_WHEEL) {
-        g_sigma_opts[4].value = next;
-        on_opt_dial_wheel(&g_sigma_opts[4], NULL);
+        g_sigma_opts[OPT_DIAL_WHEEL].value = next;
+        on_opt_dial_wheel(&g_sigma_opts[OPT_DIAL_WHEEL], NULL);
     }
 }
 
@@ -373,7 +483,7 @@ static void on_opt_trigger(PilotUiOption *opt, void *user)
     pthread_mutex_lock(&g_cfg_lock);
     g_cfg.trigger = next;
     pthread_mutex_unlock(&g_cfg_lock);
-    g_sigma_opts[1].value = next;
+    g_sigma_opts[OPT_TRIGGER].value = next;
     sigma_input_set_trigger(next);
     sigma_save_config();
     mlogf("SIGMA_UI_TRIGGER trig=%d", next);
@@ -390,8 +500,37 @@ int sigma_ui_get_trigger_setting(void)
 void sigma_ui_set_trigger_setting(int trigger_mode)
 {
     int next = clamp_i(trigger_mode, 0, SIGMA_TRIG_COUNT - 1);
-    g_sigma_opts[1].value = next;
-    on_opt_trigger(&g_sigma_opts[1], NULL);
+    g_sigma_opts[OPT_TRIGGER].value = next;
+    on_opt_trigger(&g_sigma_opts[OPT_TRIGGER], NULL);
+}
+
+uint32_t sigma_ui_get_playback_trigger_key(void)
+{
+    pthread_mutex_lock(&g_cfg_lock);
+    int v = clamp_i(g_cfg.pb_trigger, 0, 2);
+    pthread_mutex_unlock(&g_cfg_lock);
+    if (v == 0)
+        return SIGMA_KEY_C1;          /* 0x66 physical C1 */
+    if (v == 1) {
+#ifdef PILOT_MODEL_A7C2
+        return SIGMA_KEY_C2;          /* 0x1F8 physical C2 on A7C II */
+#else
+        return SIGMA_KEY_PLAYBACK_C2; /* 0x70E7 playback C2 event on A6700 */
+#endif
+    }
+    return 0u;                        /* disabled */
+}
+
+static void on_opt_pb_trigger(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    int next = clamp_i(opt ? opt->value : SIGMA_DEFAULT_PB_TRIGGER, 0, 2);
+    pthread_mutex_lock(&g_cfg_lock);
+    g_cfg.pb_trigger = next;
+    pthread_mutex_unlock(&g_cfg_lock);
+    g_sigma_opts[OPT_PB_TRIGGER].value = next;
+    sigma_save_config();
+    mlogf("SIGMA_UI_PB_TRIGGER mode=%d key=0x%x", next, sigma_ui_get_playback_trigger_key());
 }
 
 int sigma_ui_get_osd_setting(void)
@@ -561,17 +700,18 @@ PilotStatus pilot_module_init(const PilotApi *api)
     pthread_mutex_unlock(&g_init_lock);
 
     sigma_load_config();
-    g_sigma_opts[0].value = g_cfg.mode;
-    g_sigma_opts[1].value = g_cfg.trigger;
-    g_sigma_opts[2].value = g_cfg.dial_front;
-    g_sigma_opts[3].value = g_cfg.dial_rear;
-    g_sigma_opts[4].value = g_cfg.dial_wheel;
-    g_sigma_opts[5].value = g_cfg.osd;
+    g_sigma_opts[OPT_MODE].value = g_cfg.mode;
+    g_sigma_opts[OPT_TRIGGER].value = g_cfg.trigger;
+    g_sigma_opts[OPT_DIAL_FRONT].value = g_cfg.dial_front;
+    g_sigma_opts[OPT_DIAL_REAR].value = g_cfg.dial_rear;
+    g_sigma_opts[OPT_DIAL_WHEEL].value = g_cfg.dial_wheel;
+    g_sigma_opts[OPT_OSD].value = g_cfg.osd;
+    g_sigma_opts[OPT_PB_TRIGGER].value = clamp_i(g_cfg.pb_trigger, 0, 2);
 
     const PilotUiMenuSpec menu_spec = {
         .struct_size  = sizeof(PilotUiMenuSpec),
         .options      = g_sigma_opts,
-        .option_count = sizeof(g_sigma_opts) / sizeof(g_sigma_opts[0]),
+        .option_count = sizeof(g_sigma_opts) / sizeof(g_sigma_opts[OPT_MODE]),
         .langs        = k_sigma_langs,
         .lang_count   = sizeof(k_sigma_langs) / sizeof(k_sigma_langs[0]),
     };

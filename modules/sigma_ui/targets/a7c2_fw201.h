@@ -49,17 +49,26 @@
 #define SIGMA_KEY_C2                 0x01F8u /* live verified */
 #define SIGMA_KEY_FN                 0x7095u /* live verified */
 #define SIGMA_KEY_DELETE             0x70E7u /* in InfraInput table 0x03709238; pending live tap */
-#define SIGMA_KEY_PLAYBACK_C2        0x70E7u /* playback APP_INPUT event */
+#define SIGMA_KEY_PLAYBACK_C2        0x70E7u /* playback APP_INPUT event (Delete on A7C II) */
 #define SIGMA_KEY_C3_TRIGGER         SIGMA_KEY_DELETE /* shooting-mode custom/delete trigger */
+
+/* SigmaUI's own playback-tools trigger setting: 0 = C1, 1 = C2, 2 = Off. */
+#define SIGMA_DEFAULT_PB_TRIGGER     0
+
+/* Verified A7C II FW 2.01 appFw state offsets (SDK target header defaults to A6700). */
+#define SIGMA_A7C2_SYSMODE_OFF        0x07e5d428u
+#define SIGMA_A7C2_PB_PLAY_UID_OFF    0x07e5177cu
+#define SIGMA_A7C2_PB_CUR_UID_OFF     0x07e5d6d8u
 #define SIGMA_KEY_AF_ON              0x0F000004u /* live verified */
 
 /* Verified A7C2 FW 2.01 dials & mode dials (live verified) */
 #define SIGMA_DIAL_STILL_MOVIE       0x71C9u     /* w2 = 1/2/3, w4 = 0x102 */
 #define SIGMA_DIAL_MODE              0x71CAu     /* w2 = 1..8, w4 = 0x10A */
-#define SIGMA_DIAL_WHEEL             0x10000013u /* rear LCD control wheel, w2 = +/-0x359 */
-#define SIGMA_DIAL_REAR              0x10000016u /* top dial next to C1, w2 = +/-0x1E */
-#define SIGMA_DIAL_FRONT             0x1000001Cu /* dial under power/shutter switch, w2 = +/-0x16 */
-/* Note: 0x1000001D is in InfraInput table 0x03709238 (A6700 front dial); not yet seen live on A7C2. */
+#define SIGMA_DIAL_WHEEL             0x1000001Du /* back D-pad control wheel ring, w2 = +/-0x18 (live sniffed) */
+#define SIGMA_DIAL_REAR              0x10000016u /* rear dial L (next to C1), w2 = +/-0x1e (live sniffed) */
+#define SIGMA_DIAL_FRONT             0x1000001Cu /* front dial under shutter, w2 = +/-0x16 (live sniffed) */
+#define SIGMA_DIAL_REAR_R            0x10000013u /* rear dial R, w2 = +/-0x359 (live sniffed) */
+#define SIGMA_DIAL_COUNT             4
 
 /* Verified A7C2 FW 2.01 system & sensor stream codes */
 #define SIGMA_SYS_SHUTDOWN           0x0C000003u /* live verified */

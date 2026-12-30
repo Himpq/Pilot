@@ -38,18 +38,17 @@ static uint64_t pb_ms(void)
 
 void sigma_pb_init(const PilotApi *a, uintptr_t b)
 {
-#ifdef PILOT_MODEL_A6700
     api = a;
     base = b;
-#else
-    (void)a;
-    (void)b;
-#endif
 }
 
 int sigma_pb_in_playback(void)
 {
+#ifdef PILOT_MODEL_A7C2
+    return base && api && pilot_appfw_read_u32(api, base, SIGMA_A7C2_SYSMODE_OFF) == 4u;
+#else
     return base && pilot_appfw_is_playback_sysmode(api, base);
+#endif
 }
 
 int sigma_pb_in_shooting(void)
@@ -201,7 +200,15 @@ const SigmaPbHost *sigma_playback_v1(void)
 
 static uint32_t current_uid(void)
 {
+#ifdef PILOT_MODEL_A7C2
+    uint32_t play = pilot_appfw_read_u32(api, base, SIGMA_A7C2_PB_PLAY_UID_OFF);
+    if (play && play != 0xFFFFFFFFu)
+        return play;
+    uint32_t cur = pilot_appfw_read_u32(api, base, SIGMA_A7C2_PB_CUR_UID_OFF);
+    return (cur && cur != 0xFFFFFFFFu) ? cur : 0u;
+#else
     return pilot_appfw_read_playback_unique_id(api, base, NULL, NULL);
+#endif
 }
 
 static void begin(const SigmaPbTool *tool)
@@ -218,7 +225,7 @@ void sigma_pb_open(void)
 {
     pthread_mutex_lock(&lock);
     if (sigma_pb_available()) begin(NULL);
-    else sigma_input_set_menu_open(0, SIGMA_KEY_PLAYBACK_C2);
+    else sigma_input_set_menu_open(0, sigma_ui_get_playback_trigger_key());
     pthread_mutex_unlock(&lock);
 }
 
@@ -296,9 +303,14 @@ void sigma_pb_event(const SigmaInputEvent *e)
                 touch_scroll = 0;
             }
         }
-    } else if (k == SIGMA_DIAL_FRONT || k == SIGMA_DIAL_REAR || k == SIGMA_DIAL_WHEEL) {
+    } else if (k == SIGMA_DIAL_FRONT || k == SIGMA_DIAL_REAR || k == SIGMA_DIAL_WHEEL
+#ifdef SIGMA_DIAL_REAR_R
+               || k == SIGMA_DIAL_REAR_R
+#endif
+               ) {
         int id = k == SIGMA_DIAL_FRONT ? SIGMA_DIAL_ID_FRONT :
-                 k == SIGMA_DIAL_REAR ? SIGMA_DIAL_ID_REAR : SIGMA_DIAL_ID_WHEEL;
+                 k == SIGMA_DIAL_REAR ? SIGMA_DIAL_ID_REAR :
+                 k == SIGMA_DIAL_WHEEL ? SIGMA_DIAL_ID_WHEEL : SIGMA_DIAL_ID_REAR_R;
         if (sigma_ui_get_dial_role(id) != SIGMA_DIAL_ROLE_NONE && e->words[2])
             delta = (int32_t)e->words[2] > 0 ? 1 : -1;
     } else if (e->words[2] == 1) {

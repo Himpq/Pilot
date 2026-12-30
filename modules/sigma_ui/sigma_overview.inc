@@ -1,11 +1,22 @@
 /* Built-in settings page. Row selection and pending choice are independent. */
-enum { OV_TRIGGER, OV_FRONT, OV_REAR, OV_WHEEL, OV_LOG, OV_COUNT };
+enum {
+    OV_TRIGGER, OV_FRONT, OV_REAR,
+#if SIGMA_DIAL_COUNT >= 4
+    OV_REAR_R,
+#endif
+    OV_WHEEL, OV_LOG, OV_COUNT
+};
 static const char *ov_label(int row)
 {
     switch (row) {
     case OV_TRIGGER: return sigma_tr("Trigger",       "呼出方式", "Aufruf");
     case OV_FRONT:   return sigma_tr("Front Dial",    "前拨轮", "Vorderes Rad");
+#if SIGMA_DIAL_COUNT >= 4
+    case OV_REAR:    return sigma_tr("Rear Dial L",   "后拨轮 L", "Hinteres Rad L");
+    case OV_REAR_R:  return sigma_tr("Rear Dial R",   "后拨轮 R", "Hinteres Rad R");
+#else
     case OV_REAR:    return sigma_tr("Rear Dial",     "后拨轮", "Hinteres Rad");
+#endif
     case OV_WHEEL:   return sigma_tr("Control Wheel", "控制转盘", "Steuerrad");
     case OV_LOG:     return sigma_tr("Input Log",     "输入日志", "Eingabeprotokoll");
     default:         return "";
@@ -13,6 +24,9 @@ static const char *ov_label(int row)
 }
 static const int ov_dials[OV_COUNT] = {
     [OV_FRONT] = SIGMA_DIAL_ID_FRONT, [OV_REAR] = SIGMA_DIAL_ID_REAR,
+#if SIGMA_DIAL_COUNT >= 4
+    [OV_REAR_R] = SIGMA_DIAL_ID_REAR_R,
+#endif
     [OV_WHEEL] = SIGMA_DIAL_ID_WHEEL
 };
 static struct {

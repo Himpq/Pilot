@@ -25,6 +25,7 @@ const char *pilot_ui_get_language_code_v1(void) { return test_language; }
 #include "../../pilot_share/share_ui.h"
 
 int sigma_ui_get_dial_role(int id) { (void)id; return SIGMA_DIAL_ROLE_NAV; }
+uint32_t sigma_ui_get_playback_trigger_key(void) { return 0x70E7u; }
 static void fill(const SigmaUiDrawCtx *c, int x, int y, int w, int h, uint32_t rgb)
 {
     (void)rgb;
