@@ -15,14 +15,14 @@ case "$name" in
   *) echo "Unsupported module: $name" >&2; exit 2 ;;
 esac
 base=pilot_${name#pilot_}
-out=${2:-$root/$name/build/$base.so}
+out=${2:-$root/fx30_$name/build/$base.so}
 mkdir -p "$(dirname "$out")"
 dest=$out
 stage=$(mktemp -d "$(dirname "$out")/.pilot-build.XXXXXX")
 out="$stage/$base.so"
 trap 'rm -f -- "$out"; rmdir -- "$stage"' EXIT
 sdk="$root/.."
-source="$root/$name/$base.c"
+source="$root/fx30_$name/$base.c"
 "${AARCH64_CC:-aarch64-linux-gnu-gcc}" -std=c11 "${flags[@]}" -march=armv8-a -mno-outline-atomics \
   -fno-stack-protector -fPIC -fvisibility=hidden -Wall -Wextra -Werror -D"$model" \
   -I"$sdk/patch" -I"$sdk/modules/menu_ui" -shared -nostdlib \

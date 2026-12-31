@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
  * SPDX-License-Identifier: GPL-3.0-only
  * Pilot: https://github.com/Himpq/Pilot | Research: https://github.com/Himpq/FireHydrant */
-#include "../raw/adc14.c"
-#include "../raw/adc14_state.h"
+#include "../fx30_raw/adc14.c"
+#include "../fx30_raw/adc14_state.h"
 #include <assert.h>
 #include <stdio.h>
 static unsigned char selectors[8];

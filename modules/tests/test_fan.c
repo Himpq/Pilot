@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
  * SPDX-License-Identifier: GPL-3.0-only
  * Pilot: https://github.com/Himpq/Pilot | Research: https://github.com/Himpq/FireHydrant */
-#include "../fan/pilot_fan.c"
+#include "../fx30_fan/pilot_fan.c"
 #include <assert.h>
 static unsigned char buf[208], reply[64], event[8];
 static int mode=2, rec, heat, policy, writes, fail_send, fail_recv, reads, switch_at, queues;

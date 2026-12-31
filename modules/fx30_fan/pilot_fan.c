@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Pilot: https://github.com/Himpq/Pilot | Research: https://github.com/Himpq/FireHydrant */
 #define _GNU_SOURCE
-#include "../common/app_base.h"
-#include "../common/fx30_abi.h"
+#include "../fx30_common/app_base.h"
+#include "../fx30_common/fx30_abi.h"
 PILOT_DECLARE_MODULE_MODEL();
 
 /* FX30 6.01: the native 0x603 picker already contains four rows.

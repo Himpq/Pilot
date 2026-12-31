@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
  * SPDX-License-Identifier: GPL-3.0-only
  * Pilot: https://github.com/Himpq/Pilot | Research: https://github.com/Himpq/FireHydrant */
-#include "../burst/pilot_burst.c"
+#include "../fx30_burst/pilot_burst.c"
 #include <assert.h>
 
 int main(void)

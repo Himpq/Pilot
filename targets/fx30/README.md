@@ -9,14 +9,14 @@ Run from the repository root on Linux with a matching FX30 sysroot and AArch64 G
 ```sh
 bash modules/tests/run_fx30.sh
 export PILOT_A6700_SYSROOT=/path/to/fx30-6.01-rootfs
-bash modules/raw/build.sh
-bash modules/fan/build.sh
-bash modules/burst/build.sh
+bash modules/fx30_raw/build.sh
+bash modules/fx30_fan/build.sh
+bash modules/fx30_burst/build.sh
 ```
 
-Each build produces `modules/<name>/build/pilot_<name>.so`. No release index or card manifest is changed. The three default outputs matched the previously read-back SD files in the reference build. This is not a claim of full capture validation.
+Each build produces `modules/fx30_<name>/build/pilot_<name>.so`. No release index or card manifest is changed. The three default outputs matched the previously read-back SD files in the reference build. This is not a claim of full capture validation.
 
-- **RAW + ADC14**: exposes Sony RAW File Type. Mode 2 (default) observes ADC14 without CP writes. Mode 1 exposes just the native menu. To build the integrated, opt-in selector sync variant instead, run `PILOT_RAW_NATIVE_ONLY=3 bash modules/raw/build.sh`. It replaces the same `pilot_raw.so`; do not install two variants or a separate ADC14 module. Sony menu callbacks remain in place. The sync worker requests A000 for uncompressed/lossless RAW and stock for compressed or non-RAW, for single and continuous drive. It checks a stable context, paired selectors and the CP identity; mixed or unknown selectors are refused. A failed change stops automatic sync. Stable settings are **not** a shutter interlock. Do not change settings during capture or use another selector writer. A selector readback does not prove ARW bit depth. Verify stock readback before removing a writer; do not rely on unloading to restore RAM.
+- **RAW + ADC14**: exposes Sony RAW File Type. Mode 2 (default) observes ADC14 without CP writes. Mode 1 exposes just the native menu. To build the integrated, opt-in selector sync variant instead, run `PILOT_RAW_NATIVE_ONLY=3 bash modules/fx30_raw/build.sh`. It replaces the same `pilot_raw.so`; do not install two variants or a separate ADC14 module. Sony menu callbacks remain in place. The sync worker requests A000 for uncompressed/lossless RAW and stock for compressed or non-RAW, for single and continuous drive. It checks a stable context, paired selectors and the CP identity; mixed or unknown selectors are refused. A failed change stops automatic sync. Stable settings are **not** a shutter interlock. Do not change settings during capture or use another selector writer. A selector readback does not prove ARW bit depth. Verify stock readback before removing a writer; do not rely on unloading to restore RAM.
 - **Fan**: exposes the native fourth option without changing the selected policy at load. The optional Still Fan control needs a compatible FX30 Menu UI loaded first and a matching UPM backend. Monitor temperatures; this is not thermal protection.
 - **Burst**: exposes continuous drive and speed choices and refreshes the runtime support maps. The native functions and heap layout are build-specific. The seven gate checks are not an atomic transaction. Menu availability does not prove sustained frame rate.
 

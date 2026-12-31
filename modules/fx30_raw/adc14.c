@@ -13,7 +13,7 @@
  * user surface; they remain reachable only through the exported function. */
 #define _GNU_SOURCE
 #include "pilot.h"
-#include "../common/cp_uipc_tx.h"
+#include "../fx30_common/cp_uipc_tx.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <string.h>

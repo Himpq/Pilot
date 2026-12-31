@@ -18,7 +18,7 @@ python3 -IB - <<'PY'
 import hashlib, json, re
 from pathlib import Path
 cp = json.loads(Path('targets/fx30/patch.json').read_text())['cp']['patch']
-header = Path('modules/common/cp_uipc.h').read_text()
+header = Path('modules/fx30_common/cp_uipc.h').read_text()
 assert cp['target']['patched_sha256'] == 'db3a6565e77861a6bc4f485d29808869c64b076e9b406add9f7970743c7250e7'
 for patch, name in zip(cp['patches'], ('hook_patched', 'handler')):
     array = header.split('fx30_cp_uipc_' + name + '[', 1)[1].split('{', 1)[1].split('}', 1)[0]

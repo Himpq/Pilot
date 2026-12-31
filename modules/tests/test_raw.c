@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Pilot: https://github.com/Himpq/Pilot | Research: https://github.com/Himpq/FireHydrant */
 #define PILOT_RAW_NATIVE_ONLY 0
-#include "../raw/pilot_raw.c"
+#include "../fx30_raw/pilot_raw.c"
 #include <assert.h>
 
 static uint32_t mode, drive, format, raw, target;

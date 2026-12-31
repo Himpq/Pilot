@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Pilot: https://github.com/Himpq/Pilot | Research: https://github.com/Himpq/FireHydrant */
 #define PILOT_RAW_NATIVE_ONLY 3
-#include "../raw/adc14.c"
-#include "../raw/pilot_raw.c"
+#include "../fx30_raw/adc14.c"
+#include "../fx30_raw/pilot_raw.c"
 #include <assert.h>
 #include <stdio.h>
 

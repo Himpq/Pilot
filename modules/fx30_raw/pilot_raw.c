@@ -30,8 +30,8 @@
 
 #define _GNU_SOURCE
 #include "pilot.h"
-#include "../common/fx30_abi.h"
-#include "../common/app_base.h"
+#include "../fx30_common/fx30_abi.h"
+#include "../fx30_common/app_base.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
