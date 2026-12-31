@@ -24,4 +24,8 @@
 #define PILOT_HAS_FSYS_MOUNT_HOOK 0
 #endif
 
+#ifndef PILOT_HAS_CARD_PROBE_HOOK
+#define PILOT_HAS_CARD_PROBE_HOOK 0
+#endif
+
 #endif

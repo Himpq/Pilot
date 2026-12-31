@@ -222,6 +222,8 @@ void pilot_internal_clear_all(void);
 int pilot_internal_sync_one(const char *name, const char *staged_so_path, char log_out[160]);
 
 void pilot_load_modules(void);
+void pilot_load_internal_cardless(void);
+int pilot_module_is_loaded(const char *name);
 void pilot_runtime_mount_worker(struct pilot_mount_args mount_args,
                                 pilot_mkdir_fn mkdir_path,
                                 pilot_write_file_fn write_file,

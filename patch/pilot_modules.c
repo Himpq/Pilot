@@ -42,6 +42,28 @@ struct pilot_loader_workspace {
     char stage_buf[PILOT_STAGE_IO_BUF_SIZE];
 };
 
+static char g_loaded_mod_names[PILOT_MODULE_ACTIVE_MAX][PILOT_MODULE_NAME_CAPACITY];
+static size_t g_loaded_mod_count;
+
+int pilot_module_is_loaded(const char *name)
+{
+    if (!name || !name[0]) return 0;
+    for (size_t i = 0; i < g_loaded_mod_count; ++i) {
+        if (strcmp(g_loaded_mod_names[i], name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void record_loaded_module(const char *name)
+{
+    if (!name || !name[0] || pilot_module_is_loaded(name)) return;
+    if (g_loaded_mod_count >= PILOT_MODULE_ACTIVE_MAX) return;
+    size_t len = strlen(name);
+    if (len >= PILOT_MODULE_NAME_CAPACITY) return;
+    memcpy(g_loaded_mod_names[g_loaded_mod_count++], name, len + 1u);
+}
+
 struct json_cursor {
     const char *cursor;
     const char *end;
@@ -722,10 +744,32 @@ void pilot_load_modules(void)
     int traversal_complete = 1;
     uint64_t t_load_all0 = pilot_boot_now_us();
     size_t loaded_count = 0;
+    size_t hot_loaded = 0;
+    typedef PilotStatus (*pilot_ui_text_show_fn)(const char *msg, uint32_t duration_ms);
+    pilot_ui_text_show_fn ui_banner_show = 0;
+    if (g_loaded_mod_count > 0u) {
+        void *bsym = dlsym(RTLD_DEFAULT, "pilot_ui_text_show_v1");
+        if (bsym && sizeof(ui_banner_show) == sizeof(bsym))
+            memcpy(&ui_banner_show, &bsym, sizeof(ui_banner_show));
+    }
     for (size_t i = 0; i < count; ++i) {
         if (!__atomic_load_n(&g_pilot.optional_features_enabled, __ATOMIC_ACQUIRE)) {
             traversal_complete = 0;
             break;
+        }
+
+        if (pilot_module_is_loaded(ws->names[i])) {
+            module_log_named(ws->names[i], "Pilot module already loaded (cardless); skipped");
+            if (!loaded_from_internal_fallback && !ws->src_internal[i] &&
+                !pilot_internal_is_disabled()) {
+                char sync_msg[160];
+                if (pilot_internal_sync_one(ws->names[i], ws->staged_paths[i], sync_msg) ||
+                    sync_msg[0]) {
+                    module_log(sync_msg);
+                }
+            }
+            loaded_count = i + 1u;
+            continue;
         }
 
         if (g_pilot.module_count >= PILOT_MODULE_ACTIVE_MAX) {
@@ -808,6 +852,13 @@ void pilot_load_modules(void)
 
         module_log_named(ws->names[i], "Pilot module initialized index=%zu/%zu status=0",
                          i + 1, count);
+        record_loaded_module(ws->names[i]);
+        ++hot_loaded;
+        if (ui_banner_show) {
+            char bmsg[96];
+            snprintf(bmsg, sizeof(bmsg), "Pilot: loading %zu/%zu", i + 1, count);
+            (void)ui_banner_show(bmsg, 3000u);
+        }
         uint64_t tot_us = pilot_boot_now_us() - t_m0;
         ws->dlopen_ms[i] = (uint32_t)(dl_us / 1000u);
         ws->init_ms[i] = (uint32_t)(init_us / 1000u);
@@ -877,6 +928,12 @@ void pilot_load_modules(void)
         }
     }
 
+    if (ui_banner_show && hot_loaded > 0u) {
+        char bmsg[96];
+        snprintf(bmsg, sizeof(bmsg), "Pilot: loaded %zu/%zu", loaded_count, count);
+        (void)ui_banner_show(bmsg, 4000u);
+    }
+
     if (traversal_complete) {
         uint64_t t_fc0 = pilot_boot_now_us();
         if (pilot_fuse_append_state(PILOT_FUSE_STATE_COMPLETE,
@@ -892,4 +949,112 @@ cleanup:
     (void)pilot_log_flush();
     pilot_module_log_flush_all();
     free(ws);
+}
+
+void pilot_load_internal_cardless(void)
+{
+    if (pilot_internal_is_disabled())
+        return;
+
+    struct pilot_internal_entry int_entries[PILOT_MODULE_ACTIVE_MAX];
+    size_t int_count = pilot_internal_load_manifest(int_entries, PILOT_MODULE_ACTIVE_MAX);
+    if (int_count == 0)
+        return;
+
+    __atomic_store_n(&g_pilot.optional_features_enabled, 1, __ATOMIC_RELEASE);
+
+    uint64_t t_load0 = pilot_boot_now_us();
+    char tsv[4096];
+    size_t tsv_pos = 0;
+    size_t loaded = 0;
+    char rows[PILOT_MODULE_ACTIVE_MAX][160];
+
+    for (size_t i = 0; i < int_count; ++i) {
+        if (g_pilot.module_count >= PILOT_MODULE_ACTIVE_MAX)
+            break;
+        if (pilot_internal_is_excluded(int_entries[i].name) ||
+            pilot_module_is_loaded(int_entries[i].name))
+            continue;
+
+        char int_path[160];
+        if (!pilot_internal_verify_entry(&int_entries[i], int_path))
+            continue;
+
+        uint64_t t_m0 = pilot_boot_now_us();
+        uint64_t t_dl0 = t_m0;
+        void *handle = dlopen(int_path, RTLD_NOW | RTLD_GLOBAL);
+        uint64_t dl_us = pilot_boot_now_us() - t_dl0;
+        if (!handle)
+            continue;
+        g_pilot.module_handles[g_pilot.module_count++] = handle;
+
+#ifndef PILOT_MODEL_A6700
+        char found_model[32];
+        if (!module_model_matches(handle, found_model, sizeof(found_model)))
+            continue;
+#endif
+
+        void *symbol = dlsym(handle, PILOT_MODULE_INIT_SYMBOL);
+        PilotModuleInit init = 0;
+        if (symbol && sizeof(init) == sizeof(symbol))
+            memcpy(&init, &symbol, sizeof(init));
+        if (!init)
+            continue;
+
+        char data_name[PILOT_MODULE_NAME_CAPACITY];
+        const PilotApi *module_api = 0;
+        if (!module_data_name(int_entries[i].name, data_name) ||
+            pilot_api_for_module(data_name, &module_api) != PILOT_STATUS_OK ||
+            !module_api)
+            continue;
+
+        uint64_t t_init0 = pilot_boot_now_us();
+        PilotStatus init_status = init(module_api);
+        uint64_t init_us = pilot_boot_now_us() - t_init0;
+        if (init_status != PILOT_STATUS_OK)
+            continue;
+
+        record_loaded_module(int_entries[i].name);
+        uint64_t tot_us = pilot_boot_now_us() - t_m0;
+        if (loaded < PILOT_MODULE_ACTIVE_MAX) {
+            snprintf(rows[loaded], sizeof(rows[loaded]),
+                     "%.64s\t0\t%u\t%u\t%u\tint\t1\t%.31s\n",
+                     int_entries[i].name,
+                     (unsigned)(dl_us / 1000u),
+                     (unsigned)(init_us / 1000u),
+                     (unsigned)(tot_us / 1000u),
+                     int_entries[i].ver[0] ? int_entries[i].ver : "0.0.0");
+            ++loaded;
+        }
+    }
+
+    if (loaded > 0) {
+        uint64_t t_done = pilot_boot_now_us();
+        int n = snprintf(tsv, sizeof(tsv),
+                         "# summary mount_ms=0 stage_ms=0 load_ms=%llu total_ms=%llu\n",
+                         (unsigned long long)((t_done - t_load0) / 1000u),
+                         (unsigned long long)(t_done / 1000u));
+        if (n > 0 && (size_t)n < sizeof(tsv)) tsv_pos = (size_t)n;
+        for (size_t i = 0; i < loaded; ++i) {
+            size_t rlen = strlen(rows[i]);
+            if (tsv_pos + rlen < sizeof(tsv)) {
+                memcpy(tsv + tsv_pos, rows[i], rlen);
+                tsv_pos += rlen;
+            }
+        }
+        (void)mkdir("/tmp_wbshd/pilot", 0700);
+        int fd = open("/tmp_wbshd/pilot/boot-modules.tsv",
+                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            const char *p = tsv;
+            size_t rem = tsv_pos;
+            while (rem) {
+                ssize_t w = write(fd, p, rem);
+                if (w <= 0) break;
+                p += w;
+                rem -= (size_t)w;
+            }
+            close(fd);
+        }
+    }
 }

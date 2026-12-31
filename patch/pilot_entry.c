@@ -35,6 +35,12 @@
 #ifndef PILOT_CORE_FUSE_PATH
 #define PILOT_CORE_FUSE_PATH "/tmp/pilot_core.fuse"
 #endif
+#ifndef PILOT_INTERNAL_FUSE_PATH
+#define PILOT_INTERNAL_FUSE_PATH "/tmp/pilot_internal.fuse"
+#endif
+#ifndef PILOT_INTERNAL_MANIFEST_PATH
+#define PILOT_INTERNAL_MANIFEST_PATH "/usr/lib/pilot/manifest.hash"
+#endif
 #ifdef PILOT_ENABLE_EARLY_DEBUG
 #ifndef PILOT_EARLY_DEBUG_SO_PATH
 #define PILOT_EARLY_DEBUG_SO_PATH "/usr/lib/pilot/debug.so"
@@ -1046,6 +1052,170 @@ static void pilot_handle_drive_switch(const struct pilot_fsys_api *fsys,
 static void pilot_fsys_mount_hook_install(void) {}
 #endif
 
+#if PILOT_HAS_CARD_PROBE_HOOK
+typedef int (*pilot_osal_snd_sync_fn)(uint32_t qid, void *msg);
+typedef void (*pilot_seq_boot_exec_fn)(void *self);
+static pilot_osal_snd_sync_fn g_cp_orig_snd_sync;
+static pilot_seq_boot_exec_fn g_cp_orig_seq_boot;
+static uintptr_t g_cp_got_addr;
+static int g_cp_got_prot;
+static uintptr_t g_cp_vt_addr;
+static int g_cp_vt_prot;
+static int g_cp_hooked;
+static int g_cp_probe_seen;
+static int g_cp_card_present;
+
+struct pilot_cp_appfw {
+    uintptr_t base;
+    uintptr_t got_addr;
+    int got_prot;
+    int got_found;
+    uintptr_t vt_addr;
+    int vt_prot;
+    int vt_found;
+};
+
+static int pilot_cp_find_appfw_cb(struct dl_phdr_info *info,
+                                  size_t size,
+                                  void *opaque)
+{
+    (void)size;
+    struct pilot_cp_appfw *out = opaque;
+    if (!info->dlpi_name || !strstr(info->dlpi_name, "appFw.so"))
+        return 0;
+
+    uintptr_t base = (uintptr_t)info->dlpi_addr;
+    uintptr_t got_addr = base + PILOT_CPROBE_SND_SYNC_GOT_OFF;
+    uintptr_t vt_addr = base + PILOT_CPROBE_SEQ_BOOT_VT_OFF;
+    out->base = base;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD) continue;
+        uintptr_t start = base + (uintptr_t)ph->p_vaddr;
+        uintptr_t end = start + (uintptr_t)ph->p_memsz;
+        int prot = (ph->p_flags & PF_R ? PROT_READ : 0) |
+                   (ph->p_flags & PF_W ? PROT_WRITE : 0) |
+                   (ph->p_flags & PF_X ? PROT_EXEC : 0);
+        if (got_addr >= start && got_addr + sizeof(uintptr_t) <= end) {
+            out->got_addr = got_addr;
+            out->got_prot = prot;
+            out->got_found = 1;
+        }
+        if (vt_addr >= start && vt_addr + sizeof(uintptr_t) <= end) {
+            out->vt_addr = vt_addr;
+            out->vt_prot = prot;
+            out->vt_found = 1;
+        }
+    }
+    return 1;
+}
+
+static int pilot_cp_patch_ptr(uintptr_t slot_addr, int orig_prot, uintptr_t new_val)
+{
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) return 0;
+    uintptr_t page_start = slot_addr & ~((uintptr_t)page_size - 1u);
+    if (mprotect((void *)page_start, (size_t)page_size, orig_prot | PROT_WRITE) != 0)
+        return 0;
+    __atomic_store_n((uintptr_t *)slot_addr, new_val, __ATOMIC_RELEASE);
+    __builtin___clear_cache((char *)slot_addr, (char *)(slot_addr + sizeof(new_val)));
+    (void)mprotect((void *)page_start, (size_t)page_size, orig_prot);
+    return 1;
+}
+
+static void pilot_cp_restore_ptr(uintptr_t slot_addr, int orig_prot,
+                                 uintptr_t expected, uintptr_t orig)
+{
+    if (!slot_addr || !orig) return;
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) return;
+    uintptr_t page_start = slot_addr & ~((uintptr_t)page_size - 1u);
+    if (mprotect((void *)page_start, (size_t)page_size, orig_prot | PROT_WRITE) != 0)
+        return;
+    (void)__atomic_compare_exchange_n((uintptr_t *)slot_addr, &expected,
+                                      orig, 0, __ATOMIC_ACQ_REL,
+                                      __ATOMIC_ACQUIRE);
+    __builtin___clear_cache((char *)slot_addr, (char *)(slot_addr + sizeof(orig)));
+    (void)mprotect((void *)page_start, (size_t)page_size, orig_prot);
+}
+
+static int pilot_card_probe_snd_sync_hook(uint32_t qid, void *msg)
+{
+    int rc = g_cp_orig_snd_sync ? g_cp_orig_snd_sync(qid, msg) : -1;
+    if (qid == PILOT_CPROBE_MEDIA_SYNC_QID && msg) {
+        uint32_t cmd = 0;
+        memcpy(&cmd, msg, sizeof(cmd));
+        if (cmd == PILOT_CPROBE_CMD_CARD_POWERON)
+            __atomic_store_n(&g_cp_card_present, 1, __ATOMIC_RELEASE);
+    }
+    return rc;
+}
+
+static void pilot_seq_boot_exec_hook(void *self)
+{
+    if (g_cp_orig_seq_boot)
+        g_cp_orig_seq_boot(self);
+    if (!__atomic_exchange_n(&g_cp_probe_seen, 1, __ATOMIC_ACQ_REL)) {
+#if PILOT_HAS_FSYS_MOUNT_HOOK
+        if (g_fm_cond_ready) {
+            pthread_mutex_lock(&g_fm_lock);
+            pthread_cond_signal(&g_fm_cond);
+            pthread_mutex_unlock(&g_fm_lock);
+        }
+#endif
+    }
+}
+
+static void pilot_card_probe_hook_install(void)
+{
+    struct pilot_cp_appfw info;
+    memset(&info, 0, sizeof(info));
+    (void)dl_iterate_phdr(pilot_cp_find_appfw_cb, &info);
+    if (!info.got_found || !info.vt_found) return;
+
+    uintptr_t exp_seq_boot = info.base + PILOT_CPROBE_SEQ_BOOT_FN_OFF;
+    uintptr_t cur_seq_boot = *(volatile uintptr_t *)info.vt_addr;
+    if (cur_seq_boot != exp_seq_boot) return;
+
+    void *sym = dlsym(RTLD_DEFAULT, "osal_snd_sync_msg");
+    if (!sym || sizeof(g_cp_orig_snd_sync) != sizeof(sym)) return;
+    memcpy(&g_cp_orig_snd_sync, &sym, sizeof(g_cp_orig_snd_sync));
+    g_cp_orig_seq_boot = (pilot_seq_boot_exec_fn)cur_seq_boot;
+
+    if (!pilot_cp_patch_ptr(info.got_addr, info.got_prot,
+                            (uintptr_t)&pilot_card_probe_snd_sync_hook))
+        return;
+    if (!pilot_cp_patch_ptr(info.vt_addr, info.vt_prot,
+                            (uintptr_t)&pilot_seq_boot_exec_hook)) {
+        pilot_cp_restore_ptr(info.got_addr, info.got_prot,
+                             (uintptr_t)&pilot_card_probe_snd_sync_hook,
+                             (uintptr_t)g_cp_orig_snd_sync);
+        return;
+    }
+
+    g_cp_got_addr = info.got_addr;
+    g_cp_got_prot = info.got_prot;
+    g_cp_vt_addr = info.vt_addr;
+    g_cp_vt_prot = info.vt_prot;
+    __atomic_store_n(&g_cp_hooked, 1, __ATOMIC_RELEASE);
+}
+
+static void pilot_card_probe_hook_unhook(void)
+{
+    if (!__atomic_exchange_n(&g_cp_hooked, 0, __ATOMIC_ACQ_REL))
+        return;
+    pilot_cp_restore_ptr(g_cp_vt_addr, g_cp_vt_prot,
+                         (uintptr_t)&pilot_seq_boot_exec_hook,
+                         (uintptr_t)g_cp_orig_seq_boot);
+    pilot_cp_restore_ptr(g_cp_got_addr, g_cp_got_prot,
+                         (uintptr_t)&pilot_card_probe_snd_sync_hook,
+                         (uintptr_t)g_cp_orig_snd_sync);
+}
+#else
+static void pilot_card_probe_hook_install(void) {}
+static void pilot_card_probe_hook_unhook(void) {}
+#endif
+
 static void *pilot_worker(void *unused)
 {
     (void)unused;
@@ -1074,6 +1244,7 @@ static void *pilot_worker(void *unused)
 
     pilot_safe_mode_install();
     pilot_fsys_mount_hook_install();
+    pilot_card_probe_hook_install();
 
     pilot_fuse_complete(PILOT_CORE_FUSE_PATH, core_fp);
     pilot_boot_trace("core_fuse_and_sm_ready");
@@ -1099,6 +1270,9 @@ static void *pilot_worker(void *unused)
 #if PILOT_HAS_FSYS_MOUNT_HOOK
     if (__atomic_load_n(&g_fm_hooked, __ATOMIC_ACQUIRE)) {
         pilot_boot_trace("fsys_mount_hook_active");
+#if PILOT_HAS_CARD_PROBE_HOOK
+        int cardless_checked = 0;
+#endif
         for (unsigned int round = 0; round < 120u; ++round) {
             if (__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE))
                 break;
@@ -1115,6 +1289,41 @@ static void *pilot_worker(void *unused)
 
             char drive = 0;
             int from_hook = pilot_fsys_mount_wait(&drive, 500u);
+#if PILOT_HAS_CARD_PROBE_HOOK
+            if (!from_hook && !cardless_checked &&
+                !__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&g_cp_probe_seen, __ATOMIC_ACQUIRE)) {
+                cardless_checked = 1;
+                if (!__atomic_load_n(&g_cp_card_present, __ATOMIC_ACQUIRE)) {
+                    from_hook = pilot_fsys_mount_wait(&drive,
+                                                      PILOT_CPROBE_CONFIRM_MS);
+                }
+                pilot_card_probe_hook_unhook();
+                if (!from_hook &&
+                    !__atomic_load_n(&g_cp_card_present, __ATOMIC_ACQUIRE) &&
+                    !__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE)) {
+                    if (pilot_safe_mode_check_and_unhook()) {
+                        pilot_runtime_log("PILOT_CARDLESS=safe_mode_skipped\n");
+                        __atomic_store_n(&runtime_active, 1, __ATOMIC_RELEASE);
+                        break;
+                    }
+                    uint64_t int_fp = 0;
+                    if (pilot_file_fingerprint(PILOT_INTERNAL_MANIFEST_PATH, &int_fp)) {
+                        pilot_runtime_log("PILOT_CARDLESS=no_card_loading_internal\n");
+                        if (pilot_fuse_begin(PILOT_INTERNAL_FUSE_PATH, int_fp,
+                                             "PILOT_INTERNAL", 1)) {
+                            pilot_load_internal_cardless();
+                            pilot_fuse_complete(PILOT_INTERNAL_FUSE_PATH, int_fp);
+                            pilot_runtime_log("PILOT_CARDLESS=done\n");
+                        }
+                    } else {
+                        pilot_runtime_log("PILOT_CARDLESS=no_manifest\n");
+                    }
+                } else {
+                    pilot_runtime_log("PILOT_CARDLESS=card_present_wait_mount\n");
+                }
+            }
+#endif
             if (!fsys_ready && pilot_fsys_resolve(&fsys, 0)) {
                 void *mkdir_symbol = dlsym(RTLD_DEFAULT, "Fsys_Mkdir");
                 if (mkdir_symbol && sizeof(fsys_mkdir) == sizeof(mkdir_symbol))
@@ -1179,6 +1388,7 @@ static void *pilot_worker(void *unused)
                 }
             }
         }
+        pilot_card_probe_hook_unhook();
         pilot_safe_mode_unhook();
         if (__atomic_load_n(&runtime_active, __ATOMIC_ACQUIRE)) {
             /* Stay resident at 0% CPU to track hot-swap / WBI drive-letter changes. */

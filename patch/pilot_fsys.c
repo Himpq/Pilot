@@ -281,7 +281,7 @@ static PilotStatus append_path_locked(const char *path,
                                       size_t length)
 {
     struct pilot_fsys_api *api = &g_pilot.fsys;
-    if (!path || !line || !length || length > 1024 ||
+    if (!path || !path[0] || !line || !length || length > 1024 ||
         !api->open_file || !api->seek_file ||
         !api->write_file || !api->flush_file || !api->close_file ||
         !api->pf2_errnum || !api->pf2_inerrnum)

@@ -25,4 +25,13 @@
 #define PILOT_FSYS_MOUNT_GOT_OFF     0x04F200F8u
 #define PILOT_FSYS_UNMOUNT_GOT_OFF   0x04F200C0u
 
+/* A6700 FW 2.00 verified appFw.so boot-complete + card-presence hooks. */
+#define PILOT_HAS_CARD_PROBE_HOOK        1
+#define PILOT_CPROBE_SND_SYNC_GOT_OFF    0x04F20498u
+#define PILOT_CPROBE_MEDIA_SYNC_QID      0x00B08170u
+#define PILOT_CPROBE_CMD_CARD_POWERON    0x00021000u
+#define PILOT_CPROBE_SEQ_BOOT_VT_OFF     0x04E353A8u /* model::sequence_boot::vt[2] */
+#define PILOT_CPROBE_SEQ_BOOT_FN_OFF     0x03230FD8u /* model::sequence_boot::execute */
+#define PILOT_CPROBE_CONFIRM_MS          100u
+
 #endif
