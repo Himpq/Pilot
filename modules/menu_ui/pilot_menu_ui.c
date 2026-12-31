@@ -499,17 +499,20 @@ static const char *skip_ws(const char *p)
     return p;
 }
 
-static void ensure_pilot_drive_letter(void)
+static int ensure_pilot_drive_letter(void)
 {
+    int has_card = 0;
     if (g_api && g_api->get_module_dir) {
         char dir[128];
         if (g_api->get_module_dir("menu_ui", dir, sizeof(dir)) == PILOT_STATUS_OK &&
             ((dir[0] >= 'A' && dir[0] <= 'Z') ||
              (dir[0] >= 'a' && dir[0] <= 'z'))) {
             g_pilot_drive_letter = dir[0];
+            has_card = 1;
         }
     }
     reg_active_ops()->set_drive_letter(g_pilot_drive_letter);
+    return has_card;
 }
 
 static int read_pilot_file_fsys_exact(const char *path, char *buf, size_t cap,
@@ -1199,17 +1202,20 @@ static const PilotUiPage *build_root_page(void *user)
     g_debug_dummy_page.title = s->debug_dummy_title;
     g_debug_dummy_components[0].label = s->debug_dummy_desc;
 
+    int has_card = ensure_pilot_drive_letter();
     if (!g_mods_loaded) {
         int truncated = 0;
         g_manifest_io_buf[0] = '\0';
         g_manifest_valid = 0;
         g_mod_count = 0;
-        if (!read_modules_json_fsys_exact(g_manifest_io_buf, sizeof(g_manifest_io_buf), &truncated)) {
-            ui_log(truncated ? "PILOT_UI_ERR modules.json too large; write blocked"
-                             : "PILOT_UI_ERR modules.json unreadable; write blocked");
-        } else if (!parse_modules_json(g_manifest_io_buf) || !g_mod_count) {
-            g_manifest_valid = 0;
-            ui_log("PILOT_UI_ERR modules.json invalid or empty; write blocked");
+        if (has_card) {
+            if (!read_modules_json_fsys_exact(g_manifest_io_buf, sizeof(g_manifest_io_buf), &truncated)) {
+                ui_log(truncated ? "PILOT_UI_ERR modules.json too large; write blocked"
+                                 : "PILOT_UI_ERR modules.json unreadable; write blocked");
+            } else if (!parse_modules_json(g_manifest_io_buf) || !g_mod_count) {
+                g_manifest_valid = 0;
+                ui_log("PILOT_UI_ERR modules.json invalid or empty; write blocked");
+            }
         }
         for (size_t i = 0; i < g_mod_count; ++i) {
             read_module_meta_fsys(g_mod_names[i],
@@ -1229,7 +1235,8 @@ static const PilotUiPage *build_root_page(void *user)
                          "%s", reg_desc);
             }
         }
-        g_mods_loaded = 1;
+        if (g_manifest_valid)
+            g_mods_loaded = 1;
     }
 
     for (size_t r = 0; r < PILOT_LIST_ITEMS_MAX; ++r) {
@@ -1239,6 +1246,13 @@ static const PilotUiPage *build_root_page(void *user)
 
     size_t count = 0u;
     if (!g_manifest_valid) {
+        if (!has_card) {
+            g_manifest_error_page.title = "Internal Mode (No SD)";
+            g_manifest_error_components[0].label =
+                "No SD card inserted.\n"
+                "Internal modules are active.\n"
+                "Insert SD card to load more.";
+        }
         g_root_page_count = 1u;
         g_root_page_index = 0u;
         g_root_row_kinds[count] = PILOT_ROOT_ROW_VERSION;
@@ -1250,7 +1264,7 @@ static const PilotUiPage *build_root_page(void *user)
         g_root_row_kinds[count] = PILOT_ROOT_ROW_ERROR;
         g_root_components[count++] = (PilotUiComponent){
             .kind = PILOT_UI_COMP_SUBMENU,
-            .label = s->manifest_error_title,
+            .label = has_card ? s->manifest_error_title : "Internal Mode (No SD)",
             .target_page = &g_manifest_error_page,
         };
         snprintf(g_menu_title_paged, sizeof(g_menu_title_paged), "%.63s", g_menu_title);
