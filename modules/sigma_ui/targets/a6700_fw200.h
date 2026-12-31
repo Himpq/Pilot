@@ -34,6 +34,8 @@
 #define SIGMA_KEY_DELETE             0x70E7u
 #define SIGMA_KEY_PLAYBACK_C2        0x70E7u /* playback APP_INPUT event used by Pilot Share */
 #define SIGMA_KEY_C3_TRIGGER         SIGMA_KEY_C2 /* shooting-mode custom/delete trigger */
+/* Default playback trigger choice index: 1 = C2 (0x70E7 on A6700). */
+#define SIGMA_DEFAULT_PB_TRIGGER     1
 #define SIGMA_KEY_AF_ON              0x0F000004u
 
 /* Verified A6700 FW 2.00 dials & mode dials */
@@ -42,6 +44,7 @@
 #define SIGMA_DIAL_WHEEL             0x10000013u
 #define SIGMA_DIAL_REAR              0x1000001Cu
 #define SIGMA_DIAL_FRONT             0x1000001Du
+#define SIGMA_DIAL_COUNT             3
 
 /* Verified A6700 FW 2.00 system & sensor stream codes */
 #define SIGMA_SYS_SHUTDOWN           0x0C000003u

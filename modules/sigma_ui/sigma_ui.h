@@ -22,10 +22,11 @@ typedef enum {
 } SigmaInputMode;
 
 typedef enum {
-    SIGMA_DIAL_ID_FRONT = 0,
-    SIGMA_DIAL_ID_REAR  = 1,
-    SIGMA_DIAL_ID_WHEEL = 2,
-    SIGMA_DIAL_ID_COUNT = 3
+    SIGMA_DIAL_ID_FRONT  = 0,
+    SIGMA_DIAL_ID_REAR   = 1,
+    SIGMA_DIAL_ID_WHEEL  = 2,
+    SIGMA_DIAL_ID_REAR_R = 3,
+    SIGMA_DIAL_ID_COUNT  = SIGMA_DIAL_COUNT
 } SigmaDialId;
 
 typedef enum {
@@ -84,6 +85,7 @@ void        sigma_ui_set_trigger_setting(int trigger_mode);
 int         sigma_ui_get_dial_role(int dial_id);
 void        sigma_ui_set_dial_role(int dial_id, int role);
 int         sigma_ui_get_osd_setting(void);
+uint32_t    sigma_ui_get_playback_trigger_key(void);
 
 /* sigma_menu.c */
 void        sigma_menu_set_api(const PilotApi *api);

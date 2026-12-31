@@ -2271,6 +2271,9 @@ int sigma_menu_handle_event(const SigmaInputEvent *ev, uint32_t *close_key_out)
     if (code == SIGMA_DIAL_FRONT)      dial_id = SIGMA_DIAL_ID_FRONT;
     else if (code == SIGMA_DIAL_REAR)  dial_id = SIGMA_DIAL_ID_REAR;
     else if (code == SIGMA_DIAL_WHEEL) dial_id = SIGMA_DIAL_ID_WHEEL;
+#ifdef SIGMA_DIAL_REAR_R
+    else if (code == SIGMA_DIAL_REAR_R) dial_id = SIGMA_DIAL_ID_REAR_R;
+#endif
 
     if (dial_id >= 0) {
         int32_t d = (int32_t)ev->words[2];
