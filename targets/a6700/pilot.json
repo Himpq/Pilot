@@ -1,7 +1,7 @@
 {
-  "version": "0.2.2",
-  "release_tag": "v0.2.2",
-  "download_url": "https://github.com/Himpq/Pilot/releases/download/v0.2.2/pilot.so",
-  "size_bytes": 51424,
-  "sha256": "87165bdc35f9580376a0d65a5dcd29d6e53a80161714fb2610eff92e4ebe4acd"
+  "version": "0.3.0",
+  "release_tag": "v0.3.0",
+  "download_url": "https://github.com/Himpq/Pilot/releases/download/v0.3.0/pilot.so",
+  "size_bytes": 51144,
+  "sha256": "443f320f3377e423864f805070ae56959d3ba204dd7232eb9869151306a0b084"
 }
