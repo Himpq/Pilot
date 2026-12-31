@@ -50,7 +50,7 @@
 #include <time.h>
 #include <unistd.h>
 
-PILOT_MODULE_META("video_modes", "0.3.48", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs25+30,og30p,hs50,hs24,og3k,og3k_bin,og2k,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx,cp_batch,sm2_guard,fast_ee,no_rec_sw,og_rtmd")
+PILOT_MODULE_META("video_modes", "0.3.0", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs25+30,og30p,hs50,hs24,og3k,og3k_bin,og2k,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx,cp_batch,sm2_guard,fast_ee,no_rec_sw,og_rtmd")
 
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
