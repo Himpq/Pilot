@@ -693,14 +693,16 @@ static void pilot_run_early_debug(void)
 
     int renamed = (rename(PILOT_EARLY_DEBUG_SO_PATH,
                           PILOT_EARLY_DEBUG_REMOVE_PATH) == 0);
+    int dir_synced = 0;
     if (renamed) {
         int dfd = open(PILOT_EARLY_DEBUG_DIR_PATH,
                        O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (dfd >= 0) {
-            (void)fsync(dfd);
+            dir_synced = (fsync(dfd) == 0);
             (void)close(dfd);
         }
-        sync();
+        if (dir_synced)
+            sync();
     }
 
     int still_exists = (access(PILOT_EARLY_DEBUG_SO_PATH, F_OK) == 0);
@@ -709,6 +711,10 @@ static void pilot_run_early_debug(void)
                     MS_REMOUNT | MS_RDONLY, 0);
     }
 
+    if (renamed && !dir_synced) {
+        pilot_runtime_log("PILOT_EARLY_DEBUG=dir_sync_failed_refusing_dlopen\n");
+        return;
+    }
     if (!renamed || still_exists) {
         pilot_runtime_log("PILOT_EARLY_DEBUG=disarm_failed_refusing_dlopen\n");
         return;
