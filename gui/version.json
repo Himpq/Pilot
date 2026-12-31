@@ -1,8 +1,8 @@
 {
-    "version": "0.1.7",
-    "release_tag": "gui-v0.1.7",
-    "download_url": "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.7/PilotManager-win64.zip",
-    "sha256": "3ca2c69461a6383f79b3b444821753d9930d8b0e5bbbaa05957830a002ce0e67",
-    "size_bytes": 21897477,
-    "notes": "- **Announcements**: startup announcements and history page.\n- **Pilot DSO update prompt**: checks for Pilot core updates and notifies you on the Core DSO page.\n- Added German (DE) language support (#82).\n- Windows dark title bar and macOS (Apple Silicon / Intel) builds."
+    "version": "0.1.6",
+    "release_tag": "gui-v0.1.6",
+    "download_url": "https://github.com/Himpq/Pilot/releases/download/gui-v0.1.6/PilotManager-win64.zip",
+    "sha256": "115ecbbd324aa247a40adcf4f49b2c9e761e344dc860f11ab697a331429311fa",
+    "size_bytes": 22278976,
+    "notes": "Windows: distinguish normal MSC, present service-mode driver binding, and staged WinUSB package; improve AP Verify diagnostic (#77)."
 }
