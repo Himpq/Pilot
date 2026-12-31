@@ -4,7 +4,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use tauri::AppHandle;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -202,6 +207,27 @@ pub fn check_gui_update(current_version: &str) -> Result<GuiUpdateInfo, String> 
     })
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiUpdateProgress {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub percent: u8,
+}
+
+fn emit_gui_update_progress(app: &AppHandle, stage: &str, downloaded: u64, total: u64, percent: u8) {
+    let _ = app.emit(
+        "gui-update-progress",
+        GuiUpdateProgress {
+            stage: stage.to_string(),
+            downloaded,
+            total,
+            percent,
+        },
+    );
+}
+
 pub fn apply_gui_update(
     app: &AppHandle,
     download_url: &str,
@@ -227,9 +253,31 @@ pub fn apply_gui_update(
     let zip_part = tmp_dir.join("PilotManager-win64.zip.part");
     let zip_path = tmp_dir.join("PilotManager-win64.zip");
     let extract_dir = tmp_dir.join("gui-update");
+    if zip_part.exists() {
+        let _ = fs::remove_file(&zip_part);
+    }
     if extract_dir.exists() {
         let _ = fs::remove_dir_all(&extract_dir);
     }
+
+    emit_gui_update_progress(app, "downloading", 0, expected_size, 0);
+
+    let done = Arc::new(AtomicBool::new(false));
+    let done_bg = Arc::clone(&done);
+    let part_bg = zip_part.clone();
+    let app_bg = app.clone();
+    let monitor = std::thread::spawn(move || {
+        while !done_bg.load(Ordering::Relaxed) {
+            let cur = fs::metadata(&part_bg).map(|m| m.len()).unwrap_or(0);
+            let pct = if expected_size > 0 {
+                ((cur.saturating_mul(100)) / expected_size).min(99) as u8
+            } else {
+                0
+            };
+            emit_gui_update_progress(&app_bg, "downloading", cur, expected_size, pct);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    });
 
     let part_str = zip_part.to_string_lossy().to_string();
     let dl = run_curl(&[
@@ -241,12 +289,19 @@ pub fn apply_gui_update(
         "-o",
         &part_str,
         download_url,
-    ])?;
+    ]);
+    done.store(true, Ordering::Relaxed);
+    let _ = monitor.join();
+
+    let dl = dl?;
     if !dl.status.success() {
         let _ = fs::remove_file(&zip_part);
         let err = String::from_utf8_lossy(&dl.stderr).trim().to_string();
         return Err(format!("下载更新包失败: {err}"));
     }
+
+    let dl_size = fs::metadata(&zip_part).map(|m| m.len()).unwrap_or(expected_size);
+    emit_gui_update_progress(app, "verifying", dl_size, expected_size.max(dl_size), 100);
 
     let (actual_sha, actual_size) = sha256_file(&zip_part)?;
     if expected_size > 0 && actual_size != expected_size {
@@ -266,6 +321,8 @@ pub fn apply_gui_update(
         let _ = fs::remove_file(&zip_path);
     }
     fs::rename(&zip_part, &zip_path).map_err(|e| format!("重命名更新包失败: {e}"))?;
+
+    emit_gui_update_progress(app, "extracting", actual_size, actual_size, 100);
 
     let ps_cmd = format!(
         "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
@@ -291,37 +348,47 @@ pub fn apply_gui_update(
     let src_root = find_extracted_root(&extract_dir)
         .ok_or_else(|| "更新包内未找到 pilot-gui.exe".to_string())?;
 
-    let script_path = tmp_dir.join("apply-update.cmd");
+    // Use PowerShell -File + environment variables so spaces, parentheses (e.g. "(3)"),
+    // and non-ASCII characters in paths never trigger cmd.exe /c quote-stripping bugs.
+    let script_path = tmp_dir.join("apply-update.ps1");
     let script_body = concat!(
-        "@echo off\r\n",
-        "setlocal\r\n",
-        "set \"PID=%~1\"\r\n",
-        "set \"SRC=%~2\"\r\n",
-        "set \"DST=%~3\"\r\n",
-        ":waitloop\r\n",
-        "tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n",
-        "if not errorlevel 1 (\r\n",
-        "  timeout /t 1 /nobreak >NUL\r\n",
-        "  goto waitloop\r\n",
-        ")\r\n",
-        "robocopy \"%SRC%\" \"%DST%\" /E /IS /IT /R:5 /W:1 /XD \"data\" >NUL\r\n",
-        "start \"\" \"%DST%\\pilot-gui.exe\"\r\n",
-        "rmdir /s /q \"%~dp0gui-update\" >NUL 2>&1\r\n",
-        "del \"%~dp0PilotManager-win64.zip\" >NUL 2>&1\r\n",
-        "del \"%~f0\" >NUL 2>&1\r\n",
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n",
+        "$targetPid = [int]$env:PILOT_UPD_PID\r\n",
+        "$src = $env:PILOT_UPD_SRC\r\n",
+        "$dst = $env:PILOT_UPD_DST\r\n",
+        "$tmpDir = Split-Path -Parent $PSCommandPath\r\n",
+        "if ($targetPid -gt 0) {\r\n",
+        "  try { Wait-Process -Id $targetPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}\r\n",
+        "}\r\n",
+        "Start-Sleep -Milliseconds 350\r\n",
+        "& robocopy $src $dst /E /IS /IT /R:5 /W:1 /XD data | Out-Null\r\n",
+        "$exe = Join-Path $dst 'pilot-gui.exe'\r\n",
+        "if (Test-Path -LiteralPath $exe) {\r\n",
+        "  Start-Process -FilePath $exe -WorkingDirectory $dst\r\n",
+        "}\r\n",
+        "Remove-Item -LiteralPath (Join-Path $tmpDir 'gui-update') -Recurse -Force -ErrorAction SilentlyContinue\r\n",
+        "Remove-Item -LiteralPath (Join-Path $tmpDir 'PilotManager-win64.zip') -Force -ErrorAction SilentlyContinue\r\n",
+        "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n",
     );
     fs::write(&script_path, script_body).map_err(|e| format!("写入更新脚本失败: {e}"))?;
 
+    emit_gui_update_progress(app, "restarting", actual_size, actual_size, 100);
+
     let pid = std::process::id().to_string();
-    let mut spawn_cmd = Command::new("cmd");
+    let mut spawn_cmd = Command::new("powershell");
     spawn_cmd
         .args([
-            "/c",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
             &script_path.to_string_lossy(),
-            &pid,
-            &src_root.to_string_lossy(),
-            &exe_dir.to_string_lossy(),
         ])
+        .env("PILOT_UPD_PID", &pid)
+        .env("PILOT_UPD_SRC", &src_root)
+        .env("PILOT_UPD_DST", &exe_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

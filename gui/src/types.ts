@@ -64,6 +64,7 @@ export interface ApPatchInfo {
   patchedSha256Short: string;
   writerSize: number;
   pilotSize: number;
+  pilotVersion?: string;
   activePlanDir: string;
   missingFiles: string[];
 }
@@ -212,6 +213,13 @@ export interface GuiUpdateInfo {
   canSelfUpdate: boolean;
 }
 
+export interface GuiUpdateProgress {
+  stage: "downloading" | "verifying" | "extracting" | "restarting" | string;
+  downloaded: number;
+  total: number;
+  percent: number;
+}
+
 export interface FilterCatalogEntry {
   series?: string;
   credits?: string;
@@ -257,6 +265,7 @@ export interface PilotDsoUpdateInfo {
   dsoSoname: string;
   dsoPath: string;
   hasUpdate: boolean;
+  currentVersion?: string;
   latestVersion: string;
   releaseTag: string;
   currentSha256: string;
