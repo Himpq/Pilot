@@ -24,7 +24,17 @@ int vmod_cp_dcache_flush_range(const PilotApi *api, uint32_t start_va, uint32_t 
 int vmod_patch_ap(uint64_t address, const uint8_t *after, size_t len, int protection);
 int vmod_patch_avcam(int fd, uint64_t address, const uint8_t *after, size_t len);
 int vmod_patch_avcam_mapped(uint8_t *dst, uint64_t address, const uint8_t *after, size_t len);
+typedef struct {
+    uint64_t address;
+    const uint8_t *expected;
+    const uint8_t *after;
+    size_t len;
+} VmodCpItem;
+
 PilotStatus vmod_patch_cp(uint64_t address, const uint8_t *expected, const uint8_t *after,
                           size_t len, int code, uint32_t *applied, uint32_t *skipped);
+PilotStatus vmod_patch_cp_batch(const VmodCpItem *items, size_t count, int code,
+                                uint32_t max_gap, uint32_t *applied, uint32_t *skipped,
+                                size_t *fail_index_out);
 
 #endif

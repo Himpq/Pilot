@@ -435,7 +435,7 @@ PilotStatus vmod_patch_cp(uint64_t address, const uint8_t *expected, const uint8
                           size_t len, int code, uint32_t *applied, uint32_t *skipped) {
     if (!journal_api || !journal_api->cp_mem || !journal_api->cp_mem->read || !journal_api->cp_mem->patch)
         return PILOT_STATUS_UNSUPPORTED;
-    uint8_t before[VMOD_PATCH_MAX_BYTES], readback[VMOD_PATCH_MAX_BYTES];
+    uint8_t before[VMOD_PATCH_MAX_BYTES];
     if (len == 0 || len > sizeof(before))
         return PILOT_STATUS_RANGE;
     const PilotCpMemApi *cp = journal_api->cp_mem;
@@ -464,17 +464,138 @@ PilotStatus vmod_patch_cp(uint64_t address, const uint8_t *expected, const uint8
     /* An unacknowledged code write can still be pending in CP's queue. */
     if (code && rc == PILOT_STATUS_IO)
         uncertain_cp_write = 1;
-    if (rc != PILOT_STATUS_OK) {
-        vmod_cp_lock_release(lock_fd);
-        return rc;
-    }
-    if (cp->read(address, readback, len) != PILOT_STATUS_OK || memcmp(readback, after, len) != 0) {
-        vmod_cp_lock_release(lock_fd);
-        return PILOT_STATUS_IO;
-    }
+    /* pilot_cp_mem_patch_impl already performs readback verification for both
+     * code and data paths, so skip the redundant extra UIPC read here. */
     vmod_cp_lock_release(lock_fd);
+    if (rc != PILOT_STATUS_OK)
+        return rc;
     if (applied) ++*applied;
     return PILOT_STATUS_OK;
+}
+
+static const VmodCpItem *g_sort_cp_items;
+
+static int compare_cp_item_idx(const void *a, const void *b) {
+    size_t ia = *(const size_t *)a;
+    size_t ib = *(const size_t *)b;
+    uint64_t aa = g_sort_cp_items[ia].address;
+    uint64_t ab = g_sort_cp_items[ib].address;
+    if (aa != ab)
+        return (aa > ab) - (aa < ab);
+    return (ia > ib) - (ia < ib);
+}
+
+PilotStatus vmod_patch_cp_batch(const VmodCpItem *items, size_t count, int code,
+                                uint32_t max_gap, uint32_t *applied, uint32_t *skipped,
+                                size_t *fail_index_out) {
+    if (fail_index_out) *fail_index_out = 0u;
+    if (count == 0u)
+        return PILOT_STATUS_OK;
+    if (!items || !journal_api || !journal_api->cp_mem ||
+        !journal_api->cp_mem->read || !journal_api->cp_mem->patch)
+        return PILOT_STATUS_UNSUPPORTED;
+
+    for (size_t i = 0u; i < count; ++i) {
+        if (!items[i].after || items[i].len == 0u || items[i].len > VMOD_PATCH_MAX_BYTES) {
+            if (fail_index_out) *fail_index_out = i;
+            return PILOT_STATUS_RANGE;
+        }
+    }
+
+    size_t stack_order[64];
+    size_t *order = (count <= 64u) ? stack_order : malloc(count * sizeof(*order));
+    if (!order)
+        return PILOT_STATUS_SYSTEM;
+    for (size_t i = 0u; i < count; ++i)
+        order[i] = i;
+    /* Only the single video_modes worker thread calls vmod_patch_cp_batch. */
+    g_sort_cp_items = items;
+    qsort(order, count, sizeof(*order), compare_cp_item_idx);
+    g_sort_cp_items = NULL;
+
+    const PilotCpMemApi *cp = journal_api->cp_mem;
+    int lock_fd = -1;
+    if (vmod_cp_lock_acquire(&lock_fd) != 0) {
+        if (order != stack_order) free(order);
+        return PILOT_STATUS_SYSTEM;
+    }
+
+    PilotStatus rc = PILOT_STATUS_OK;
+    uint8_t before[VMOD_PATCH_MAX_BYTES], after[VMOD_PATCH_MAX_BYTES];
+    for (size_t g0 = 0u; g0 < count; ) {
+        size_t first_idx = order[g0];
+        uint64_t span_start = items[first_idx].address;
+        uint64_t span_end = span_start + items[first_idx].len;
+        size_t g1 = g0 + 1u;
+        while (g1 < count) {
+            const VmodCpItem *nxt = &items[order[g1]];
+            if (nxt->address > span_end + (uint64_t)max_gap)
+                break;
+            uint64_t nxt_end = nxt->address + nxt->len;
+            uint64_t cand_end = (nxt_end > span_end) ? nxt_end : span_end;
+            if (cand_end - span_start > VMOD_PATCH_MAX_BYTES)
+                break;
+            span_end = cand_end;
+            ++g1;
+        }
+
+        size_t span_len = (size_t)(span_end - span_start);
+        rc = cp->read(span_start, before, span_len);
+        if (rc != PILOT_STATUS_OK) {
+            if (fail_index_out) *fail_index_out = first_idx;
+            break;
+        }
+        memcpy(after, before, span_len);
+
+        uint32_t group_applied = 0u, group_skipped = 0u;
+        size_t conflict_idx = 0u;
+        int has_conflict = 0;
+        for (size_t g = g0; g < g1; ++g) {
+            size_t idx = order[g];
+            const VmodCpItem *it = &items[idx];
+            size_t off = (size_t)(it->address - span_start);
+            if (memcmp(before + off, it->after, it->len) == 0) {
+                ++group_skipped;
+                continue;
+            }
+            if (it->expected && memcmp(before + off, it->expected, it->len) != 0) {
+                conflict_idx = idx;
+                has_conflict = 1;
+                break;
+            }
+            memcpy(after + off, it->after, it->len);
+            ++group_applied;
+        }
+        if (has_conflict) {
+            if (fail_index_out) *fail_index_out = conflict_idx;
+            rc = PILOT_STATUS_CONFLICT;
+            break;
+        }
+        if (group_applied == 0u) {
+            if (skipped) *skipped += group_skipped;
+            g0 = g1;
+            continue;
+        }
+        if (!record_write(PATCH_CP, span_start, 0, before, after, span_len)) {
+            if (fail_index_out) *fail_index_out = first_idx;
+            rc = PILOT_STATUS_SYSTEM;
+            break;
+        }
+        rc = cp->patch(span_start, before, after, span_len);
+        if (code && rc == PILOT_STATUS_IO)
+            uncertain_cp_write = 1;
+        if (rc != PILOT_STATUS_OK) {
+            if (fail_index_out) *fail_index_out = first_idx;
+            break;
+        }
+        if (applied) *applied += group_applied;
+        if (skipped) *skipped += group_skipped;
+        g0 = g1;
+    }
+
+    vmod_cp_lock_release(lock_fd);
+    if (order != stack_order) free(order);
+    return rc;
 }
 
 static int restore_write(const struct PatchWrite *entry, int fd) {

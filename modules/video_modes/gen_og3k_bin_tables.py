@@ -4,8 +4,9 @@
 Implements true 2x2 pixel-binned 3072x2048 Open Gate via IMX684 mode 0x5002
 (idx=19, COLMAP=6, H-decimator OFF, 11-bit ADC, ~9.58 ms readout) supporting:
   - NTSC: 59.94p / 29.97p (TBL_TNTSC[19]: H=326, V=3680, +1*19/46 -> 59.9401 Hz)
-  - PAL:  50.00p / 25.00p (TBL_TPAL[19]:  H=326, V=4416, +1*2/23  -> 50.0000 Hz)
-  - Codecs: XAVC S 4K (codec=4) + XAVC S-I 4K (codec=24) (56 CC+ES descriptors)
+  - PAL:  100.00p (idx=0 0x07e0: TBL_TPAL[21] H=326, V=2208, +1*2/23 -> 100.0000 Hz)
+          50.00p / 25.00p (TBL_TPAL[19]: H=326, V=4416, +1*2/23 -> 50.0000 Hz)
+  - Codecs: XAVC S 4K (codec=4, incl. PAL 100p) + XAVC S-I 4K (codec=24) (62 CC+ES descriptors)
 
 All CP RO patches are chunked to <= 48 B (al6k_cp_patch_t), AP/AV-CAM patches
 to <= 16 B (al6k_ap_patch_t), and DRVREC 6-mode diffs are computed by executing
@@ -76,9 +77,10 @@ STRIDE = 4608
 VCORE0 = 1024
 WH_3072X2048 = (OUT_H_PX << 16) | OUT_W  # 0x08000C00
 
-TARGET_IDXS = (2, 3, 4, 5, 6, 7)
-TARGET_MIDS = (0x0820, 0x0830, 0x0880, 0x0890, 0x08C0, 0x08D0)
+TARGET_IDXS = (0, 1, 2, 3, 4, 5, 6, 7)
+TARGET_MIDS = (0x07E0, 0x07E2, 0x0820, 0x0830, 0x0880, 0x0890, 0x08C0, 0x08D0)
 SRC_IDX = 19  # 0x5002 (true 2x2 binned, COLMAP=6)
+PAL_100P_TIMING_IDX = 21  # 0x5200 (H=326, V=2208, +1*2/23 -> exact 100.0000 Hz, 92-line VBLANK)
 
 TBL_IDS = 0x00DC7B5C
 TBL_CROP = 0x00DC7BD8
@@ -101,10 +103,13 @@ STP_BLK1_BASE = 0x0119FF90
 STP_SLOT_3K = 13
 DRVREC_STRIDE = 0x170
 
-# ALL FOUR ZPD_sel (0x00793D9A) MOVW redirects -> 0x5002 ZPD structs (0x00D4C89C, 0x00D4CB0C)
+# ALL SIX ZPD_sel (0x00793D9A) MOVW redirects -> 0x5002 ZPD structs (0x00D4C89C, 0x00D4CB0C)
+# Covers 0x07e0/0x07e2 (idx 0..1) and 0x0820..0x08d0 (idx 2..7).
 ZPD_SEL_REDIRECTS = (
     (0x00793F02, bytes.fromhex("4af6cc50"), bytes.fromhex("4cf60c30"), "movw r0, #0xcb0c"),
+    (0x00793F8E, bytes.fromhex("4af6ec00"), bytes.fromhex("4cf60c30"), "movw r0, #0xcb0c"),
     (0x00793FE4, bytes.fromhex("4af65c30"), bytes.fromhex("4cf69c00"), "movw r0, #0xc89c"),
+    (0x00794034, bytes.fromhex("4af27c60"), bytes.fromhex("4cf69c00"), "movw r0, #0xc89c"),
     (0x0079407E, bytes.fromhex("4bf2ac20"), bytes.fromhex("4cf60c30"), "movw r0, #0xcb0c"),
     (0x007940D4, bytes.fromhex("4bf23c00"), bytes.fromhex("4cf69c00"), "movw r0, #0xc89c"),
 )
@@ -685,22 +690,27 @@ def build_rom_sites(cp: bytes) -> tuple[list[tuple[int, bytes, bytes]], bytes, b
         cp_pal[off : off + len(new_pal)] = new_pal
         cp_ntsc[off : off + len(new_ntsc)] = new_ntsc
 
-    # 1. Verify exact PAL 50.000000 Hz & NTSC 59.940060 Hz timings at idx=19 (0x5002)
+    # 1. Verify exact PAL 50.000000 Hz, PAL 100.000000 Hz & NTSC 59.940060 Hz timings
     tpal19 = cp_rd(cp, TBL_TPAL + SRC_IDX * 24, 24)
     hp, vp, ap, dp, np_ = struct.unpack_from("<IIBBB", tpal19, 0)
     assert (hp, vp, ap, dp, np_) == (326, 4416, 1, 23, 2)
     assert abs((hp + ap * (np_ / dp)) * vp - 1440000.0) < 1e-6
+
+    tpal100 = cp_rd(cp, TBL_TPAL + PAL_100P_TIMING_IDX * 24, 24)
+    hp1, vp1, ap1, dp1, np1 = struct.unpack_from("<IIBBB", tpal100, 0)
+    assert (hp1, vp1, ap1, dp1, np1) == (326, 2208, 1, 23, 2)
+    assert abs((hp1 + ap1 * (np1 / dp1)) * vp1 - 720000.0) < 1e-6
 
     tntsc19 = cp_rd(cp, TBL_TNTSC + SRC_IDX * 24, 24)
     hn, vn, an, dn, nn = struct.unpack_from("<IIBBB", tntsc19, 0)
     assert (hn, vn, an, dn, nn) == (326, 3680, 1, 46, 19)
     assert abs((hn + an * (nn / dn)) * vn - 1201200.0) < 1e-4
 
-    # 2. COLMAP[2..7] = 6 (true 2x2 binning)
+    # 2. COLMAP[0..7] = 6 (true 2x2 binning)
     for idx in TARGET_IDXS:
         add_rom(TBL_COLMAP + idx * 4, struct.pack("<I", 6))
 
-    # 3. Copy idx=19 tables to idx=2..7 (keeping original mode IDs in GEO & ZPD, T28[0]=0 Movie, t24[0]=0)
+    # 3. Copy idx=19 tables to idx=0..7 (keeping original mode IDs in GEO & ZPD, T28[0]=0 Movie, t24[0]=0)
     crop19 = cp_rd(cp, TBL_CROP + SRC_IDX * 20, 20)
     t28_19 = bytearray(cp_rd(cp, TBL_T28 + SRC_IDX * 28, 28))
     assert t28_19[0] == 2
@@ -711,6 +721,10 @@ def build_rom_sites(cp: bytes) -> tuple[list[tuple[int, bytes, bytes]], bytes, b
     t24_19[0] = 0
     t24_19_b = bytes(t24_19)
     t3c_19 = cp_rd(cp, TBL_T3C + SRC_IDX * 28, 28)
+    t3c_100 = bytearray(t3c_19)
+    assert struct.unpack_from("<H", t3c_100, 0x0A)[0] == 1
+    struct.pack_into("<H", t3c_100, 0x0A, 2)  # 100p frame-rate multiplier (matches stock 0x07e0/0x5200)
+    t3c_100_b = bytes(t3c_100)
     s0_19 = cp_rd(cp, TBL_S0 + SRC_IDX * 38, 38)
     s1_19 = cp_rd(cp, TBL_S1 + SRC_IDX * 38, 38)
     lc_19 = cp_rd(cp, TBL_LC + SRC_IDX * 14, 14)
@@ -731,11 +745,11 @@ def build_rom_sites(cp: bytes) -> tuple[list[tuple[int, bytes, bytes]], bytes, b
         add_rom(TBL_CROP + idx * 20, crop19)
         add_rom(TBL_T28 + idx * 28, t28_19_b)
         add_rom(TBL_T1C + idx * 12, t1c_19)
-        # Emit BOTH TPAL and TNTSC ROM patches so both 50/25p PAL and 59.94/29.97p NTSC are exact!
-        add_rom(TBL_TPAL + idx * 24, tpal19)
+        # Emit BOTH TPAL and TNTSC ROM patches (idx=0 gets PAL 100p V=2208 + t3c[+10]=2)
+        add_rom(TBL_TPAL + idx * 24, tpal100 if idx == 0 else tpal19)
         add_rom(TBL_TNTSC + idx * 24, tntsc19)
         add_rom(TBL_T24 + idx * 16, t24_19_b)
-        add_rom(TBL_T3C + idx * 28, t3c_19)
+        add_rom(TBL_T3C + idx * 28, t3c_100_b if idx == 0 else t3c_19)
         add_rom(TBL_S0 + idx * 38, s0_19)
         add_rom(TBL_S1 + idx * 38, s1_19)
         add_rom(TBL_LC + idx * 14, lc_19)
@@ -766,7 +780,7 @@ def build_rom_sites(cp: bytes) -> tuple[list[tuple[int, bytes, bytes]], bytes, b
     isp_r_new = build_2stripe_isp_record(tmpl_r, r5002, is_right=True, **common)
     assert (24576 + (12 + 1536) * 4096) / 4096.0 == 1528 + (24576 + (12 + 8) * 4096) / 4096.0 == 1554.0
 
-    for va_l, va_r in ((0x00D3885C, 0x00D39414), (0x00D39FCC, 0x00D3AB84)):
+    for va_l, va_r in ((0x00D370EC, 0x00D37CA4), (0x00D3885C, 0x00D39414), (0x00D39FCC, 0x00D3AB84)):
         add_rom(va_l, isp_l_new)
         add_rom(va_r, isp_r_new)
 
@@ -896,7 +910,7 @@ def build_drvrec_tables(cp_stock: bytes, cp_pal: bytes, cp_ntsc: bytes) -> tuple
     # Verify exact timing words written to DRVREC
     for k, idx in enumerate(TARGET_IDXS):
         assert struct.unpack_from("<H", pal_new[k], 0x28)[0] == 326
-        assert struct.unpack_from("<H", pal_new[k], 0x2C)[0] == 4416
+        assert struct.unpack_from("<H", pal_new[k], 0x2C)[0] == (2208 if idx == 0 else 4416)
         assert struct.unpack_from("<H", ntsc_new[k], 0x28)[0] == 326
         assert struct.unpack_from("<H", ntsc_new[k], 0x2C)[0] == 3680
         assert struct.unpack_from("<I", pal_old[k], 0x24)[0] == TARGET_MIDS[k]
@@ -943,7 +957,9 @@ def build_avcam_sites(av: bytes) -> tuple[list[tuple[int, bytes, bytes]], list[t
         codec = struct.unpack_from("<I", av, off)[0]
         w, h = struct.unpack_from("<HH", av, off + 0x7E)
         cr = struct.unpack_from("<I", av, off + 0x08)[0]
-        if codec not in (4, 24) or (w, h) != (3840, 2160) or cr not in (0, 1, 2, 3):
+        if (w, h) != (3840, 2160):
+            continue
+        if not ((codec == 4 and cr in (0, 1, 2, 3, 8)) or (codec == 24 and cr in (0, 1, 2, 3))):
             continue
         counts[(codec, cr)] = counts.get((codec, cr), 0) + 1
         key = struct.unpack_from("<I", av, off + 0x28)[0]
@@ -964,7 +980,7 @@ def build_avcam_sites(av: bytes) -> tuple[list[tuple[int, bytes, bytes]], list[t
         cc_es_pairs.append((idx, ai))
 
     assert counts == {
-        (4, 0): 9, (4, 1): 9, (4, 2): 11, (4, 3): 11,
+        (4, 0): 9, (4, 1): 9, (4, 2): 11, (4, 3): 11, (4, 8): 6,
         (24, 0): 3, (24, 1): 3, (24, 2): 5, (24, 3): 5,
     }, f"unexpected CC counts: {counts}"
 
@@ -1040,7 +1056,7 @@ def verify_cp_unicorn(cp_pal: bytes, cp_ntsc: bytes) -> None:
         uc.mem_map(0x02000000, 0x00100000)
         ARG, RET = 0x02010000, 0x02090000
 
-        for mid, exp_zpd in [(0x07E2, 6), (0x5002, 5)] + [(m, 5) for m in TARGET_MIDS]:
+        for mid, exp_zpd in [(0x0AE0, 11), (0x5002, 5)] + [(m, 5) for m in TARGET_MIDS]:
             uc.reg_write(A.UC_ARM_REG_SP, 0x020F0000)
             uc.reg_write(A.UC_ARM_REG_R6, mid)
             uc.emu_start(0x003D2320 | 1, 0x003D235A, count=5000)
@@ -1055,7 +1071,12 @@ def verify_cp_unicorn(cp_pal: bytes, cp_ntsc: bytes) -> None:
                 uc.emu_start(0x00793D9A | 1, RET, count=5000)
                 assert uc.reg_read(A.UC_ARM_REG_R0) == exp_va
 
-        for mid, exp_l, exp_r in ((0x0820, 0x00D3885C, 0x00D39414), (0x0830, 0x00D39FCC, 0x00D3AB84)):
+        for mid, exp_l, exp_r in (
+            (0x07E0, 0x00D370EC, 0x00D37CA4),
+            (0x07E2, 0x00D370EC, 0x00D37CA4),
+            (0x0820, 0x00D3885C, 0x00D39414),
+            (0x0830, 0x00D39FCC, 0x00D3AB84),
+        ):
             for pipe_id, exp_va, is_r in ((0x0E, exp_l, False), (0x1A, exp_r, True)):
                 uc.mem_write(ARG, struct.pack("<IIIBB", mid, 0, pipe_id, 0, 0) + b"\x00\x00")
                 uc.reg_write(A.UC_ARM_REG_SP, 0x020F0000)
@@ -1190,7 +1211,7 @@ def verify_libmpr_writer_unicorn(lm_stock: bytes, lm_sites: list[tuple[int, byte
     u.mem_map(OBJ, 0x10000)
     u.mem_map(SP - 0x10000, 0x20000)
     u.mem_map(RET, 4096)
-    for fps_q, exp_lvl in ((0x3BF0A6, 0x34), (0x320000, 0x34), (0x1DF853, 0x33), (0x190000, 0x33)):
+    for fps_q, exp_lvl in ((0x640000, 0x3C), (0x3BF0A6, 0x34), (0x320000, 0x34), (0x1DF853, 0x33), (0x190000, 0x33)):
         cfg = bytearray(64)
         struct.pack_into("<I", cfg, 0x20, fps_q)
         struct.pack_into("<HH", cfg, 0x28, OUT_H_PX, OUT_W)
