@@ -680,6 +680,20 @@ static void *sigma_worker(void *arg)
     return NULL;
 }
 
+static void sigma_sync_menu_options(void)
+{
+    g_sigma_opts[OPT_MODE].value = g_cfg.mode;
+    g_sigma_opts[OPT_TRIGGER].value = g_cfg.trigger;
+    g_sigma_opts[OPT_DIAL_FRONT].value = g_cfg.dial_front;
+    g_sigma_opts[OPT_DIAL_REAR].value = g_cfg.dial_rear;
+#if SIGMA_DIAL_COUNT >= 4
+    g_sigma_opts[OPT_DIAL_REAR_R].value = g_cfg.dial_rear_r;
+#endif
+    g_sigma_opts[OPT_DIAL_WHEEL].value = g_cfg.dial_wheel;
+    g_sigma_opts[OPT_OSD].value = g_cfg.osd;
+    g_sigma_opts[OPT_PB_TRIGGER].value = clamp_i(g_cfg.pb_trigger, 0, 2);
+}
+
 __attribute__((visibility("default")))
 PilotStatus pilot_module_init(const PilotApi *api)
 {
@@ -700,13 +714,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
     pthread_mutex_unlock(&g_init_lock);
 
     sigma_load_config();
-    g_sigma_opts[OPT_MODE].value = g_cfg.mode;
-    g_sigma_opts[OPT_TRIGGER].value = g_cfg.trigger;
-    g_sigma_opts[OPT_DIAL_FRONT].value = g_cfg.dial_front;
-    g_sigma_opts[OPT_DIAL_REAR].value = g_cfg.dial_rear;
-    g_sigma_opts[OPT_DIAL_WHEEL].value = g_cfg.dial_wheel;
-    g_sigma_opts[OPT_OSD].value = g_cfg.osd;
-    g_sigma_opts[OPT_PB_TRIGGER].value = clamp_i(g_cfg.pb_trigger, 0, 2);
+    sigma_sync_menu_options();
 
     const PilotUiMenuSpec menu_spec = {
         .struct_size  = sizeof(PilotUiMenuSpec),

@@ -377,8 +377,6 @@ int sigma_pb_exit_key(uint32_t code)
         return 1;
     switch (code) {
     case SIGMA_KEY_FN:
-    case SIGMA_KEY_C1:
-    case SIGMA_KEY_C2:
     case SIGMA_KEY_AEL:
     case SIGMA_KEY_AF_ON:
         return 1;
@@ -574,12 +572,13 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                             }
                             return result;
                         }
-                        if (sigma_pb_opened() && sigma_pb_exit_key(words[0]) && g_free_msg) {
+                        const int playback = sigma_pb_opened();
+                        if (playback && sigma_pb_exit_key(words[0]) && g_free_msg) {
                             swallow = 1;
                             push = words[2] == 1u;
                             if (push) exit_key = words[0];
-                        } else if ((words[0] == SIGMA_KEY_SHUTTER_HALF || (words[0] == SIGMA_KEY_SHUTTER_FULL && sigma_pb_opened()) ||
-                             (words[0] == SIGMA_KEY_PLAYBACK && sigma_pb_opened())) && words[2] == 1u) {
+                        } else if ((words[0] == SIGMA_KEY_SHUTTER_HALF || (words[0] == SIGMA_KEY_SHUTTER_FULL && playback) ||
+                             (words[0] == SIGMA_KEY_PLAYBACK && playback)) && words[2] == 1u) {
                             /* Half-press shutter immediately exits SigmaUI back to LiveView
                              * and passes S1 straight through so AF locks with zero delay. */
                             __atomic_store_n(&g_menu_open, 0, __ATOMIC_RELEASE);
@@ -589,8 +588,9 @@ static int sigma_receive_hook(unsigned int queue, void **message, long timeout)
                         } else {
                             uint32_t trig_key = 0u;
                             int is_hold = 0;
-                            trigger_key_info(__atomic_load_n(&g_trigger_mode, __ATOMIC_ACQUIRE),
-                                             &trig_key, &is_hold);
+                            if (!playback)
+                                trigger_key_info(__atomic_load_n(&g_trigger_mode, __ATOMIC_ACQUIRE),
+                                                 &trig_key, &is_hold);
                             if (is_sigma_consumed_key(words[0], trig_key)) {
                                 swallow = (g_free_msg != NULL);
                                 if (swallow && !is_hold && words[0] == trig_key && words[2] == 1u)
