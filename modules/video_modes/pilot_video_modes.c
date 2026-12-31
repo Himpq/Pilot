@@ -49,7 +49,7 @@
 #include <time.h>
 #include <unistd.h>
 
-PILOT_MODULE_META("video_modes", "0.3.4", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs50,hs24,og3k,og3k_bin=25-60p+pdaf_ch+af_rcoutx,og2k=375si+320m,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx")
+PILOT_MODULE_META("video_modes", "0.3.10", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs25p+hs30p_stock,og30p,hs50,hs24,og3k,og3k_bin=25-100p+af_rcoutx,og2k=375si+320m,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx,cp_batch,sm2_guard,fast_ee,no_rec_sw")
 
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
@@ -70,7 +70,7 @@ static const char *const kModeNames[VMODE_COUNT] = {
     "4K OpenGate (24/25/50p)",
     "5.76K OpenGate (24p/25p)",
     "3K OpenGate (3072x2048)",
-    "3K Bin OG (25-60p)"
+    "3K Bin OG (25-100p)"
 };
 
 /* --- Shared hardware bases --- */
@@ -142,6 +142,9 @@ static const char *const kModeNames[VMODE_COUNT] = {
 #define APPFW_SEQ_ID_DISP_UPDATE    0x32Fu
 #define APPFW_SEQ_ID_PS_START       0x38u /* sequence_req_start_power_save_for_movie_menu */
 #define APPFW_SEQ_ID_PS_END         0x39u /* sequence_req_end_power_save_for_movie_menu */
+#define APPFW_BG_PS_20_OFF          0x349D884ULL /* 0x8102021f cmd=0x20: stop EE & free DMM 0x6fa/0x57f */
+#define APPFW_BG_PS_21_OFF          0x349D8C4ULL /* 0x8102021f cmd=0x21: resume EE state */
+#define APPFW_EE_3000_OFF           0x3498B84ULL /* 0x90030001 cmd=0x3000: restart movie EE */
 
 /* --- Sony UI Movie File Format RIDs (string_*_func_j.uxc, ILCE-6700 2.00) --- */
 #define RID_XAVC_HS_4K              0x0200856Fu
@@ -349,7 +352,9 @@ static void wait_appfw_settle(const PilotApi *api, u32 settle_ms) {
         find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
         void *mgr = get_mgr();
         if (mgr) {
-            for (u32 w = 0; w < 60u && find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT); ++w)
+            for (u32 w = 0; w < 60u &&
+                 (find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS) ||
+                  find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT)); ++w)
                 usleep(50000);
         }
     }
@@ -1277,8 +1282,10 @@ static int run_mode_transition(const PilotApi *api, u32 target_sysmode) {
     u32 sm_in = read_appfw_sysmode(api);
 
     set_sysmode(target_sysmode, 0u);
-    u64 done_cond = 0;
-    start_mt(mgr, APPFW_SEQ_ID_MODE_TRANS, &done_cond, 1u);
+    /* Must outlive any timeout because sequence_mode_transition (0x25) runs asynchronously. */
+    static u64 s_mt_done_cond = 0;
+    __atomic_store_n(&s_mt_done_cond, 0u, __ATOMIC_RELEASE);
+    start_mt(mgr, APPFW_SEQ_ID_MODE_TRANS, &s_mt_done_cond, 1u);
     usleep(50000);
     u32 w = 0;
     for (w = 0; w < 100u && find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS); ++w)
@@ -2932,49 +2939,68 @@ static const char *apply_al_avcam_items(const al6k_ap_patch_t *items, size_t cou
 
 static const char *apply_al_cp_ro_items(const PilotApi *api, const al6k_cp_patch_t *items,
                                         size_t count, int enable, u32 *applied, u32 *skipped) {
-    for (size_t k = 0; k < count; ++k) {
-        size_t i = enable ? k : (count - 1u - k);
+    if (count == 0u)
+        return "APPLY_OK";
+    VmodCpItem *batch = malloc(count * sizeof(*batch));
+    if (!batch)
+        return "CP_ALLOC_FAIL";
+    for (size_t i = 0u; i < count; ++i) {
         const al6k_cp_patch_t *it = &items[i];
-        const u8 *exp = enable ? it->old_b : it->new_b;
-        const u8 *rep = enable ? it->new_b : it->old_b;
-        PilotStatus rc = vmod_patch_cp((u64)it->addr, exp, rep, (size_t)it->len, 1, applied, skipped);
-        if (rc != PILOT_STATUS_OK) {
-            u8 cur[4] = {0};
-            (void)api->cp_mem->read((u64)it->addr, cur, it->len < 4u ? it->len : 4u);
-            char err[128];
-            snprintf(err, sizeof(err),
-                     "VMOD_UIPC_ERR idx=%u va=0x%08x len=%u en=%d rc=%d cur=%02x%02x%02x%02x",
-                     (unsigned)i, it->addr, (unsigned)it->len, enable, (int)rc,
-                     cur[0], cur[1], cur[2], cur[3]);
-            pm_emit_log(api, err);
-            return "CP_UIPC_FAIL";
-        }
+        batch[i].address = (uint64_t)it->addr;
+        batch[i].expected = enable ? it->old_b : it->new_b;
+        batch[i].after = enable ? it->new_b : it->old_b;
+        batch[i].len = (size_t)it->len;
+    }
+    size_t fail_idx = 0u;
+    /* Coalesce nearby static CP RO table edits (gap <= 64B, span <= 256B) under one lock. */
+    PilotStatus rc = vmod_patch_cp_batch(batch, count, 1, 64u, applied, skipped, &fail_idx);
+    free(batch);
+    if (rc != PILOT_STATUS_OK) {
+        const al6k_cp_patch_t *it = &items[fail_idx];
+        u8 cur[4] = {0};
+        (void)api->cp_mem->read((u64)it->addr, cur, it->len < 4u ? it->len : 4u);
+        char err[128];
+        snprintf(err, sizeof(err),
+                 "VMOD_UIPC_ERR idx=%u va=0x%08x len=%u en=%d rc=%d cur=%02x%02x%02x%02x",
+                 (unsigned)fail_idx, it->addr, (unsigned)it->len, enable, (int)rc,
+                 cur[0], cur[1], cur[2], cur[3]);
+        pm_emit_log(api, err);
+        return "CP_UIPC_FAIL";
     }
     return "APPLY_OK";
 }
 
 static const char *apply_al_cp_ram_items(const PilotApi *api, const al6k_cp_patch_t *items,
                                          size_t count, int enable, u32 *applied, u32 *skipped) {
-    u8 cur[64];
-    for (size_t k = 0; k < count; ++k) {
-        size_t i = enable ? k : (count - 1u - k);
+    if (count == 0u)
+        return "APPLY_OK";
+    VmodCpItem *batch = malloc(count * sizeof(*batch));
+    if (!batch)
+        return "CP_ALLOC_FAIL";
+    for (size_t i = 0u; i < count; ++i) {
         const al6k_cp_patch_t *it = &items[i];
-        const u8 *exp = enable ? it->old_b : it->new_b;
-        const u8 *rep = enable ? it->new_b : it->old_b;
-        if (it->len == 0u || it->len > sizeof(cur)) return "CP_LEN_ERR";
-        if (api->cp_mem->read((u64)it->addr, cur, it->len) != PILOT_STATUS_OK) return "CP_DMA_RD_FAIL";
-        if (memcmp(cur, rep, it->len) == 0) { (*skipped)++; continue; }
-        if (memcmp(cur, exp, it->len) != 0) {
-            char err[128];
-            snprintf(err, sizeof(err), "VMOD_DMA_ERR idx=%u va=0x%08x step=cmp cur=%02x%02x%02x%02x",
-                     (unsigned)i, it->addr, cur[0], it->len > 1u ? cur[1] : 0u,
-                     it->len > 2u ? cur[2] : 0u, it->len > 3u ? cur[3] : 0u);
-            pm_emit_log(api, err);
-            return "CP_DMA_MISMATCH";
-        }
-        if (vmod_patch_cp(it->addr, cur, rep, it->len, 0, NULL, NULL) != PILOT_STATUS_OK)
-            return "CP_DMA_WR_FAIL";
-        (*applied)++;
+        batch[i].address = (uint64_t)it->addr;
+        batch[i].expected = enable ? it->old_b : it->new_b;
+        batch[i].after = enable ? it->new_b : it->old_b;
+        batch[i].len = (size_t)it->len;
+    }
+    size_t fail_idx = 0u;
+    /* Keep max_gap=0 for live CP RAM structs so untouched neighbor fields are never rewritten. */
+    PilotStatus rc = vmod_patch_cp_batch(batch, count, 0, 0u, applied, skipped, &fail_idx);
+    free(batch);
+    if (rc != PILOT_STATUS_OK) {
+        const al6k_cp_patch_t *it = &items[fail_idx];
+        u8 cur[4] = {0};
+        (void)api->cp_mem->read((u64)it->addr, cur, it->len < 4u ? it->len : 4u);
+        char err[128];
+        snprintf(err, sizeof(err),
+                 "VMOD_DMA_ERR idx=%u va=0x%08x step=%s cur=%02x%02x%02x%02x",
+                 (unsigned)fail_idx, it->addr,
+                 rc == PILOT_STATUS_CONFLICT ? "cmp" : "wr",
+                 cur[0], it->len > 1u ? cur[1] : 0u,
+                 it->len > 2u ? cur[2] : 0u, it->len > 3u ? cur[3] : 0u);
+        pm_emit_log(api, err);
+        return rc == PILOT_STATUS_CONFLICT ? "CP_DMA_MISMATCH" : "CP_DMA_WR_FAIL";
     }
     return "APPLY_OK";
 }
@@ -2986,10 +3012,12 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
     const char *rc_sen_ro = "SKIP", *rc_dmm = "SKIP", *rc_sen_ram = "SKIP";
     const char *rc_srec = "SKIP", *rc_cp = "SKIP";
     const char *rc_50ro = "SKIP", *rc_50ram = "SKIP", *rc_50sr = "SKIP";
+    const char *rc_30ro = "SKIP", *rc_30sr = "SKIP";
     const char *rc_px_ap = "SKIP", *rc_px_av = "SKIP", *rc_pins = "SKIP";
 
     int pal = detect_timing_pal(api);
     int use_50p = (kind == 1 || kind == 2) && pal;
+    int use_30p = (kind == 1 || kind == 2) && !pal;
     const al6k_cp_patch_t *srec_ptr = pal ? AL6K_SREC_PAL_CP_RAM : AL6K_SREC_NTSC_CP_RAM;
     size_t srec_n = pal ? AL6K_SREC_PAL_CP_RAM_COUNT : AL6K_SREC_NTSC_CP_RAM_COUNT;
     const al6k_cp_patch_t *mode_cp = kind == 2 ? AL3K_CP_RAM : (kind == 1 ? AL6K_4K_CP_RAM : AL6K_57K_CP_RAM);
@@ -3008,17 +3036,22 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
     (void)vmod_cp_dcache_flush_spans(api, al_pre, kind == 0 ? 4u : 3u);
 
     if (enable) {
-        char step[64];
+        char step[96];
+        uint64_t t_step = vmod_now_ms(), t_now = t_step;
         snprintf(step, sizeof(step), "VMOD_AL_STEP s=pre_flush kind=%d pal=%d", kind, pal);
         pm_emit_log(api, step);
         /* Cold AP + AV-CAM + CP RO tables first; live DMM/Sensor/idx3 RAM last right before 0xCA.
          * Gate every layer on the previous layer succeeding to avoid half-patched hybrids. */
         rc_mp = apply_al_libmpr_items(mode_mp, mode_mp_n, 1, &w_mp, &sk_mp);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=avcam kind=%d mpr=%s", kind, rc_mp);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=avcam kind=%d mpr=%s dt=%llu", kind, rc_mp, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_mp, "APPLY_OK") == 0)
             rc_av = apply_al_avcam_items(mode_av, mode_av_n, 1, &w_av, &sk_av);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ro kind=%d av=%s", kind, rc_av);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ro kind=%d av=%s dt=%llu", kind, rc_av, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_av, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_lcd = "SUSPEND_ABORT";
@@ -3030,11 +3063,17 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
             rc_50ro = use_50p
                 ? apply_al_cp_ro_items(api, AL6K_50P_SENSOR_CP_RO, AL6K_50P_SENSOR_CP_RO_COUNT, 1, &w_cp, &sk_cp)
                 : "APPLY_OK";
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ram kind=%d ro=%s", kind, rc_50ro);
+        if (strcmp(rc_50ro, "APPLY_OK") == 0)
+            rc_30ro = use_30p
+                ? apply_al_cp_ro_items(api, AL6K_30P_CP_RO, AL6K_30P_CP_RO_COUNT, 1, &w_cp, &sk_cp)
+                : "APPLY_OK";
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ram kind=%d ro=%s dt=%llu", kind, rc_30ro, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
-        if (strcmp(rc_50ro, "APPLY_OK") == 0 && vmod_pm_is_suspending())
+        if (strcmp(rc_30ro, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_dmm = "SUSPEND_ABORT";
-        else if (strcmp(rc_50ro, "APPLY_OK") == 0)
+        else if (strcmp(rc_30ro, "APPLY_OK") == 0)
             rc_dmm = apply_al_cp_ram_items(api, AL6K_DMM_CP_RAM, AL6K_DMM_CP_RAM_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_dmm, "APPLY_OK") == 0)
             rc_sen_ram = apply_al_cp_ram_items(api, AL6K_SENSOR_CP_RAM, AL6K_SENSOR_CP_RAM_COUNT, 1, &w_cp, &sk_cp);
@@ -3049,14 +3088,20 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
                 ? apply_al_cp_ram_items(api, AL6K_50P_SREC_PAL_CP_RAM, AL6K_50P_SREC_PAL_CP_RAM_COUNT, 1, &w_cp, &sk_cp)
                 : "APPLY_OK";
         if (strcmp(rc_50sr, "APPLY_OK") == 0)
+            rc_30sr = "APPLY_OK";
+        if (strcmp(rc_30sr, "APPLY_OK") == 0)
             rc_cp = apply_al_cp_ram_items(api, mode_cp, mode_cp_n, 1, &w_cp, &sk_cp);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_ap kind=%d ram=%s", kind, rc_cp);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_ap kind=%d ram=%s dt=%llu", kind, rc_cp, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_cp, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_px_ap = "SUSPEND_ABORT";
         else if (strcmp(rc_cp, "APPLY_OK") == 0)
             rc_px_ap = apply_large_og_proxy_ap(1);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_av kind=%d px_ap=%s", kind, rc_px_ap);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_av kind=%d px_ap=%s dt=%llu", kind, rc_px_ap, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_px_ap, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_px_av = "SUSPEND_ABORT";
@@ -3068,6 +3113,8 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
         rc_pins = "NOCP";
         rc_cp = apply_al_cp_ram_items(api, mode_cp, mode_cp_n, 0, &w_cp, &sk_cp);
         if (strcmp(rc_cp, "APPLY_OK") == 0)
+            rc_30sr = "APPLY_OK";
+        if (strcmp(rc_30sr, "APPLY_OK") == 0)
             rc_50sr = use_50p
                 ? apply_al_cp_ram_items(api, AL6K_50P_SREC_PAL_CP_RAM, AL6K_50P_SREC_PAL_CP_RAM_COUNT, 0, &w_cp, &sk_cp)
                 : "APPLY_OK";
@@ -3082,6 +3129,10 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
         if (strcmp(rc_sen_ram, "APPLY_OK") == 0)
             rc_dmm = apply_al_cp_ram_items(api, AL6K_DMM_CP_RAM, AL6K_DMM_CP_RAM_COUNT, 0, &w_cp, &sk_cp);
         if (strcmp(rc_dmm, "APPLY_OK") == 0)
+            rc_30ro = use_30p
+                ? apply_al_cp_ro_items(api, AL6K_30P_CP_RO, AL6K_30P_CP_RO_COUNT, 0, &w_cp, &sk_cp)
+                : "APPLY_OK";
+        if (strcmp(rc_30ro, "APPLY_OK") == 0)
             rc_50ro = use_50p
                 ? apply_al_cp_ro_items(api, AL6K_50P_SENSOR_CP_RO, AL6K_50P_SENSOR_CP_RO_COUNT, 0, &w_cp, &sk_cp)
                 : "APPLY_OK";
@@ -3101,9 +3152,9 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
 
     char line[384];
     snprintf(line, sizeof(line),
-             "%s en=%d pal=%d dmm=%s sro=%s sram=%s srec=%s s50=%s/%s/%s cp=%s lcd=%s mpr=%s av=%s px=%s/%s/%s w=%u/%u/%u sk=%u/%u/%u",
+             "%s en=%d pal=%d dmm=%s sro=%s sram=%s srec=%s s50=%s/%s/%s s30=%s/%s cp=%s lcd=%s mpr=%s av=%s px=%s/%s/%s w=%u/%u/%u sk=%u/%u/%u",
              kind == 2 ? "VMOD_OG3K" : (kind == 1 ? "VMOD_OG4K" : "VMOD_OG57K"), enable, pal,
-             rc_dmm, rc_sen_ro, rc_sen_ram, rc_srec, rc_50ro, rc_50ram, rc_50sr,
+             rc_dmm, rc_sen_ro, rc_sen_ram, rc_srec, rc_50ro, rc_50ram, rc_50sr, rc_30ro, rc_30sr,
              rc_cp, rc_lcd, rc_mp, rc_av, rc_px_ap, rc_px_av, rc_pins,
              w_cp, w_mp, w_av, sk_cp, sk_mp, sk_av);
     pm_emit_log(api, line);
@@ -3115,6 +3166,8 @@ static int run_al_og(const PilotApi *api, int kind, int enable) {
            (strcmp(rc_50ro, "APPLY_OK") == 0) &&
            (strcmp(rc_50ram, "APPLY_OK") == 0) &&
            (strcmp(rc_50sr, "APPLY_OK") == 0) &&
+           (strcmp(rc_30ro, "APPLY_OK") == 0) &&
+           (strcmp(rc_30sr, "APPLY_OK") == 0) &&
            (strcmp(rc_cp, "APPLY_OK") == 0) &&
            (strcmp(rc_lcd, "APPLY_OK") == 0) &&
            (strcmp(rc_mp, "APPLY_OK") == 0) &&
@@ -3147,15 +3200,18 @@ static int swap_al_og(const PilotApi *api, int from_kind, int to_kind) {
     const char *rc_ocp = "SKIP", *rc_omp = "SKIP", *rc_oav = "SKIP";
     const char *rc_ncp = "SKIP", *rc_nmp = "SKIP", *rc_nav = "SKIP";
     const char *rc_50ro = "APPLY_OK", *rc_50ram = "APPLY_OK", *rc_50sr = "APPLY_OK";
+    const char *rc_30ro = "APPLY_OK", *rc_30sr = "APPLY_OK";
     const char *rc_pins = "SKIP";
 
-    VmodCpSpan swap_pre[3];
+    VmodCpSpan swap_pre[4];
     size_t swap_pre_n = 0u;
     swap_pre[swap_pre_n++] = (VmodCpSpan){ 0x0199ECC4u, 0x0199EEB4u };
     if (from_kind == 0 || to_kind == 0)
         swap_pre[swap_pre_n++] = (VmodCpSpan){ 0x025B71D8u, 0x025B71E0u };
     if (pal && ((from_kind == 0) != (to_kind == 0)))
         swap_pre[swap_pre_n++] = (VmodCpSpan){ 0x025DB022u, 0x025DB188u };
+    if (!pal && ((from_kind == 0) != (to_kind == 0)))
+        swap_pre[swap_pre_n++] = (VmodCpSpan){ 0x025DAEACu, 0x025DB2FCu };
     (void)vmod_cp_dcache_flush_spans(api, swap_pre, swap_pre_n);
 
     rc_omp = apply_al_libmpr_items(old_mp, old_mp_n, 0, &w_mp, &sk_mp);
@@ -3177,23 +3233,32 @@ static int swap_al_og(const PilotApi *api, int from_kind, int to_kind) {
             rc_50ram = apply_al_cp_ram_items(api, AL6K_50P_SENSOR_CP_RAM, AL6K_50P_SENSOR_CP_RAM_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_50ram, "APPLY_OK") == 0)
             rc_50sr = apply_al_cp_ram_items(api, AL6K_50P_SREC_PAL_CP_RAM, AL6K_50P_SREC_PAL_CP_RAM_COUNT, 1, &w_cp, &sk_cp);
+    } else if (strcmp(rc_nav, "APPLY_OK") == 0 && !pal && (from_kind == 1 || from_kind == 2) && to_kind == 0) {
+        rc_30sr = "APPLY_OK";
+        rc_30ro = apply_al_cp_ro_items(api, AL6K_30P_CP_RO, AL6K_30P_CP_RO_COUNT, 0, &w_cp, &sk_cp);
+    } else if (strcmp(rc_nav, "APPLY_OK") == 0 && !pal && from_kind == 0 && (to_kind == 1 || to_kind == 2)) {
+        rc_30ro = apply_al_cp_ro_items(api, AL6K_30P_CP_RO, AL6K_30P_CP_RO_COUNT, 1, &w_cp, &sk_cp);
+        if (strcmp(rc_30ro, "APPLY_OK") == 0)
+            rc_30sr = "APPLY_OK";
     }
     if (strcmp(rc_nav, "APPLY_OK") == 0 &&
         strcmp(rc_50ro, "APPLY_OK") == 0 &&
         strcmp(rc_50ram, "APPLY_OK") == 0 &&
-        strcmp(rc_50sr, "APPLY_OK") == 0)
+        strcmp(rc_50sr, "APPLY_OK") == 0 &&
+        strcmp(rc_30ro, "APPLY_OK") == 0 &&
+        strcmp(rc_30sr, "APPLY_OK") == 0)
         rc_ocp = apply_al_cp_ram_items(api, old_cp, old_cp_n, 0, &w_cp, &sk_cp);
     if (strcmp(rc_ocp, "APPLY_OK") == 0)
         rc_ncp = apply_al_cp_ram_items(api, new_cp, new_cp_n, 1, &w_cp, &sk_cp);
     if (strcmp(rc_ncp, "APPLY_OK") == 0)
         rc_pins = "NOCP";
 
-    char line[320];
+    char line[352];
     snprintf(line, sizeof(line),
-             "VMOD_AL_SWAP %s->%s pal=%d ocp=%s omp=%s oav=%s ncp=%s nmp=%s nav=%s pins=%s s50=%s/%s/%s w=%u/%u/%u sk=%u/%u/%u",
+             "VMOD_AL_SWAP %s->%s pal=%d ocp=%s omp=%s oav=%s ncp=%s nmp=%s nav=%s pins=%s s50=%s/%s/%s s30=%s/%s w=%u/%u/%u sk=%u/%u/%u",
              from_kind == 2 ? "3K" : (from_kind == 1 ? "4K" : "57K"),
              to_kind == 2 ? "3K" : (to_kind == 1 ? "4K" : "57K"), pal,
-             rc_ocp, rc_omp, rc_oav, rc_ncp, rc_nmp, rc_nav, rc_pins, rc_50ro, rc_50ram, rc_50sr,
+             rc_ocp, rc_omp, rc_oav, rc_ncp, rc_nmp, rc_nav, rc_pins, rc_50ro, rc_50ram, rc_50sr, rc_30ro, rc_30sr,
              w_cp, w_mp, w_av, sk_cp, sk_mp, sk_av);
     pm_emit_log(api, line);
 
@@ -3206,7 +3271,9 @@ static int swap_al_og(const PilotApi *api, int from_kind, int to_kind) {
            (strcmp(rc_pins, "NOCP") == 0) &&
            (strcmp(rc_50ro, "APPLY_OK") == 0) &&
            (strcmp(rc_50ram, "APPLY_OK") == 0) &&
-           (strcmp(rc_50sr, "APPLY_OK") == 0);
+           (strcmp(rc_50sr, "APPLY_OK") == 0) &&
+           (strcmp(rc_30ro, "APPLY_OK") == 0) &&
+           (strcmp(rc_30sr, "APPLY_OK") == 0);
 }
 
 /* --- 3K Bin OpenGate (IMX684 0x5002 true 2x2 pixel-binned, 3072x2048, XAVC S + S-I 25-60p) --- */
@@ -3304,21 +3371,26 @@ static int run_og3k_bin(const PilotApi *api, int enable) {
 
     const VmodCpSpan pre_spans[2] = {
         { (u32)CP_IDX3_VA, (u32)(CP_IDX3_VA + 16u) },
-        { AL3K_BIN_DRVREC_BASE + 2u * AL3K_BIN_DRVREC_STRIDE,
+        { AL3K_BIN_DRVREC_BASE,
           AL3K_BIN_DRVREC_BASE + 8u * AL3K_BIN_DRVREC_STRIDE },
     };
     (void)vmod_cp_dcache_flush_spans(api, pre_spans, 2u);
 
     if (enable) {
-        char step[64];
+        char step[96];
+        uint64_t t_step = vmod_now_ms(), t_now = t_step;
         snprintf(step, sizeof(step), "VMOD_AL_STEP s=pre_flush kind=3kbin pal=%d", pal);
         pm_emit_log(api, step);
         rc_mp = apply_al_libmpr_items(AL3K_BIN_LIBMPR, AL3K_BIN_LIBMPR_COUNT, 1, &w_mp, &sk_mp);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=avcam kind=3kbin mpr=%s", rc_mp);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=avcam kind=3kbin mpr=%s dt=%llu", rc_mp, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_mp, "APPLY_OK") == 0)
             rc_av = apply_al_avcam_items(AL3K_BIN_AVCAM, AL3K_BIN_AVCAM_COUNT, 1, &w_av, &sk_av);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ro kind=3kbin av=%s", rc_av);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ro kind=3kbin av=%s dt=%llu", rc_av, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_av, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_lcd = "SUSPEND_ABORT";
@@ -3328,7 +3400,9 @@ static int run_og3k_bin(const PilotApi *api, int enable) {
             rc_s16 = apply_al_cp_ro_items(api, AL3K_BIN_S16_EXTRA, AL3K_BIN_S16_EXTRA_COUNT, 1, &w_cp, &sk_cp);
         if (strcmp(rc_s16, "APPLY_OK") == 0)
             rc_ro = apply_al_cp_ro_items(api, AL3K_BIN_CP_RO, AL3K_BIN_CP_RO_COUNT, 1, &w_cp, &sk_cp);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ram kind=3kbin ro=%s", rc_ro);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=cp_ram kind=3kbin ro=%s dt=%llu", rc_ro, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_ro, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_drv = "SUSPEND_ABORT";
@@ -3336,13 +3410,17 @@ static int run_og3k_bin(const PilotApi *api, int enable) {
             rc_drv = apply_og3k_bin_drvrec(api, pal, 1, &w_cp, &sk_cp);
         if (strcmp(rc_drv, "APPLY_OK") == 0)
             rc_idx3 = apply_og3k_bin_idx3(api, 1, &w_cp, &sk_cp);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_ap kind=3kbin ram=%s", rc_idx3);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_ap kind=3kbin ram=%s dt=%llu", rc_idx3, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_idx3, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_px_ap = "SUSPEND_ABORT";
         else if (strcmp(rc_idx3, "APPLY_OK") == 0)
             rc_px_ap = apply_large_og_proxy_ap(1);
-        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_av kind=3kbin px_ap=%s", rc_px_ap);
+        t_now = vmod_now_ms();
+        snprintf(step, sizeof(step), "VMOD_AL_STEP s=px_av kind=3kbin px_ap=%s dt=%llu", rc_px_ap, (unsigned long long)(t_now - t_step));
+        t_step = t_now;
         pm_emit_log(api, step);
         if (strcmp(rc_px_ap, "APPLY_OK") == 0 && vmod_pm_is_suspending())
             rc_px_av = "SUSPEND_ABORT";
@@ -3387,6 +3465,472 @@ static int run_og3k_bin(const PilotApi *api, int enable) {
              rc_px_ap, rc_px_av, w_cp, w_mp, w_av, sk_cp, sk_mp, sk_av);
     pm_emit_log(api, line);
     return ok;
+}
+
+/* --- NVRAM-safety shield for XAVC HS 4K 25p/30p (sid 0x412) ---
+ * Stock appFw asserts on cold boot (before Pilot loads) if Backup.bin holds
+ * non-stock HS 4K rate=2 (30p) or rate=3 (25p) for item 0x02CF0202 (PSAM) or
+ * 0x02CF0203 (MR 1/2/3 grouped). Intercept both appFw Backup write veneers
+ * (0x356EED0 normal, 0x356EEE8 grouped) and substitute stock-valid rates
+ * (25p->50p, 30p->60p) into a stack byte while keeping live RAM at 25p/30p.
+ * Calling through the PLT keeps pilot_backup_write_probe.so GOT hooks intact. */
+#define APPFW_BKP_WRITE_VENEER_OFF 0x0356EED0ULL
+#define APPFW_BKP_ATTR_VENEER_OFF  0x0356EEE8ULL
+#define APPFW_PLT_BKP_WRITE_OFF    0x0176B6D0ULL
+#define APPFW_PLT_BKP_ATTR_OFF     0x0176C1C0ULL
+#define VMOD_BKP_ITEM_HS4K_FPS     0x02CF0202u
+#define VMOD_BKP_ITEM_HS4K_FPS_GRP 0x02CF0203u
+
+typedef int (*vmod_bkp_write_plt_fn)(u32 sid, u32 item, const void *data);
+typedef int (*vmod_bkp_attr_plt_fn)(u32 slot, u32 sid, u32 item, const void *data);
+
+static vmod_bkp_write_plt_fn g_plt_backup_write = 0;
+static vmod_bkp_attr_plt_fn  g_plt_backup_write_attr = 0;
+static int g_hs4k_nvram_shield_ok = 0;
+
+static int vmod_backup_write_hook(u32 item, const void *data) {
+    u8 safe = 0u;
+    u8 orig = 0u;
+    int clamped = 0;
+    if ((item == VMOD_BKP_ITEM_HS4K_FPS || item == VMOD_BKP_ITEM_HS4K_FPS_GRP) && data) {
+        orig = *(const u8 *)data;
+        if (orig == (u8)VMOD_RATE_25P || orig == (u8)VMOD_RATE_30P) {
+            safe = (orig == (u8)VMOD_RATE_25P) ? (u8)VMOD_RATE_50P : (u8)VMOD_RATE_60P;
+            data = &safe;
+            clamped = 1;
+        }
+    }
+    int rc = g_plt_backup_write(item >> 16, item, data);
+    if (clamped && g_api) {
+        char msg[112];
+        snprintf(msg, sizeof(msg),
+                 "VMOD_HS25P_NVRAM_SAFE op=write item=0x%08x %u->%u rc=%d",
+                 item, (unsigned)orig, (unsigned)safe, rc);
+        pm_emit_log(g_api, msg);
+    }
+    return rc;
+}
+
+static int vmod_backup_attr_hook(u32 slot, u32 item, const void *data) {
+    u8 safe = 0u;
+    u8 orig = 0u;
+    int clamped = 0;
+    if ((item == VMOD_BKP_ITEM_HS4K_FPS || item == VMOD_BKP_ITEM_HS4K_FPS_GRP) && data) {
+        orig = *(const u8 *)data;
+        if (orig == (u8)VMOD_RATE_25P || orig == (u8)VMOD_RATE_30P) {
+            safe = (orig == (u8)VMOD_RATE_25P) ? (u8)VMOD_RATE_50P : (u8)VMOD_RATE_60P;
+            data = &safe;
+            clamped = 1;
+        }
+    }
+    int rc = g_plt_backup_write_attr(slot, item >> 16, item, data);
+    if (clamped && g_api) {
+        char msg[112];
+        snprintf(msg, sizeof(msg),
+                 "VMOD_HS25P_NVRAM_SAFE op=attr slot=%u item=0x%08x %u->%u rc=%d",
+                 slot, item, (unsigned)orig, (unsigned)safe, rc);
+        pm_emit_log(g_api, msg);
+    }
+    return rc;
+}
+
+static void install_hs4k_nvram_shield(const PilotApi *api) {
+    if (__atomic_load_n(&g_hs4k_nvram_shield_ok, __ATOMIC_ACQUIRE))
+        return;
+    if (!api || !api->memory_read || !api->memory_patch) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=NO_API");
+        return;
+    }
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=NO_APPFW");
+        return;
+    }
+
+    static const u32 exp_write[4] = { 0xAA0103E2u, 0x2A0003E1u, 0x53107C00u, 0x1787F1FDu };
+    static const u32 exp_attr[4]  = { 0xAA0203E3u, 0x2A0103E2u, 0x53107C21u, 0x1787F4B3u };
+    u32 cur_write[4] = {0}, cur_attr[4] = {0};
+    if (api->memory_read((uintptr_t)(appfw + APPFW_BKP_WRITE_VENEER_OFF), cur_write, sizeof(cur_write)) != PILOT_STATUS_OK ||
+        api->memory_read((uintptr_t)(appfw + APPFW_BKP_ATTR_VENEER_OFF),  cur_attr,  sizeof(cur_attr))  != PILOT_STATUS_OK ||
+        memcmp(cur_write, exp_write, sizeof(exp_write)) != 0 ||
+        memcmp(cur_attr,  exp_attr,  sizeof(exp_attr))  != 0) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=BYTES_MISMATCH");
+        return;
+    }
+
+    PilotApHookHub *hub = pilot_ap_hub_acquire();
+    PilotApProcMaps maps;
+    if (!hub || !pilot_ap_load_maps(&maps)) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=NO_HUB");
+        return;
+    }
+
+    u64 anchor = appfw + APPFW_BKP_WRITE_VENEER_OFF;
+    u64 first  = (anchor > 0x07000000ULL) ? (anchor - 0x07000000ULL) : 0x10000ULL;
+    u64 last   = anchor + 0x07000000ULL;
+
+    struct {
+        u32 ldr_x17;
+        u32 br_x17;
+        u64 target;
+    } stubs[2] = {
+        { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)vmod_backup_write_hook },
+        { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)vmod_backup_attr_hook },
+    };
+
+    u64 cave_va = 0ULL;
+    if (!pilot_ap_pool_alloc(hub, &maps, first, last, sizeof(stubs), 16u,
+                             NULL, NULL, &cave_va, NULL)) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=POOL_ALLOC");
+        return;
+    }
+    if (!pilot_ap_pool_write(hub, cave_va, stubs, sizeof(stubs))) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=POOL_WRITE");
+        return;
+    }
+
+    u32 br_write = 0u, br_attr = 0u;
+    if (!pilot_ap_encode_branch(appfw + APPFW_BKP_WRITE_VENEER_OFF, cave_va,        0, &br_write) ||
+        !pilot_ap_encode_branch(appfw + APPFW_BKP_ATTR_VENEER_OFF,  cave_va + 16ULL, 0, &br_attr)) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=BRANCH_RANGE");
+        return;
+    }
+
+    g_plt_backup_write      = (vmod_bkp_write_plt_fn)(uintptr_t)(appfw + APPFW_PLT_BKP_WRITE_OFF);
+    g_plt_backup_write_attr = (vmod_bkp_attr_plt_fn)(uintptr_t)(appfw + APPFW_PLT_BKP_ATTR_OFF);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+
+    u32 orig_w = exp_write[0];
+    u32 orig_a = exp_attr[0];
+    if (api->memory_patch((uintptr_t)(appfw + APPFW_BKP_WRITE_VENEER_OFF), &orig_w, &br_write, 4u) != PILOT_STATUS_OK) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=PATCH_WRITE");
+        return;
+    }
+    if (api->memory_patch((uintptr_t)(appfw + APPFW_BKP_ATTR_VENEER_OFF), &orig_a, &br_attr, 4u) != PILOT_STATUS_OK) {
+        (void)api->memory_patch((uintptr_t)(appfw + APPFW_BKP_WRITE_VENEER_OFF), &br_write, &orig_w, 4u);
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=PATCH_ATTR");
+        return;
+    }
+
+    u32 v_w = 0u, v_a = 0u;
+    if (api->memory_read((uintptr_t)(appfw + APPFW_BKP_WRITE_VENEER_OFF), &v_w, 4u) != PILOT_STATUS_OK || v_w != br_write ||
+        api->memory_read((uintptr_t)(appfw + APPFW_BKP_ATTR_VENEER_OFF),  &v_a, 4u) != PILOT_STATUS_OK || v_a != br_attr) {
+        pm_emit_log(api, "VMOD_HS25P_SHIELD ok=0 err=VERIFY_FAILED");
+        return;
+    }
+
+    __atomic_store_n(&g_hs4k_nvram_shield_ok, 1, __ATOMIC_RELEASE);
+    char msg[96];
+    snprintf(msg, sizeof(msg), "VMOD_HS25P_SHIELD ok=1 cave=0x%llx hooks=2",
+             (unsigned long long)(cave_va - appfw));
+    pm_emit_log(api, msg);
+}
+
+/* --- Always-on XAVC HS 4K 25p (PAL) & 30p (NTSC 3K/4K OG) appFw gates --- */
+static int g_hs4k_gates_ok = 0;
+
+static int vmod_boot_ap_write(u64 base, u64 off, const u8 *exp, const u8 *rep, size_t len, int is_exec) {
+    if (!base || !rep || len == 0u)
+        return 0;
+    u8 *dst = (u8 *)(uintptr_t)(base + off);
+    if (memcmp(dst, rep, len) == 0)
+        return 1;
+    if (exp && memcmp(dst, exp, len) != 0)
+        return 0;
+
+    u64 addr = base + off;
+    u64 page = addr & ~(PM_PAGE_SIZE - 1ULL);
+    size_t span = (size_t)(((addr - page) + len + PM_PAGE_SIZE - 1ULL) & ~(PM_PAGE_SIZE - 1ULL));
+    int rw_prot = is_exec ? (PROT_READ | PROT_WRITE | PROT_EXEC) : (PROT_READ | PROT_WRITE);
+    int ro_prot = is_exec ? (PROT_READ | PROT_EXEC) : PROT_READ;
+
+    if (mprotect((void *)(uintptr_t)page, span, rw_prot) != 0)
+        return 0;
+    memcpy(dst, rep, len);
+    if (is_exec)
+        __builtin___clear_cache((char *)dst, (char *)(dst + len));
+    int restored = mprotect((void *)(uintptr_t)page, span, ro_prot) == 0;
+    return restored && memcmp(dst, rep, len) == 0;
+}
+
+static void install_hs4k_25p_30p(const PilotApi *api) {
+    if (!__atomic_load_n(&g_hs4k_nvram_shield_ok, __ATOMIC_ACQUIRE)) {
+        pm_emit_log(api, "VMOD_HS25P_INIT ok=0 err=NO_NVRAM_SHIELD");
+        return;
+    }
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) {
+        pm_emit_log(api, "VMOD_HS25P_INIT ok=0 err=NO_APPFW");
+        return;
+    }
+
+    /* 9 executable-segment gates (6 jump-table entries + 3 branch/UI checks):
+     * route HS 4K rate=2 (30p) & rate=3 (25p) to sid 0x41A (24p quality ladder),
+     * including all 3 HS 4K switches in infra_wrapper_mpr::detail::convert2MovieMainParams. */
+    static const u8 j1_o[2] = {0x1Eu, 0x1Eu}, j1_n[2] = {0x0Au, 0x0Au};
+    static const u8 j2_o[2] = {0x0Au, 0x0Au}, j2_n[2] = {0x0Cu, 0x0Cu};
+    static const u8 j2b_o[2] = {0xD7u, 0xD7u}, j2b_n[2] = {0x04u, 0x04u}; /* 0x37A7B6E twin of j2 */
+    static const u8 j3_o[2] = {0xCAu, 0xCAu}, j3_n[2] = {0x08u, 0x08u};
+    static const u8 c1_o[2] = {0x0Au, 0x0Au}, c1_n[2] = {0x51u, 0x51u}; /* 0x40C64FE convert2MovieMainParams #1 */
+    static const u8 c2_o[2] = {0x0Au, 0x0Au}, c2_n[2] = {0x00u, 0x00u}; /* 0x40C658A convert2MovieMainParams #2 */
+    static const u8 c3_o[2] = {0x0Au, 0x0Au}, c3_n[2] = {0x51u, 0x51u}; /* 0x40C6622 convert2MovieMainParams #3 */
+    static const u8 sf_o[2] = {0x06u, 0x06u}, sf_n[2] = {0x02u, 0x02u}; /* sequence_set_movie_format + quality getters */
+    static const u8 mi_o[2] = {0xF3u, 0xF3u}, mi_n[2] = {0x05u, 0x05u}; /* 0x37437FA / 0x374382A menu ID -> 0x2D */
+    static const u8 q1_o[2] = {0xE1u, 0xE1u}, q2_o[2] = {0x5Du, 0x5Du}; /* 0x387Cxxx HS 4K quality switches -> 24p (0x04) */
+    static const u8 q3_o[2] = {0xDDu, 0xDDu}, q4_o[2] = {0xE6u, 0xE6u};
+    static const u8 q5_o[2] = {0xF4u, 0xF4u}, q_n[2]  = {0x04u, 0x04u};
+    static const u8 g4_o[4] = {0x21u, 0xF6u, 0xFFu, 0x54u}, g4_n[4] = {0x28u, 0xF6u, 0xFFu, 0x54u};
+    static const u8 g5a_o[20] = {
+        0xF4u, 0x03u, 0x17u, 0x2Au, 0xA1u, 0x00u, 0x00u, 0x54u,
+        0xE3u, 0x9Du, 0xFFu, 0x97u, 0x1Fu, 0x10u, 0x00u, 0x71u,
+        0xF4u, 0x17u, 0x9Fu, 0x1Au
+    };
+    static const u8 g5a_n[20] = {
+        0xC1u, 0x00u, 0x00u, 0x54u, 0xE4u, 0x9Du, 0xFFu, 0x97u,
+        0x00u, 0x08u, 0x00u, 0x51u, 0x1Fu, 0x08u, 0x00u, 0x71u,
+        0xF4u, 0x87u, 0x9Fu, 0x1Au
+    };
+    static const u8 g5b_o[4] = {0xEAu, 0xFFu, 0xFFu, 0x17u}, g5b_n[4] = {0xE9u, 0xFFu, 0xFFu, 0x17u};
+
+    const struct { u64 off; const u8 *exp; const u8 *rep; size_t len; } code_sites[] = {
+        { 0x03EC7C0AULL, j1_o,  j1_n,  sizeof(j1_o)  },
+        { 0x037A7B66ULL, j2_o,  j2_n,  sizeof(j2_o)  },
+        { 0x037A7B6EULL, j2b_o, j2b_n, sizeof(j2b_o) },
+        { 0x03F3DFFAULL, j3_o,  j3_n,  sizeof(j3_o)  },
+        { 0x040C64FEULL, c1_o,  c1_n,  sizeof(c1_o)  },
+        { 0x040C658AULL, c2_o,  c2_n,  sizeof(c2_o)  },
+        { 0x040C6622ULL, c3_o,  c3_n,  sizeof(c3_o)  },
+        { 0x0409C662ULL, sf_o,  sf_n,  sizeof(sf_o)  }, /* set_movie_format (L11895 assert) */
+        { 0x0409C76AULL, sf_o,  sf_n,  sizeof(sf_o)  }, /* set_movie_format_to_BB */
+        { 0x04078A0AULL, sf_o,  sf_n,  sizeof(sf_o)  }, /* 0x03229F30 */
+        { 0x04078AC6ULL, sf_o,  sf_n,  sizeof(sf_o)  }, /* 0x0322F3C0 */
+        { 0x037437FAULL, mi_o,  mi_n,  sizeof(mi_o)  }, /* 0x022D0970 */
+        { 0x0374382AULL, mi_o,  mi_n,  sizeof(mi_o)  }, /* 0x022D0BC4 */
+        { 0x0387CBBEULL, q1_o,  q_n,   sizeof(q1_o)  }, /* 0x02C906A4 */
+        { 0x0387CBF2ULL, q2_o,  q_n,   sizeof(q2_o)  }, /* 0x02C909B0 */
+        { 0x0387CC2EULL, q3_o,  q_n,   sizeof(q3_o)  }, /* 0x02C90C4C */
+        { 0x0387CC9AULL, q4_o,  q_n,   sizeof(q4_o)  }, /* 0x02C90EEC */
+        { 0x0387CD26ULL, q1_o,  q_n,   sizeof(q1_o)  }, /* 0x02C91540 */
+        { 0x0387CD56ULL, q5_o,  q_n,   sizeof(q5_o)  }, /* 0x02C91838 */
+        { 0x0387CD86ULL, q5_o,  q_n,   sizeof(q5_o)  }, /* 0x02C91A5C */
+        { 0x0354360CULL, g4_o,  g4_n,  sizeof(g4_o)  },
+        { 0x022F6C34ULL, g5a_o, g5a_n, sizeof(g5a_o) },
+        { 0x022F6C94ULL, g5b_o, g5b_n, sizeof(g5b_o) },
+    };
+
+    /* Always-on PAL 25p menu row: repurpose unused HS 4K k=5 (24.00p @ 0x4C37E08),
+     * leaving k=4 (100p) intact in Stock mode. */
+    const u32 k5_rid_o  = 0x0204EA15u, k5_rid_n  = 0x0204E433u; /* "25p" */
+    const u32 k5_help_o = 0x0204EA15u, k5_help_n = 0x02008CBBu; /* S4K 25p help */
+    const u64 k5_icon_o = 0xFFFFFFFFFFFFFFFFULL, k5_icon_n = 0x02003D5202003D51ULL;
+    const u64 k5_vis_o  = appfw + 0x022F94D4ULL, k5_vis_n  = appfw + 0x02351280ULL; /* PAL-only */
+    const u32 k5_val_o  = 7u,                    k5_val_n  = 3u;                    /* VMOD_RATE_25P */
+    const u64 k5_cb_o   = 0ULL,                  k5_cb_n   = appfw + 0x023773D0ULL;
+    const u64 k5_en_o   = appfw + 0x02341F84ULL, k5_en_n   = appfw + 0x02342064ULL; /* 50p enable bit */
+
+    const struct { u64 off; const void *exp; const void *rep; size_t len; } row_sites[] = {
+        { 0x4C37E0CULL, &k5_rid_o,  &k5_rid_n,  4u },
+        { 0x4C37E14ULL, &k5_help_o, &k5_help_n, 4u },
+        { 0x4C37E38ULL, &k5_icon_o, &k5_icon_n, 8u },
+        { 0x4C37E48ULL, &k5_vis_o,  &k5_vis_n,  8u },
+        { 0x4C37E50ULL, &k5_val_o,  &k5_val_n,  4u },
+        { 0x4C37E80ULL, &k5_cb_o,   &k5_cb_n,   8u },
+        { 0x4C37E88ULL, &k5_en_o,   &k5_en_n,   8u },
+    };
+
+    /* 10 template instantiations of mpr_SetMovieRecParam_in_t_builder (stride 0x4440,
+     * jtab stride 0x18C). Each copy has FOUR HS 4K fps/quality switches that assert on
+     * rate=2 (30p) and rate=3 (25p):
+     *   A) 0x032919C4 (jtab 0x04084F94) + 0x0329575C (jtab 0x040850CC)
+     *   B) 0x03292338 (jtab 0x04085000) + 0x03292F58 (jtab 0x04085048) */
+    static const u8 mpr_bhi_o[4] = {0x68u, 0x08u, 0x00u, 0x54u}; /* b.hi +0x10c */
+    static const u8 mpr_bhi_n[4] = {0xA8u, 0x07u, 0x00u, 0x54u}; /* b.hi +0xf4 (24p fallback) */
+    static const u8 mpr_blk_tail[8] = {0xB5u, 0xB2u, 0x1Du, 0x91u, 0xF7u, 0xB2u, 0x3Eu, 0x91u};
+    static const u8 mpr_blk_n[16] = {
+        0xE0u, 0x01u, 0x80u, 0x52u, /* mov w0, #0xf (29.97p) */
+        0xC4u, 0xFFu, 0xFFu, 0x17u, /* b   -0xf0 (str w0, [x26, #0x88]) */
+        0xA0u, 0x01u, 0x80u, 0x52u, /* mov w0, #0xd (25p) */
+        0xC2u, 0xFFu, 0xFFu, 0x17u, /* b   -0xf8 (str w0, [x26, #0x88]) */
+    };
+    static const u8 mpr_j1_o[1] = {0x3Cu}, mpr_j1_n[1] = {0x3Eu};
+    static const u8 mpr_j2_o[4] = {0xDDu, 0xF5u, 0xDDu, 0xF5u};
+    static const u8 mpr_j2_n[4] = {0x83u, 0xF5u, 0x83u, 0xF5u};
+    /* Pair B: 0x03292338 (fps) & 0x03292F58 (quality) */
+    static const u8 mpr2_bhi_o[4] = {0x68u, 0x02u, 0x00u, 0x54u}; /* b.hi +0x4c (0x3292388) */
+    static const u8 mpr2_bhi_n[4] = {0x08u, 0x33u, 0x00u, 0x54u}; /* b.hi +0x660 (0x329299c = 24p) */
+    static const u8 mpr2_blk_tail[8] = {0x84u, 0xB0u, 0x1Du, 0x91u, 0xC6u, 0xB0u, 0x3Eu, 0x91u};
+    static const u8 mpr2_blk_n[8] = {
+        0xE0u, 0x01u, 0x80u, 0x52u, /* mov w0, #0xf (29.97p) */
+        0xF4u, 0xFFu, 0xFFu, 0x17u, /* b   -0x30 (0x329235c: str w0, [x26, #0x88]) */
+    };
+    static const u8 mpr2_j1_o[4] = {0x0Cu, 0x00u, 0x0Cu, 0x00u};
+    static const u8 mpr2_j1_n[4] = {0x0Cu, 0x00u, 0x8Fu, 0x01u}; /* [2]=12(30p), [3]=399(stock 25p @ 0x3292994) */
+    static const u8 mpr2_j2_o[4] = {0x94u, 0x00u, 0x94u, 0x00u};
+    static const u8 mpr2_j2_n[4] = {0x38u, 0x00u, 0x38u, 0x00u}; /* [2..3]=56(24p quality) */
+
+    /* Pre-verify every site before mutating anything. */
+    for (size_t i = 0; i < sizeof(code_sites) / sizeof(code_sites[0]); ++i) {
+        const u8 *cur = (const u8 *)(uintptr_t)(appfw + code_sites[i].off);
+        if (memcmp(cur, code_sites[i].exp, code_sites[i].len) != 0 &&
+            memcmp(cur, code_sites[i].rep, code_sites[i].len) != 0) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "VMOD_HS25P_INIT ok=0 err=CODE_MISMATCH idx=%u off=0x%llx",
+                     (unsigned)i, (unsigned long long)code_sites[i].off);
+            pm_emit_log(api, msg);
+            return;
+        }
+    }
+    for (u64 k = 0; k < 10u; ++k) {
+        const u8 *c_bhi  = (const u8 *)(uintptr_t)(appfw + 0x032919C8ULL + k * 0x4440ULL);
+        const u8 *c_blk  = (const u8 *)(uintptr_t)(appfw + 0x03291AD4ULL + k * 0x4440ULL);
+        const u8 *c_j1   = (const u8 *)(uintptr_t)(appfw + 0x04084F97ULL + k * 0x18CULL);
+        const u8 *c_j2   = (const u8 *)(uintptr_t)(appfw + 0x040850D0ULL + k * 0x18CULL);
+        const u8 *c2_bhi = (const u8 *)(uintptr_t)(appfw + 0x0329233CULL + k * 0x4440ULL);
+        const u8 *c2_blk = (const u8 *)(uintptr_t)(appfw + 0x03292388ULL + k * 0x4440ULL);
+        const u8 *c2_j1  = (const u8 *)(uintptr_t)(appfw + 0x04085004ULL + k * 0x18CULL);
+        const u8 *c2_j2  = (const u8 *)(uintptr_t)(appfw + 0x0408504CULL + k * 0x18CULL);
+        int ok_bhi  = (memcmp(c_bhi, mpr_bhi_o, 4u) == 0 || memcmp(c_bhi, mpr_bhi_n, 4u) == 0);
+        int ok_blk  = (memcmp(c_blk, mpr_blk_n, 16u) == 0) ||
+                      (memcmp(c_blk + 8, mpr_blk_tail, 8u) == 0 &&
+                       (c_blk[3] & 0x9Fu) == 0x90u && (c_blk[7] & 0x9Fu) == 0x90u);
+        int ok_j1   = (*c_j1 == mpr_j1_o[0] || *c_j1 == mpr_j1_n[0]);
+        int ok_j2   = (memcmp(c_j2, mpr_j2_o, 4u) == 0 || memcmp(c_j2, mpr_j2_n, 4u) == 0);
+        int ok2_bhi = (memcmp(c2_bhi, mpr2_bhi_o, 4u) == 0 || memcmp(c2_bhi, mpr2_bhi_n, 4u) == 0);
+        int ok2_blk = (memcmp(c2_blk, mpr2_blk_n, 8u) == 0) ||
+                      (memcmp(c2_blk + 8, mpr2_blk_tail, 8u) == 0 &&
+                       (c2_blk[3] & 0x9Fu) == 0x90u && (c2_blk[7] & 0x9Fu) == 0x90u);
+        int ok2_j1  = (memcmp(c2_j1, mpr2_j1_o, 4u) == 0 || memcmp(c2_j1, mpr2_j1_n, 4u) == 0);
+        int ok2_j2  = (memcmp(c2_j2, mpr2_j2_o, 4u) == 0 || memcmp(c2_j2, mpr2_j2_n, 4u) == 0);
+        if (!ok_bhi || !ok_blk || !ok_j1 || !ok_j2 || !ok2_bhi || !ok2_blk || !ok2_j1 || !ok2_j2) {
+            char msg[112];
+            snprintf(msg, sizeof(msg), "VMOD_HS25P_INIT ok=0 err=MPR_MISMATCH k=%u ok=%d%d%d%d/%d%d%d%d",
+                     (unsigned)k, ok_bhi, ok_blk, ok_j1, ok_j2, ok2_bhi, ok2_blk, ok2_j1, ok2_j2);
+            pm_emit_log(api, msg);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof(row_sites) / sizeof(row_sites[0]); ++i) {
+        const u8 *cur = (const u8 *)(uintptr_t)(appfw + row_sites[i].off);
+        if (memcmp(cur, row_sites[i].exp, row_sites[i].len) != 0 &&
+            memcmp(cur, row_sites[i].rep, row_sites[i].len) != 0) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "VMOD_HS25P_INIT ok=0 err=ROW_MISMATCH idx=%u off=0x%llx",
+                     (unsigned)i, (unsigned long long)row_sites[i].off);
+            pm_emit_log(api, msg);
+            return;
+        }
+    }
+
+    for (size_t i = 0; i < sizeof(code_sites) / sizeof(code_sites[0]); ++i) {
+        if (!vmod_boot_ap_write(appfw, code_sites[i].off,
+                                code_sites[i].exp, code_sites[i].rep, code_sites[i].len, 1)) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "VMOD_HS25P_INIT ok=0 err=CODE_WRITE idx=%u", (unsigned)i);
+            pm_emit_log(api, msg);
+            return;
+        }
+    }
+    for (u64 k = 0; k < 10u; ++k) {
+        if (!vmod_boot_ap_write(appfw, 0x032919C8ULL + k * 0x4440ULL, mpr_bhi_o, mpr_bhi_n, 4u, 1) ||
+            !vmod_boot_ap_write(appfw, 0x03291AD4ULL + k * 0x4440ULL, NULL, mpr_blk_n, 16u, 1) ||
+            !vmod_boot_ap_write(appfw, 0x04084F97ULL + k * 0x18CULL, mpr_j1_o, mpr_j1_n, 1u, 1) ||
+            !vmod_boot_ap_write(appfw, 0x040850D0ULL + k * 0x18CULL, mpr_j2_o, mpr_j2_n, 4u, 1) ||
+            !vmod_boot_ap_write(appfw, 0x0329233CULL + k * 0x4440ULL, mpr2_bhi_o, mpr2_bhi_n, 4u, 1) ||
+            !vmod_boot_ap_write(appfw, 0x03292388ULL + k * 0x4440ULL, NULL, mpr2_blk_n, 8u, 1) ||
+            !vmod_boot_ap_write(appfw, 0x04085004ULL + k * 0x18CULL, mpr2_j1_o, mpr2_j1_n, 4u, 1) ||
+            !vmod_boot_ap_write(appfw, 0x0408504CULL + k * 0x18CULL, mpr2_j2_o, mpr2_j2_n, 4u, 1)) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "VMOD_HS25P_INIT ok=0 err=MPR_WRITE k=%u", (unsigned)k);
+            pm_emit_log(api, msg);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof(row_sites) / sizeof(row_sites[0]); ++i) {
+        if (!vmod_boot_ap_write(appfw, row_sites[i].off,
+                                (const u8 *)row_sites[i].exp, (const u8 *)row_sites[i].rep,
+                                row_sites[i].len, 0)) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "VMOD_HS25P_INIT ok=0 err=ROW_WRITE idx=%u", (unsigned)i);
+            pm_emit_log(api, msg);
+            return;
+        }
+    }
+
+    __atomic_store_n(&g_hs4k_gates_ok, 1, __ATOMIC_RELEASE);
+    pm_emit_log(api, "VMOD_HS25P_INIT ok=1 code=23 mpr=10x2 row_k5=7");
+}
+
+/* Dynamically manage HS 4K menu row k=4 (0x4C37D68, stock PAL-only 100p):
+ * - Stock / 3K OG / 4K OG on NTSC (when gates are installed): repurpose as "30p" (rate=2),
+ *   leaving k=3 (120p) completely untouched in Stock NTSC!
+ * - PAL Stock: restore stock "100p" (visible)
+ * - All other modes: restore stock "100p" fields with visibility hidden */
+static int apply_hs4k_30p_menu_slot(const PilotApi *api, u64 appfw, int mode, int pal,
+                                    unsigned *written, unsigned *skipped) {
+    int want_30p = __atomic_load_n(&g_hs4k_gates_ok, __ATOMIC_ACQUIRE) && !pal &&
+                   (mode == VMODE_STOCK || mode == VMODE_OG4K || mode == VMODE_OG3K);
+
+    const u32 rid_100  = 0x0204E17Bu,          rid_30  = 0x0204E2F4u; /* "30p" */
+    const u32 help_100 = 0x020082CCu,          help_30 = 0x02008B01u;
+    const u64 f28_100  = 0x0000000100010000ULL, f28_30  = 0x0001000100010001ULL;
+    const u64 icon_100 = 0x02003D4C02003D4BULL, icon_30 = 0x02003D5402003D53ULL;
+    const u32 val_100  = 6u,                   val_30  = 2u; /* VMOD_RATE_30P */
+    const u64 cb_100   = appfw + 0x0237741CULL, cb_30   = appfw + 0x023773D0ULL;
+    const u64 en_100   = appfw + 0x02341FBCULL, en_30   = appfw + 0x0234202CULL; /* 24p enable bit */
+
+    const struct { u64 off; const void *s100; const void *s30; size_t len; } fields[] = {
+        { 0x4C37D6CULL, &rid_100,  &rid_30,  4u },
+        { 0x4C37D74ULL, &help_100, &help_30, 4u },
+        { 0x4C37D90ULL, &f28_100,  &f28_30,  8u },
+        { 0x4C37D98ULL, &icon_100, &icon_30, 8u },
+        { 0x4C37DB0ULL, &val_100,  &val_30,  4u },
+        { 0x4C37DE0ULL, &cb_100,   &cb_30,   8u },
+        { 0x4C37DE8ULL, &en_100,   &en_30,   8u },
+    };
+
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        u64 addr = appfw + fields[i].off;
+        const void *want = want_30p ? fields[i].s30 : fields[i].s100;
+        u8 cur[8];
+        memcpy(cur, (const void *)(uintptr_t)addr, fields[i].len);
+        if (memcmp(cur, want, fields[i].len) == 0) {
+            (*skipped)++;
+            continue;
+        }
+        if ((memcmp(cur, fields[i].s100, fields[i].len) == 0 ||
+             memcmp(cur, fields[i].s30, fields[i].len) == 0) &&
+            vmod_patch_ap(addr, (const u8 *)want, fields[i].len, PROT_READ)) {
+            (*written)++;
+            continue;
+        }
+        char line[128];
+        snprintf(line, sizeof(line), "VMOD_HS30P_SLOT mode=%d idx=%u off=0x%llx",
+                 mode, (unsigned)i, (unsigned long long)fields[i].off);
+        pm_emit_log(api, line);
+        return 0;
+    }
+
+    const u64 vis_100  = appfw + 0x02350F7CULL; /* PAL-only */
+    const u64 vis_30   = appfw + 0x0235157CULL; /* NTSC-only */
+    const u64 vis_hide = appfw + VMOD_MENU_HIDE_OFF;
+    const u64 vis_want = want_30p ? vis_30 : (mode == VMODE_STOCK ? vis_100 : vis_hide);
+    u64 vis_addr = appfw + 0x4C37DA8ULL;
+    u64 vis_cur = 0;
+    memcpy(&vis_cur, (const void *)(uintptr_t)vis_addr, sizeof(vis_cur));
+    if (vis_cur == vis_want) {
+        (*skipped)++;
+        return 1;
+    }
+    if ((vis_cur == vis_100 || vis_cur == vis_30 || vis_cur == vis_hide) &&
+        vmod_patch_ap(vis_addr, (const u8 *)&vis_want, sizeof(vis_want), PROT_READ)) {
+        (*written)++;
+        return 1;
+    }
+    char line[128];
+    snprintf(line, sizeof(line), "VMOD_HS30P_VIS mode=%d orig=0x%llx",
+             mode, (unsigned long long)(vis_cur - appfw));
+    pm_emit_log(api, line);
+    return 0;
 }
 
 /* --- Native movie settings and menu filtering --- */
@@ -3437,6 +3981,9 @@ static int apply_movie_menu_filter(const PilotApi *api, u64 appfw, int mode, int
                  mode, item->slot, (unsigned long long)(current - appfw));
         pm_emit_log(api, line);
     }
+
+    if (!apply_hs4k_30p_menu_slot(api, appfw, mode, pal, &written, &skipped))
+        ++failed;
 
     snprintf(line, sizeof(line), "VMOD_FPS_MENU mode=%d pal=%d w=%u sk=%u fail=%u",
              mode, pal, written, skipped, failed);
@@ -3581,25 +4128,25 @@ static void update_format_labels(int mode) {
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  "S HD 6KOS (24-60p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, "S-I HD 6KOS (24-60p)");
     } else if (mode == VMODE_OG4K) {
-        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 4K OG (24/50p)");
-        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 4K OG (24/25/50p)");
-        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 4K OG (24/25/50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 4K OG (24-50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 4K OG (24-50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 4K OG (24-50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
     } else if (mode == VMODE_OG3K) {
-        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 3K OG (24/50p)");
-        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 3K OG (24/25/50p)");
-        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 3K OG (24/25/50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 3K OG (24-50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 3K OG (24-50p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 3K OG (24-50p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
     } else if (mode == VMODE_OG3K_BIN) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, 0);
-        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 3K Bin (25-60p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 3K Bin (25-100p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 3K Bin (25-60p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
     } else if (mode == VMODE_OG57K) {
-        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 5.76K OG (24p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
@@ -3874,15 +4421,91 @@ static int prepare_al_dmm(const PilotApi *api, u32 original_sysmode, int *in_pla
     if (!entered_pb)
         return 0;
     *in_playback = original_sysmode != 4u;
-    usleep(250000);
+    /* Poll for CP DMM 0x57f release instead of sleeping a flat 250ms. */
+    u32 waited_ms = 0u;
     busy = check_al_dmm_busy(api, &busy_key);
-    if (busy) {
-        usleep(250000);
+    while (busy && waited_ms < 500u) {
+        usleep(20000);
+        waited_ms += 20u;
         busy = check_al_dmm_busy(api, &busy_key);
     }
-    snprintf(line, sizeof(line), "VMOD_DMM_POST_PB busy=%d key=0x%x", busy, busy_key);
+    snprintf(line, sizeof(line), "VMOD_DMM_POST_PB busy=%d key=0x%x wait_ms=%u",
+             busy, busy_key, waited_ms);
     pm_emit_log(api, line);
     return !busy;
+}
+
+static long vmod_diff_ms(const struct timespec *t0, const struct timespec *t1) {
+    return (t1->tv_sec - t0->tv_sec) * 1000L + (t1->tv_nsec - t0->tv_nsec) / 1000000L;
+}
+
+/* Stop the movie EE in-place (sm=3) via 0x8102021f:0x20, releasing 0x6fa/0x57f
+ * in ~80-100ms without entering PLAY_STILL(4) or running seq 0x25. */
+static int stop_movie_ee_fast(const PilotApi *api, int *fast_ee_active) {
+    *fast_ee_active = 0;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return 0;
+    typedef void (*ipc_fn_t)(const u32 *req, u32 *st_out);
+    ipc_fn_t f20 = (ipc_fn_t)(uintptr_t)(appfw + APPFW_BG_PS_20_OFF);
+    u32 z[2] = {0u, 0u}, st = 0u, busy_key = 0u;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    f20(z, &st);
+    int busy = check_al_dmm_busy(api, &busy_key);
+    u32 waited_ms = 0u;
+    while (busy && waited_ms < 200u) {
+        usleep(10000);
+        waited_ms += 10u;
+        busy = check_al_dmm_busy(api, &busy_key);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    char line[128];
+    snprintf(line, sizeof(line), "VMOD_FAST_EE_STOP st=%u ms=%ld busy=%d key=0x%x wait=%u",
+             st, vmod_diff_ms(&t0, &t1), busy, busy_key, waited_ms);
+    pm_emit_log(api, line);
+    if (st == 0u && !busy) {
+        *fast_ee_active = 1;
+        return 1;
+    }
+    /* Restore EE if stop returned OK without clearing busy; caller falls back to 0x25. */
+    if (st == 0u) {
+        ipc_fn_t f21 = (ipc_fn_t)(uintptr_t)(appfw + APPFW_BG_PS_21_OFF);
+        ipc_fn_t f3000 = (ipc_fn_t)(uintptr_t)(appfw + APPFW_EE_3000_OFF);
+        u32 val = 0u, st21 = 0u, st30 = 0u;
+        f21(z, &st21);
+        f3000(&val, &st30);
+    }
+    return 0;
+}
+
+static int restart_movie_ee_fast(const PilotApi *api, int *fast_ee_active) {
+    if (!fast_ee_active || !*fast_ee_active)
+        return 1;
+    *fast_ee_active = 0;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return 0;
+    typedef void (*ipc_fn_t)(const u32 *req, u32 *st_out);
+    ipc_fn_t f21 = (ipc_fn_t)(uintptr_t)(appfw + APPFW_BG_PS_21_OFF);
+    ipc_fn_t f3000 = (ipc_fn_t)(uintptr_t)(appfw + APPFW_EE_3000_OFF);
+    u32 z[2] = {0u, 0u}, val = 0u, st21 = 0u, st30 = 0u;
+    struct timespec t0, t1, t2;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    f21(z, &st21);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    f3000(&val, &st30);
+    u32 waited_ms = 0u;
+    int busy = check_al_dmm_busy(api, NULL);
+    while (!busy && waited_ms < 250u) {
+        usleep(15000);
+        waited_ms += 15u;
+        busy = check_al_dmm_busy(api, NULL);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t2);
+    char line[128];
+    snprintf(line, sizeof(line), "VMOD_FAST_EE_START t21=%ld(st=%u) t3000=%ld(st=%u) busy=%d wait=%u",
+             vmod_diff_ms(&t0, &t1), st21, vmod_diff_ms(&t1, &t2), st30, busy, waited_ms);
+    pm_emit_log(api, line);
+    return (st21 == 0u && st30 == 0u);
 }
 
 static int is_movie_recording_active(const PilotApi *api, u64 appfw) {
@@ -4045,6 +4668,14 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
                                      int is_boot, int suspend_for_still) {
     if (from_mode == to_mode)
         return SWITCH_OK;
+    if (!is_boot && !suspend_for_still &&
+        is_movie_recording_active(api, pm_find_so_base("appFw.so"))) {
+        char rline[96];
+        snprintf(rline, sizeof(rline), "VMOD_SWITCH_REFUSED reason=RECORDING to=%d", to_mode);
+        pm_emit_log(api, rline);
+        show_toast("Video Mode: disabled while recording", 3500u);
+        return SWITCH_FAILED;
+    }
     if (to_mode != VMODE_STOCK) {
         u32 entry_sm = 0, entry_em = 0;
         enum vmod_mode_guard guard = read_sq_guard(api, &entry_sm, &entry_em);
@@ -4067,8 +4698,9 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     if (suspend_for_still && read_idle_capture_mode(api) != VMOD_CAPTURE_STILL)
         return SWITCH_DEFERRED;
 
-    struct timespec start, finish;
+    struct timespec start, t_dmm, t_patch, t_leave, finish;
     clock_gettime(CLOCK_MONOTONIC, &start);
+    t_dmm = t_patch = t_leave = start;
     int to_al = vmod_is_large_og(to_mode);
     int direct_swap = vmod_switch_direct_swap(from_mode, to_mode);
     int needs_pb = vmod_switch_needs_pb(from_mode, to_mode);
@@ -4078,6 +4710,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
                   (!needs_pb && (from_mode == VMODE_1080OS || to_mode == VMODE_1080OS)));
     int in_playback = 0;
     int left_playback = 0;
+    int fast_ee_active = 0;
     int pb_guard_active = 0;
     int iif_forced = 0;
     int need_iif_force = mode_uses_uipc(from_mode) || mode_uses_uipc(to_mode);
@@ -4093,27 +4726,69 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     if (needs_pb && !suspend_for_still) {
         vmod_pb_guard_begin_enter();
         pb_guard_active = 1;
-        ok = prepare_al_dmm(api, original_sysmode, &in_playback);
-        if (ok && in_playback) {
+        /* Try in-place movie EE teardown (sm=3) first: ~80-100ms, no PLAY_STILL(4) / 0x25. */
+        if (original_sysmode == 3u) {
             vmod_pb_guard_lock_0x25();
-            if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
-                pm_emit_log(api, "VMOD_PB_GUARD_RETRY reason=ESCAPED_PB");
+            u32 sm_cur = read_appfw_sysmode(api);
+            if (sm_cur == 3u && !is_movie_recording_active(api, pm_find_so_base("appFw.so"))) {
+                if (stop_movie_ee_fast(api, &fast_ee_active)) {
+                    did_ps = 0;
+                    ok = 1;
+                } else {
+                    pm_emit_log(api, "VMOD_FAST_EE_FALLBACK reason=STOP_FAILED");
+                }
+            }
+            if (!fast_ee_active) {
+                original_sysmode = read_appfw_sysmode(api);
                 __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
-                ok = prepare_al_dmm(api, original_sysmode, &in_playback);
-                if (ok && in_playback) {
-                    vmod_pb_guard_lock_0x25();
-                    if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
-                        pm_emit_log(api, "VMOD_PB_GUARD_FAIL reason=NOT_IN_PB");
-                        ok = 0;
+            }
+        }
+        if (!fast_ee_active) {
+            ok = prepare_al_dmm(api, original_sysmode, &in_playback);
+            if (ok) {
+                /* Lock 0x25/sysmode even when starting in sm=2 (REC_STILL) so a
+                 * concurrent sm=2->3 transition cannot start mid-patch and crash. */
+                vmod_pb_guard_lock_0x25();
+                u32 sm_after = read_appfw_sysmode(api);
+                int busy_after = check_al_dmm_busy(api, NULL);
+                if (in_playback) {
+                    if (sm_after != 4u || busy_after) {
+                        pm_emit_log(api, "VMOD_PB_GUARD_RETRY reason=ESCAPED_PB");
+                        __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
+                        ok = prepare_al_dmm(api, original_sysmode, &in_playback);
+                        if (ok && in_playback) {
+                            vmod_pb_guard_lock_0x25();
+                            if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
+                                pm_emit_log(api, "VMOD_PB_GUARD_FAIL reason=NOT_IN_PB");
+                                ok = 0;
+                            }
+                        }
+                    }
+                } else if (sm_after == 3u || busy_after) {
+                    char rline[96];
+                    snprintf(rline, sizeof(rline),
+                             "VMOD_PB_GUARD_RETRY reason=ENTERED_MOVIE sm=%u busy=%d",
+                             sm_after, busy_after);
+                    pm_emit_log(api, rline);
+                    original_sysmode = 3u;
+                    __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
+                    ok = prepare_al_dmm(api, original_sysmode, &in_playback);
+                    if (ok && in_playback) {
+                        vmod_pb_guard_lock_0x25();
+                        if (read_appfw_sysmode(api) != 4u || check_al_dmm_busy(api, NULL)) {
+                            pm_emit_log(api, "VMOD_PB_GUARD_FAIL reason=NOT_IN_PB_AFTER_MOVIE");
+                            ok = 0;
+                        }
                     }
                 }
             }
         }
-        if (!ok || !in_playback) {
+        if (!ok) {
             vmod_pb_guard_end();
             pb_guard_active = 0;
         }
     }
+    clock_gettime(CLOCK_MONOTONIC, &t_dmm);
     if (did_ps && !run_appfw_seq(api, APPFW_SEQ_ID_PS_START)) {
         if (pb_guard_active) {
             vmod_pb_guard_end();
@@ -4121,28 +4796,35 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         }
         vmod_patch_end();
         __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
-        block_mode_switches(api);
+        pm_emit_log(api, "VMOD_PS_START_DEFER reason=TIMEOUT");
         vmod_rec_block_leave();
-        return SWITCH_RESTART;
+        return SWITCH_DEFERRED;
     }
 
     if (ok && direct_swap) {
         ok = swap_al_og(api, from_mode == VMODE_OG3K ? 2 : (from_mode == VMODE_OG4K ? 1 : 0), to_mode == VMODE_OG3K ? 2 : (to_mode == VMODE_OG4K ? 1 : 0));
     } else if (ok) {
         ok = apply_video_mode(api, from_mode, 0);
-        if (ok && in_playback && !to_al && to_mode != VMODE_OG2K) {
+        if (ok && (in_playback || fast_ee_active) && !to_al && to_mode != VMODE_OG2K) {
             playback_writes = vmod_patch_checkpoint();
             ok = vmod_patch_flush_cp_dcache("pre_leave_pb");
             if (ok && need_iif_force && !iif_forced)
                 iif_forced = set_cp_iif_force_reload(api, 1);
-            if (ok) {
+            if (ok && fast_ee_active) {
+                ok = restart_movie_ee_fast(api, &fast_ee_active);
+                left_playback = 1;
+                if (ok) {
+                    vmod_pb_guard_release_and_log(api, &pb_guard_active);
+                    wait_appfw_settle(api, 50u);
+                }
+            } else if (ok) {
                 vmod_pb_guard_release_and_log(api, &pb_guard_active);
                 ok = leave_playback_mode(api, original_sysmode);
-            }
-            if (ok) {
-                in_playback = 0;
-                left_playback = 1;
-                wait_appfw_settle(api, 150u);
+                if (ok) {
+                    in_playback = 0;
+                    left_playback = 1;
+                    wait_appfw_settle(api, 150u);
+                }
             }
         }
         if (ok)
@@ -4158,11 +4840,15 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         if (left_playback) {
             rollback_ok = vmod_patch_rollback(playback_writes);
             if (playback_writes) {
-                __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
-                in_playback = run_mode_transition(api, 4u);
-                rollback_ok = in_playback && vmod_patch_rollback(0) && rollback_ok;
+                if (stop_movie_ee_fast(api, &fast_ee_active)) {
+                    rollback_ok = vmod_patch_rollback(0) && rollback_ok;
+                } else {
+                    __atomic_store_n(&g_pb_guard_allow_0x25, 1, __ATOMIC_RELEASE);
+                    in_playback = run_mode_transition(api, 4u);
+                    rollback_ok = in_playback && vmod_patch_rollback(0) && rollback_ok;
+                }
             }
-        } else if (!in_playback || read_appfw_sysmode(api) == 4u) {
+        } else if (fast_ee_active || !in_playback || read_appfw_sysmode(api) == 4u) {
             rollback_ok = vmod_patch_rollback(0);
         } else {
             rollback_ok = 0;
@@ -4174,18 +4860,28 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     vmod_patch_end();
     __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
 
-    if (did_ps && !run_appfw_seq(api, APPFW_SEQ_ID_PS_END)) {
-        if (pb_guard_active) {
-            vmod_pb_guard_end();
-            pb_guard_active = 0;
+    if (did_ps) {
+        int ps_end_ok = run_appfw_seq(api, APPFW_SEQ_ID_PS_END);
+        if (!ps_end_ok) {
+            wait_appfw_settle(api, 250u);
+            ps_end_ok = run_appfw_seq(api, APPFW_SEQ_ID_PS_END);
         }
-        if (iif_forced) {
-            (void)set_cp_iif_force_reload(api, 0);
-            iif_forced = 0;
+        if (!ps_end_ok) {
+            pm_emit_log(api, "VMOD_PS_END_TIMEOUT continuing");
+            if (!rollback_ok || !settings_restore_ok) {
+                if (pb_guard_active) {
+                    vmod_pb_guard_end();
+                    pb_guard_active = 0;
+                }
+                if (iif_forced) {
+                    (void)set_cp_iif_force_reload(api, 0);
+                    iif_forced = 0;
+                }
+                block_mode_switches(api);
+                vmod_rec_block_leave();
+                return SWITCH_RESTART;
+            }
         }
-        block_mode_switches(api);
-        vmod_rec_block_leave();
-        return SWITCH_RESTART;
     }
     if (ok) {
         update_format_labels(to_mode);
@@ -4197,11 +4893,23 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     }
     if (need_iif_force && !iif_forced && (ok || (rollback_ok && settings_restore_ok && wrote)))
         iif_forced = set_cp_iif_force_reload(api, 1);
-    vmod_pb_guard_release_and_log(api, &pb_guard_active);
     int movie_ready = 1;
-    if (in_playback || (!left_playback && needs_pb && original_sysmode == 3u &&
-                        read_appfw_sysmode(api) != original_sysmode))
-        movie_ready = leave_playback_mode(api, original_sysmode);
+    if (fast_ee_active) {
+        movie_ready = restart_movie_ee_fast(api, &fast_ee_active);
+        vmod_pb_guard_release_and_log(api, &pb_guard_active);
+        clock_gettime(CLOCK_MONOTONIC, &t_patch);
+        if (!movie_ready) {
+            pm_emit_log(api, "VMOD_FAST_EE_RESTART_FALLBACK seq=0x25");
+            movie_ready = leave_playback_mode(api, original_sysmode);
+        }
+    } else {
+        vmod_pb_guard_release_and_log(api, &pb_guard_active);
+        clock_gettime(CLOCK_MONOTONIC, &t_patch);
+        if (in_playback || (!left_playback && needs_pb && original_sysmode == 3u &&
+                            read_appfw_sysmode(api) != original_sysmode))
+            movie_ready = leave_playback_mode(api, original_sysmode);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t_leave);
     int reload_ok = 0;
     if (ok) {
         u32 sm_now = 0, em_now = 0;
@@ -4222,16 +4930,32 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
 
     clock_gettime(CLOCK_MONOTONIC, &finish);
     long ms = (finish.tv_sec - start.tv_sec) * 1000L + (finish.tv_nsec - start.tv_nsec) / 1000000L;
-    char line[192];
-    snprintf(line, sizeof(line), "VMOD_SWITCH %s -> %s ok=%d reload=%d rollback=%d ms=%ld suspend_still=%d",
+    long dmm_ms = (t_dmm.tv_sec - start.tv_sec) * 1000L + (t_dmm.tv_nsec - start.tv_nsec) / 1000000L;
+    long patch_ms = (t_patch.tv_sec - t_dmm.tv_sec) * 1000L + (t_patch.tv_nsec - t_dmm.tv_nsec) / 1000000L;
+    long leave_ms = (t_leave.tv_sec - t_patch.tv_sec) * 1000L + (t_leave.tv_nsec - t_patch.tv_nsec) / 1000000L;
+    long reload_ms = (finish.tv_sec - t_leave.tv_sec) * 1000L + (finish.tv_nsec - t_leave.tv_nsec) / 1000000L;
+    char line[224];
+    snprintf(line, sizeof(line),
+             "VMOD_SWITCH %s -> %s ok=%d reload=%d rollback=%d ms=%ld dmm=%ld patch=%ld leave=%ld rld=%ld suspend_still=%d",
              kModeNames[from_mode], kModeNames[to_mode], ok,
-             suspend_for_still ? 0 : reload_ok, rollback_ok, ms, suspend_for_still);
+             suspend_for_still ? 0 : reload_ok, rollback_ok,
+             ms, dmm_ms, patch_ms, leave_ms, reload_ms, suspend_for_still);
     pm_emit_log(api, line);
 
-    if (!rollback_ok || !settings_restore_ok || !movie_ready || (ok && !reload_ok)) {
+    if (!rollback_ok || !settings_restore_ok) {
         block_mode_switches(api);
         vmod_rec_block_leave();
         return SWITCH_RESTART;
+    }
+    if (!movie_ready || (ok && !reload_ok)) {
+        /* Tables and settings are consistent; treat sequence busy/timeout as recoverable. */
+        pm_emit_log(api, wrote ? "VMOD_SWITCH_RELOAD_WARN recoverable=1"
+                               : "VMOD_SWITCH_BUSY_DEFER wrote=0");
+        vmod_rec_block_leave();
+        if (!wrote)
+            return SWITCH_DEFERRED;
+        show_toast("Video Mode: busy, retry switch", 4000u);
+        return SWITCH_FAILED;
     }
     if (suspend_for_still) {
         vmod_rec_block_leave();
@@ -4252,6 +4976,19 @@ static PilotUiOption g_vmode_options[];
 /* --- Declarative Pilot Menu Option & Native File Format Extension --- */
 static void vmod_request_mode(int next, PilotUiOption *opt) {
     if (next < 0 || next >= VMODE_COUNT) next = VMODE_STOCK;
+
+    if (g_api && is_movie_recording_active(g_api, pm_find_so_base("appFw.so"))) {
+        char rline[96];
+        snprintf(rline, sizeof(rline), "VMOD_MENU_REFUSED reason=RECORDING to=%d", next);
+        pm_emit_log(g_api, rline);
+        show_toast("Video Mode: disabled while recording", 3500u);
+        pthread_mutex_lock(&g_state_lock);
+        if (opt) opt->value = g_applied_mode;
+        g_vmode_options[0].value = g_applied_mode;
+        g_desired_mode = g_applied_mode;
+        pthread_mutex_unlock(&g_state_lock);
+        return;
+    }
 
     if (next != VMODE_STOCK && g_api) {
         u32 sm = 0, em = 0;
@@ -4383,6 +5120,10 @@ static int vmod_native_fmt_on_apply(uint32_t item_key, int is_extra,
     if (is_extra) {
         int next = VMODE_OG2K + (int)extra_idx;
         if (next >= VMODE_OG2K && next < VMODE_COUNT) {
+            if (g_api && is_movie_recording_active(g_api, pm_find_so_base("appFw.so"))) {
+                vmod_request_mode(next, NULL);
+                return 1;
+            }
             __atomic_store_n(&g_pending_stock_format, 0u, __ATOMIC_RELEASE);
             vmod_request_mode(next, NULL);
         }
@@ -4393,6 +5134,10 @@ static int vmod_native_fmt_on_apply(uint32_t item_key, int is_extra,
     pthread_mutex_unlock(&g_state_lock);
     if (!active)
         return 0; /* Already in Stock: let Sony native 0x236CE84 apply it */
+    if (g_api && is_movie_recording_active(g_api, pm_find_so_base("appFw.so"))) {
+        vmod_request_mode(VMODE_STOCK, NULL);
+        return 1;
+    }
     if (item_key >= 0x82u && item_key <= 0x86u) {
         u32 stock_fmt = VMOD_FMT_HS_4K + (item_key - 0x82u);
         __atomic_store_n(&g_pending_stock_format, stock_fmt, __ATOMIC_RELEASE);
@@ -4559,7 +5304,7 @@ static const char *const kModeNamesZh[VMODE_COUNT] = {
     "4K OpenGate (24/25/50p)",
     "5.76K OpenGate (24/25p)",
     "3K OpenGate (24/25/50p)",
-    "3K 像素合并 OG (25-60p)",
+    "3K 像素合并 OG (25-100p)",
 };
 static const char *const kNrChoicesZh[] = {"原厂", "关闭"};
 static const char *const kNativeMenuChoicesZh[] = {"关闭", "开启"};
@@ -4983,6 +5728,22 @@ static void *vmode_worker(void *unused) {
     pthread_mutex_unlock(&g_state_lock);
 
     vmod_pb_init(api);
+    install_hs4k_nvram_shield(api);
+    install_hs4k_25p_30p(api);
+    {
+        u64 appfw_boot = pm_find_so_base("appFw.so");
+        if (appfw_boot && __atomic_load_n(&g_hs4k_gates_ok, __ATOMIC_ACQUIRE)) {
+            u32 reg = read_movie_setting(appfw_boot, VMOD_REGION_GETTER_OFF);
+            if (reg == 0u) {
+                unsigned bw = 0u, bsk = 0u;
+                vmod_patch_begin(api);
+                int ok30 = apply_hs4k_30p_menu_slot(api, appfw_boot, VMODE_STOCK, 0, &bw, &bsk);
+                vmod_patch_end();
+                snprintf(line, sizeof(line), "VMOD_HS30P_BOOT ok=%d w=%u sk=%u", ok30, bw, bsk);
+                pm_emit_log(api, line);
+            }
+        }
+    }
     install_sysmode_hook(api);
     install_seq_0x25_hook(api);
     install_seq_start_rec_hook(api);
@@ -5264,7 +6025,24 @@ static void *vmode_worker(void *unused) {
         } else {
             vmod_rec_block_enter();
             rec_blocked = 1;
-            usleep(80000); /* Allow native 0x2A7 picker to close before showing 0x260 busy */
+            /* Let native menu close animation and any in-flight UI/format sequences finish. */
+            usleep(150000);
+            {
+                u64 appfw = pm_find_so_base("appFw.so");
+                if (appfw) {
+                    typedef void *(*get_seq_mgr_fn)(void);
+                    void *mgr = ((get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF))();
+                    find_pending_seq_fn find_pending =
+                        (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
+                    if (mgr) {
+                        for (u32 w = 0u; w < 20u &&
+                             (find_pending(mgr, APPFW_SEQ_ID_DISP_UPDATE) ||
+                              find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT) ||
+                              find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS)); ++w)
+                            usleep(30000);
+                    }
+                }
+            }
             {
                 char busy[128];
                 snprintf(busy, sizeof(busy), "Switching to %s...\nPlease wait", kModeNames[target]);
