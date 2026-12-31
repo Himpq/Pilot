@@ -5255,11 +5255,14 @@ static void vmod_request_mode(int next, PilotUiOption *opt) {
     snprintf(line, sizeof(line), "VMOD_MENU_SET desired=%d(%s)", next, kModeNames[next]);
     pm_emit_log(g_api, line);
 
+    /* Suppress native 0x260 busy dialog during fast switches.
     if (need_switch && opt) {
         char busy[128];
         snprintf(busy, sizeof(busy), (vmode_german() ? "Wechsel zu %s...\nBitte warten" : "Switching to %s...\nPlease wait"), vmode_display_name(next));
         (void)pilot_ui_show_busy(busy);
     }
+    */
+    (void)need_switch;
 
     pthread_mutex_lock(&g_state_lock);
     int blocked = __atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE);
@@ -6421,11 +6424,13 @@ static void *vmode_worker(void *unused) {
                     }
                 }
             }
+            /* Suppress native 0x260 busy dialog during fast switches.
             {
                 char busy[128];
                 snprintf(busy, sizeof(busy), (vmode_german() ? "Wechsel zu %s...\nBitte warten" : "Switching to %s...\nPlease wait"), vmode_display_name(target));
                 (void)pilot_ui_show_busy(busy);
             }
+            */
             result = switch_mode(api, cur, target, 0, 0);
         }
         if (result == SWITCH_DEFERRED) {
