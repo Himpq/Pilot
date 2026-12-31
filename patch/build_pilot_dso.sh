@@ -67,21 +67,25 @@ for pilot_input in \
     "$pilot_root/patch/pilot_modules.c"; do
     pilot_object="$pilot_build/$(basename "${pilot_input%.c}").o"
     "$pilot_cc" --sysroot="$pilot_sysroot" \
-        -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
+        -std=c11 -Os -flto -march=armv8-a -mno-outline-atomics \
         -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
-        -ffunction-sections -fdata-sections -fPIC -fvisibility=hidden \
+        -ffunction-sections -fdata-sections -fmerge-all-constants -fPIC -fvisibility=hidden \
         -Wall -Wextra -Werror -D"$pilot_build_macro" "$pilot_version_define" \
         "${pilot_extra_cflags[@]}" \
         -c "$pilot_input" -o "$pilot_object"
 done
 
 # Keep all model DSOs well within the 64 KiB staging limit.
-link_flags=(-Wl,--gc-sections -Wl,-s -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096)
+link_flags=(-Os -flto -Wl,--gc-sections -Wl,-s -Wl,--build-id=none -Wl,-O1 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096)
 mkdir -p "$(dirname "$pilot_output")"
 "$pilot_cc" --sysroot="$pilot_sysroot" -shared -nostdlib "${link_flags[@]}" \
     -Wl,-soname,"$pilot_soname" -Wl,--no-undefined -Wl,--no-as-needed \
     -L"$pilot_sysroot/lib" -o "$pilot_output" "$pilot_build"/*.o \
     -lgcc -l:libdl.so.2 -l:libpthread.so.0 -l:libc.so.6
+pilot_strip=${PILOT_STRIP:-${pilot_cc%-gcc*}-strip}
+if command -v "$pilot_strip" >/dev/null 2>&1; then
+    "$pilot_strip" --strip-all -R .comment -R .eh_frame -R .eh_frame_hdr "$pilot_output"
+fi
 
 if command -v readelf >/dev/null 2>&1; then
     pilot_symbols="$(readelf -sW "$pilot_output")"
