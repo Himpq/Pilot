@@ -8,9 +8,14 @@ SECTIONS
     *(.hook)
     . = ALIGN(4);
     *(.text*)
+    /* Reserved tail of the device's 624-byte handler. Fail on overlap. */
+    . = 0x268;
+    LONG(osal_msg_size)
+    LONG(0)
   }
   .rodata : { *(.rodata*) }
   .data : { *(.data*) }
   .bss : { *(.bss*) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment) *(.ARM.attributes) }
 }
+ASSERT(fx30_size_call == ADDR(.patch) + 0x12, "FX30 message-size call moved")
