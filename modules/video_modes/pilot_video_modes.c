@@ -50,7 +50,7 @@
 #include <time.h>
 #include <unistd.h>
 
-PILOT_MODULE_META("video_modes", "0.3.47", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs25p+hs30p_stock,og30p,hs50,hs24,og3k,og3k_bin=25-100p+af_rcoutx,og2k=375si+320m+120v41,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx,cp_batch,sm2_guard,fast_ee,no_rec_sw")
+PILOT_MODULE_META("video_modes", "0.3.48", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs25+30,og30p,hs50,hs24,og3k,og3k_bin,og2k,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx,cp_batch,sm2_guard,fast_ee,no_rec_sw,og_rtmd")
 
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
@@ -62,6 +62,7 @@ PILOT_MODULE_META("video_modes", "0.3.47", "pm_hub=1,wake_guard,pb_lock,cp3k_flu
 #include "sq_guard.h"
 #include "video_mode_menu.h"
 #include "og_playback.h"
+#include "og_rtmd_fix.h"
 
 static const char *const kModeNames[VMODE_COUNT] = {
     "Stock",
@@ -1283,6 +1284,126 @@ static void install_setting_write_hook(const PilotApi *api) {
     }
     g_setting_write_hook_armed = 1;
     pm_emit_log(api, "VMOD_SET_HOOK ok=1 site=0x361810c");
+}
+
+typedef int (*mpr_klv_exec_serialize_fn)(
+    void *meta_info, void *large_collo, void *large_general, u32 rec_status,
+    const void *audio_meta, u32 *section_lens, u32 flag1, u32 flag2,
+    u8 *out_buf, u32 *out_len);
+static mpr_klv_exec_serialize_fn g_orig_klv_exec_serialize = 0;
+static int g_og_rtmd_hook_armed = 0;
+static u32 g_og_rtmd_patched_frames = 0;
+
+static int og_rtmd_should_patch(int mode, u32 *fmt_out) {
+    if (mode != VMODE_OG2K && !vmod_is_large_og(mode))
+        return 0;
+    u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    if (!appfw) {
+        if (fmt_out) *fmt_out = 0u;
+        return 1;
+    }
+    u32 fmt = read_movie_setting(appfw, kMovieFileFormat.get_value);
+    if (fmt_out) *fmt_out = fmt;
+    if (mode == VMODE_OG2K)
+        return (fmt == VMOD_FMT_S_HD || fmt == VMOD_FMT_SI_HD);
+    return (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K);
+}
+
+static int og_rtmd_exec_serialize_hook(
+    void *meta_info, void *large_collo, void *large_general, u32 rec_status,
+    const void *audio_meta, u32 *section_lens, u32 flag1, u32 flag2,
+    u8 *out_buf, u32 *out_len) {
+    int rc = g_orig_klv_exec_serialize(meta_info, large_collo, large_general, rec_status,
+                                       audio_meta, section_lens, flag1, flag2,
+                                       out_buf, out_len);
+    if (rc == 0 && out_buf && out_len && *out_len >= 20u) {
+        int mode = __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE);
+        u32 fmt = 0u;
+        if (og_rtmd_should_patch(mode, &fmt)) {
+            OgRtmdPatchStats st;
+            int n = og_rtmd_patch_klv_buffer(out_buf, *out_len, &st);
+            if (n > 0) {
+                u32 cnt = __atomic_add_fetch(&g_og_rtmd_patched_frames, 1u, __ATOMIC_RELAXED);
+                if (g_api && (cnt == 1u || (cnt % 1000u) == 0u)) {
+                    char line[160];
+                    snprintf(line, sizeof(line),
+                             "VMOD_RTMD_FIX mode=%d fmt=%u frames=%u img=%ux%u->%u area=%ux%u->%u mesh_h=%u->%u",
+                             mode, fmt, cnt,
+                             (unsigned)st.old_imager_w, (unsigned)st.old_imager_h, (unsigned)st.new_imager_h,
+                             (unsigned)st.old_area_w, (unsigned)st.old_area_h, (unsigned)st.new_area_h,
+                             (unsigned)st.old_mesh_h, (unsigned)st.new_mesh_h);
+                    pm_emit_log(g_api, line);
+                }
+            }
+        }
+    }
+    return rc;
+}
+
+static void install_og_rtmd_hook(const PilotApi *api) {
+    if (g_og_rtmd_hook_armed || !api)
+        return;
+    u64 mpr = pm_find_so_base("libmpr.so");
+    if (!mpr) {
+        pm_emit_log(api, "VMOD_RTMD_HOOK skip=LIBMPR_NOT_FOUND");
+        return;
+    }
+    static const u32 expected[4] = {
+        0xA9B77BFDu, /* stp x29, x30, [sp, #-144]! */
+        0x910003FDu, /* mov x29, sp                */
+        0xA9025BF5u, /* stp x21, x22, [sp, #32]    */
+        0xAA0003F6u  /* mov x22, x0                */
+    };
+    u64 site = mpr + MPR_KLV_EXEC_SERIALIZE_OFF;
+    u32 orig[4] = {0, 0, 0, 0};
+    memcpy(orig, (const void *)(uintptr_t)site, sizeof(orig));
+    if (memcmp(orig, expected, sizeof(orig)) != 0) {
+        char line[128];
+        snprintf(line, sizeof(line),
+                 "VMOD_RTMD_HOOK skip=BYTES_MISMATCH got=%08x %08x %08x %08x",
+                 orig[0], orig[1], orig[2], orig[3]);
+        pm_emit_log(api, line);
+        return;
+    }
+    void *island = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (island == MAP_FAILED) {
+        pm_emit_log(api, "VMOD_RTMD_HOOK skip=MMAP_FAILED");
+        return;
+    }
+    u32 *stub = (u32 *)island;
+    stub[0] = expected[0];
+    stub[1] = expected[1];
+    stub[2] = expected[2];
+    stub[3] = expected[3];
+    stub[4] = 0x58000050u; /* ldr x16, [pc, #8] */
+    stub[5] = 0xD61F0200u; /* br x16 */
+    u64 cont = site + 16ULL;
+    memcpy(&stub[6], &cont, sizeof(cont));
+    __builtin___clear_cache((char *)island, (char *)island + 64);
+    if (mprotect(island, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(island, 4096);
+        pm_emit_log(api, "VMOD_RTMD_HOOK skip=MPROTECT_FAILED");
+        return;
+    }
+    g_orig_klv_exec_serialize = (mpr_klv_exec_serialize_fn)(uintptr_t)island;
+    struct {
+        u32 ldr_x16;
+        u32 br_x16;
+        u64 target;
+    } tramp = { 0x58000050u, 0xD61F0200u, (u64)(uintptr_t)og_rtmd_exec_serialize_hook };
+    uintptr_t page_start = (uintptr_t)site & ~(uintptr_t)4095u;
+    uintptr_t page_end = ((uintptr_t)site + sizeof(tramp) + 4095u) & ~(uintptr_t)4095u;
+    size_t page_len = (size_t)(page_end - page_start);
+    if (mprotect((void *)page_start, page_len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        pm_emit_log(api, "VMOD_RTMD_HOOK skip=PATCH_MPROTECT_FAIL");
+        return;
+    }
+    memcpy((void *)(uintptr_t)site, &tramp, sizeof(tramp));
+    __builtin___clear_cache((char *)(uintptr_t)site, (char *)(uintptr_t)site + sizeof(tramp));
+    (void)mprotect((void *)page_start, page_len, PROT_READ | PROT_EXEC);
+    g_og_rtmd_hook_armed = 1;
+    pm_emit_log(api, "VMOD_RTMD_HOOK ok=1 site=0x17e3ac");
 }
 
 /* Run a single appFw sequence (e.g. 0x38 / 0x39 power-save pause/resume around
@@ -6002,6 +6123,7 @@ static void *vmode_worker(void *unused) {
     install_seq_start_rec_hook(api);
     install_sysmode_commit_hooks(api);
     install_setting_write_hook(api);
+    install_og_rtmd_hook(api);
 
     {
         PilotPmStats pm_st;
