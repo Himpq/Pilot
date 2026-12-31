@@ -33,6 +33,7 @@ import {
   listSdFilters,
   listSdModules,
   onFileDrop,
+  onGuiUpdateProgress,
   onPatchLog,
   openExternalUrl,
   openInExplorer,
@@ -70,6 +71,7 @@ import type {
   FilterCatalogEntry,
   GlobalAnnouncement,
   GuiUpdateInfo,
+  GuiUpdateProgress,
   InstalledFilterItem,
   OfficialModuleEntry,
   PatchOverview,
@@ -336,6 +338,9 @@ export function App() {
   const [guiUpdate, setGuiUpdate] = useState<GuiUpdateInfo | null>(null);
   const [guiUpdateChecking, setGuiUpdateChecking] = useState(false);
   const [guiUpdating, setGuiUpdating] = useState(false);
+  const [guiUpdateProgress, setGuiUpdateProgress] = useState<GuiUpdateProgress | null>(null);
+  const [guiNotesOpen, setGuiNotesOpen] = useState(false);
+  const [deviceDetailsOpen, setDeviceDetailsOpen] = useState(false);
   const [dsoUpdate, setDsoUpdate] = useState<PilotDsoUpdateInfo | null>(null);
   const [dsoAutoSynced, setDsoAutoSynced] = useState<{
     soname: string;
@@ -926,15 +931,70 @@ export function App() {
     }
   };
 
+  const guiUpdateStageLabel = (p: GuiUpdateProgress | null): string => {
+    if (!p) return t.applyingGuiUpdate;
+    if (p.stage === "downloading") {
+      if (p.total > 0) {
+        return lang === "en"
+          ? `Downloading update (${fmtSize(p.downloaded)} / ${fmtSize(p.total)} · ${p.percent}%)`
+          : lang === "de"
+            ? `Update wird geladen (${fmtSize(p.downloaded)} / ${fmtSize(p.total)} · ${p.percent}%)`
+            : `正在下载更新包 (${fmtSize(p.downloaded)} / ${fmtSize(p.total)} · ${p.percent}%)`;
+      }
+      return lang === "en"
+        ? `Downloading update (${fmtSize(p.downloaded)})...`
+        : lang === "de"
+          ? `Update wird geladen (${fmtSize(p.downloaded)})...`
+          : `正在下载更新包 (${fmtSize(p.downloaded)})...`;
+    }
+    if (p.stage === "verifying") {
+      return lang === "en"
+        ? "Verifying update package..."
+        : lang === "de"
+          ? "Update-Paket wird geprüft..."
+          : "正在校验更新包...";
+    }
+    if (p.stage === "extracting") {
+      return lang === "en"
+        ? "Extracting update package..."
+        : lang === "de"
+          ? "Update-Paket wird entpackt..."
+          : "正在解压更新包...";
+    }
+    if (p.stage === "restarting") {
+      return lang === "en"
+        ? "Applying update and restarting..."
+        : lang === "de"
+          ? "Update wird angewendet und neu gestartet..."
+          : "正在替换文件并重启...";
+    }
+    return t.applyingGuiUpdate;
+  };
+
+  useEffect(() => {
+    if (!inTauri) return;
+    let unlisten: (() => void) | null = null;
+    void onGuiUpdateProgress((p) => {
+      setGuiUpdateProgress(p);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [inTauri]);
+
   const runApplyGuiUpdate = async () => {
     if (!inTauri || !guiUpdate || guiUpdating) return;
     setGuiUpdating(true);
+    setGuiUpdateProgress({ stage: "downloading", downloaded: 0, total: guiUpdate.sizeBytes, percent: 0 });
     setStatusMsg({ text: t.applyingGuiUpdate });
     try {
       await applyGuiUpdate(guiUpdate.downloadUrl, guiUpdate.sha256, guiUpdate.sizeBytes);
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
       setGuiUpdating(false);
+      setGuiUpdateProgress(null);
     }
   };
 
@@ -1528,7 +1588,7 @@ export function App() {
           >
             <span>{t.navPilotDso}</span>
             {(dsoUpdate?.hasUpdate || dsoAutoSynced) && (
-              <span className="nav-pill nav-version">{t.updateBadge}</span>
+              <span className="nav-pill nav-update-badge">{t.updateBadge}</span>
             )}
           </button>
           <button
@@ -1546,7 +1606,7 @@ export function App() {
             onClick={() => setPage("settings")}
           >
             <span>{t.navSettings}</span>
-            <span className="nav-pill nav-version">
+            <span className={guiUpdate?.hasUpdate ? "nav-pill nav-update-badge" : "nav-pill nav-version"}>
               {guiUpdate?.hasUpdate ? t.updateBadge : `v${APP_VERSION}`}
             </span>
           </button>
@@ -1647,85 +1707,111 @@ export function App() {
             <header className="page-header">
               <div className="page-title">{t.navDevices}</div>
               <div className="header-actions">
+                <button
+                  className="btn ghost"
+                  onClick={() => setDeviceDetailsOpen((v) => !v)}
+                >
+                  {deviceDetailsOpen
+                    ? (lang === "en" ? "Hide Details" : lang === "de" ? "Details ausblenden" : "收起详情")
+                    : (lang === "en" ? "Hardware Details" : lang === "de" ? "Hardware-Details" : "硬件详情")}
+                </button>
                 <button className="btn" onClick={refreshAll} disabled={busy || !inTauri}>
                   {busy ? t.refreshing : t.rescan}
                 </button>
               </div>
             </header>
             <div className="page-body">
-              <div className="group-box">
-                <div className="group-head">
-                  <span>{t.usbSonyCameras}</span>
-                  <span className="mono">
-                    {camLoading ? t.detecting : t.unitCount(cameras.length)}
-                  </span>
-                </div>
-                {cameras.length === 0 ? (
-                  <div className="info-row">
-                    <div>
-                      <div className="muted">{t.noUsbCamera}</div>
-                      <div className="info-sub">{t.noUsbCameraHint}</div>
-                    </div>
-                    <span className="tag muted">{t.offline}</span>
+              <div className="devices-top-grid">
+                <div className="group-box">
+                  <div className="group-head">
+                    <span>{lang === "en" ? "Camera USB" : lang === "de" ? "Kamera-USB" : "相机连接"}</span>
+                    <span className="mono">
+                      {camLoading ? t.detecting : t.unitCount(cameras.length)}
+                    </span>
                   </div>
-                ) : (
-                  cameras.map((cam) => (
-                    <div className="info-row" key={cam.pnpId}>
-                      <div>
-                        <div>{cam.name}</div>
-                        <div className="info-sub mono">{cam.pnpId}</div>
+                  <div className="device-card-body">
+                    {cameras.length === 0 ? (
+                      <div className="device-main-line">
+                        <div>
+                          <div className="muted">{t.noUsbCamera}</div>
+                          <div className="info-sub">{t.noUsbCameraHint}</div>
+                        </div>
+                        <span className="tag muted">{t.offline}</span>
                       </div>
-                      <span className="tag ok">{cam.modeHint}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="group-box">
-                <div className="group-head">
-                  <span>{t.driverGroup}</span>
-                  <span
-                    className={`tag ${
-                      driverStatus?.status === "ok"
-                        ? "ok"
-                        : driverStatus?.status === "conflict"
-                          ? "danger"
-                          : "warn"
-                    }`}
-                  >
-                    {driverStatus?.status === "ok" ? t.driverOk(driverStatus.service)
-                      : driverStatus?.status === "absent" ? t.driverAbsent
-                      : driverStatus?.status === "missing" ? t.driverMissing
-                      : driverStatus?.status === "conflict" ? t.driverConflict
-                      : driverStatus?.status === "deviceError" ? t.driverProblem
-                      : driverStatus?.status === "mixed" ? t.driverMixed
-                      : t.driverUnknown}
-                  </span>
-                </div>
-                <div className="info-row">
-                  <div>
-                    <div className="mono">USB\VID_054C&amp;PID_0336</div>
-                    <div className="info-sub">
-                      {driverStatus?.service || driverStatus?.detail || "-"}
-                    </div>
-                    {driverStatus?.service !== "libusb" && <>
-                      <div className="info-sub">{t.driverPkg}: {driverStatus?.packageInstalled == null ? t.driverUnknown : driverStatus.packageInstalled ? t.driverPkgYes : t.driverPkgNo}</div>
-                      <div className="info-sub">{t.driverMsc}: {driverStatus?.mscPresent == null ? t.driverUnknown : driverStatus.mscPresent ? (driverStatus.mscService || t.driverMscYes) : t.driverMscNo}</div>
-                      {driverStatus?.mscPresent && driverStatus.mscService.toLowerCase().includes("usbstor") && <div className="info-sub">{t.driverMscHint}</div>}
-                    </>}
-
+                    ) : (
+                      cameras.map((cam) => (
+                        <div key={cam.pnpId} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          <div className="device-main-line">
+                            <strong style={{ fontSize: 14 }}>{cam.name}</strong>
+                            <span className="tag ok">{cam.modeHint}</span>
+                          </div>
+                          {deviceDetailsOpen && (
+                            <div className="device-detail-box mono">{cam.pnpId}</div>
+                          )}
+                        </div>
+                      ))
+                    )}
                   </div>
-                  <button
-                    className={driverStatus?.status === "ok" ? "btn" : "btn primary"}
-                    disabled={!driverStatus?.helperAvailable || driverBusy || !inTauri}
-                    onClick={onInstallWinusb}
-                  >
-                    {driverBusy
-                      ? t.driverInstalling
-                      : driverStatus?.status === "ok"
-                        ? t.driverReinstallBtn
-                        : t.driverInstallBtn}
-                  </button>
+                </div>
+
+                <div className="group-box">
+                  <div className="group-head">
+                    <span>{lang === "en" ? "Service Mode Driver" : lang === "de" ? "Service-Modus-Treiber" : "服务模式驱动"}</span>
+                    <span
+                      className={`tag ${
+                        driverStatus?.status === "ok"
+                          ? "ok"
+                          : driverStatus?.status === "conflict"
+                            ? "danger"
+                            : "warn"
+                      }`}
+                    >
+                      {driverStatus?.status === "ok" ? t.driverOk(driverStatus.service)
+                        : driverStatus?.status === "absent" ? t.driverAbsent
+                        : driverStatus?.status === "missing" ? t.driverMissing
+                        : driverStatus?.status === "conflict" ? t.driverConflict
+                        : driverStatus?.status === "deviceError" ? t.driverProblem
+                        : driverStatus?.status === "mixed" ? t.driverMixed
+                        : t.driverUnknown}
+                    </span>
+                  </div>
+                  <div className="device-card-body">
+                    <div className="device-main-line">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13 }}>
+                          {driverStatus?.packageInstalled
+                            ? (lang === "en" ? "WinUSB driver ready" : lang === "de" ? "WinUSB-Treiber bereit" : "WinUSB 驱动已安装")
+                            : (lang === "en" ? "Driver needed for flashing" : lang === "de" ? "Treiber zum Flashen nötig" : "刷入固件需安装驱动")}
+                        </div>
+                        {driverStatus?.mscPresent && driverStatus.mscService.toLowerCase().includes("usbstor") && (
+                          <div className="info-sub">{t.driverMscHint}</div>
+                        )}
+                      </div>
+                      <button
+                        className={driverStatus?.status === "ok" ? "btn" : "btn primary"}
+                        disabled={!driverStatus?.helperAvailable || driverBusy || !inTauri}
+                        onClick={onInstallWinusb}
+                        style={{ flexShrink: 0 }}
+                      >
+                        {driverBusy
+                          ? t.driverInstalling
+                          : driverStatus?.status === "ok"
+                            ? t.driverReinstallBtn
+                            : t.driverInstallBtn}
+                      </button>
+                    </div>
+                    {deviceDetailsOpen && (
+                      <div className="device-detail-box mono">
+                        <div>USB\VID_054C&amp;PID_0336 ({driverStatus?.service || driverStatus?.detail || "-"})</div>
+                        {driverStatus?.service !== "libusb" && (
+                          <>
+                            <div>{t.driverPkg}: {driverStatus?.packageInstalled == null ? t.driverUnknown : driverStatus.packageInstalled ? t.driverPkgYes : t.driverPkgNo}</div>
+                            <div>{t.driverMsc}: {driverStatus?.mscPresent == null ? t.driverUnknown : driverStatus.mscPresent ? (driverStatus.mscService || t.driverMscYes) : t.driverMscNo}</div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -3047,72 +3133,103 @@ export function App() {
             </header>
             <div className="page-body">
               <div className="group-box">
-                <div className="meta-strip">
-                  <span>
-                    {t.pilotDsoSubtitle(activeDsoPath)}
-                    {patchInfo?.ap.pilotSize ? ` · ${fmtSize(patchInfo.ap.pilotSize)}` : ""}
-                  </span>
-                  <span className={`tag ${patchInfo?.ap.ready ? "ok" : "danger"}`}>
-                    {patchInfo?.ap.ready ? t.statusReady : t.statusMissing}
-                  </span>
-                </div>
-                <div className="action-row">
-                  <div className="action-btns">
-                    <button
-                      className="btn primary"
-                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                      onClick={() => void syncPilotNow()}
-                    >
-                      {t.btnSyncPilotDso(activeDsoSoname)}
-                    </button>
-                    <button
-                      className="btn danger-outline"
-                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                      onClick={() =>
-                        execAp(
-                          "update_pilot",
-                          t.confirmApUpdatePilotDso(activeDsoPath)
-                        )
-                      }
-                    >
-                      {t.btnUpdatePilotDso(activeDsoSoname)}
-                    </button>
-                    <button
-                      className="btn"
-                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                      onClick={() => execAp("check")}
-                    >
-                      {t.btnCheckHash}
-                    </button>
-                    <button
-                      className="btn"
-                      disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                      onClick={() => execAp("clean")}
-                    >
-                      {t.btnClean}
-                    </button>
-                    {apResult?.detectedState === "foreign_staging" && (
+                <div className="dso-summary">
+                  <div className="dso-header-row">
+                    <div className="dso-title-block">
+                      <div className="dso-title-main">
+                        <span>{activeDsoSoname}</span>
+                        {(patchInfo?.ap.pilotVersion || dsoUpdate?.currentVersion) && (
+                          <span className="tag ok mono">
+                            {lang === "en" ? "Local" : lang === "de" ? "Lokal" : "本地"}{" "}
+                            {patchInfo?.ap.pilotVersion || dsoUpdate?.currentVersion}
+                          </span>
+                        )}
+                        {dsoUpdate?.hasUpdate && (
+                          <span className="nav-pill nav-update-badge mono">
+                            → {dsoUpdate.latestVersion || dsoUpdate.releaseTag}
+                          </span>
+                        )}
+                        {!dsoUpdate?.hasUpdate && dsoAutoSynced && (
+                          <span className="tag ok mono">
+                            {lang === "en" ? `Synced ${dsoAutoSynced.version}` : lang === "de" ? `Synchronisiert ${dsoAutoSynced.version}` : `已拉取 ${dsoAutoSynced.version}`}
+                          </span>
+                        )}
+                      </div>
+                      <div className="dso-meta-line mono">
+                        <span>{activeDsoPath}</span>
+                        {patchInfo?.ap.pilotSize ? <span>· {fmtSize(patchInfo.ap.pilotSize)}</span> : null}
+                        {dsoUpdate?.latestVersion && !dsoUpdate.hasUpdate && (
+                          <span>
+                            · {lang === "en" ? "Latest" : lang === "de" ? "Aktuell" : "最新"} {dsoUpdate.latestVersion}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span className={`tag ${patchInfo?.ap.ready ? "ok" : "danger"}`}>
+                      {patchInfo?.ap.ready ? t.statusReady : t.statusMissing}
+                    </span>
+                  </div>
+
+                  <div className="dso-actions-row">
+                    <div className="action-btns">
                       <button
-                        className="btn danger-outline"
+                        className="btn primary"
                         disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
                         onClick={() =>
-                          setConfirmModal({
-                            title: t.confirmCleanForeignTitle,
-                            message: t.confirmCleanForeign(
-                              "backups",
-                              extractForeignStagingDetails(apResult?.output)
-                            ),
-                            danger: true,
-                            onConfirm: () => {
-                              setConfirmModal(null);
-                              void runApNow("clean_foreign");
-                            },
-                          })
+                          execAp(
+                            "update_pilot",
+                            t.confirmApUpdatePilotDso(activeDsoPath)
+                          )
                         }
                       >
-                        {t.btnCleanForeign}
+                        {t.btnUpdatePilotDso(activeDsoSoname)}
                       </button>
-                    )}
+                      <button
+                        className={dsoUpdate?.hasUpdate ? "btn primary" : "btn"}
+                        disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                        onClick={() => void syncPilotNow()}
+                      >
+                        {t.btnSyncPilotDso(activeDsoSoname)}
+                      </button>
+                    </div>
+                    <div className="action-btns">
+                      <button
+                        className="btn"
+                        disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                        onClick={() => execAp("check")}
+                      >
+                        {t.btnCheckHash}
+                      </button>
+                      <button
+                        className="btn"
+                        disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                        onClick={() => execAp("clean")}
+                      >
+                        {t.btnClean}
+                      </button>
+                      {apResult?.detectedState === "foreign_staging" && (
+                        <button
+                          className="btn danger-outline"
+                          disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
+                          onClick={() =>
+                            setConfirmModal({
+                              title: t.confirmCleanForeignTitle,
+                              message: t.confirmCleanForeign(
+                                "backups",
+                                extractForeignStagingDetails(apResult?.output)
+                              ),
+                              danger: true,
+                              onConfirm: () => {
+                                setConfirmModal(null);
+                                void runApNow("clean_foreign");
+                              },
+                            })
+                          }
+                        >
+                          {t.btnCleanForeign}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3334,16 +3451,33 @@ export function App() {
                 </div>
                 <div className="info-row">
                   <div>
-                    <div>{t.appVersionLabel}</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span>{t.appVersionLabel}</span>
+                      {guiUpdate?.hasUpdate && (
+                        <span className="nav-pill nav-update-badge mono">
+                          v{APP_VERSION} → v{guiUpdate.latestVersion}
+                        </span>
+                      )}
+                    </div>
                     {guiUpdate?.hasUpdate && guiUpdate.notes && (
-                      <div className="info-sub">{guiUpdate.notes}</div>
+                      <button
+                        className="link-toggle"
+                        style={{ marginTop: 4 }}
+                        onClick={() => setGuiNotesOpen((v) => !v)}
+                      >
+                        {guiNotesOpen
+                          ? (lang === "en" ? "Hide release notes" : lang === "de" ? "Hinweise ausblenden" : "收起更新说明")
+                          : (lang === "en" ? "View release notes" : lang === "de" ? "Hinweise anzeigen" : "查看更新说明")}
+                      </button>
                     )}
                   </div>
                   <div className="action-btns" style={{ alignItems: "center" }}>
-                    <span className="mono muted">
-                      Pilot Manager v{APP_VERSION}
-                      {guiUpdate && !guiUpdate.hasUpdate ? ` (${t.guiUpToDate})` : ""}
-                    </span>
+                    {!guiUpdate?.hasUpdate && (
+                      <span className="mono muted">
+                        Pilot Manager v{APP_VERSION}
+                        {guiUpdate ? ` (${t.guiUpToDate})` : ""}
+                      </span>
+                    )}
                     {guiUpdate?.hasUpdate && (
                       <>
                         {guiUpdate.canSelfUpdate && (
@@ -3365,6 +3499,25 @@ export function App() {
                     )}
                   </div>
                 </div>
+                {guiUpdating && guiUpdateProgress && (
+                  <div className="update-progress-wrap">
+                    <div className="update-progress-head">
+                      <span>{guiUpdateStageLabel(guiUpdateProgress)}</span>
+                      <span className="mono">{guiUpdateProgress.percent}%</span>
+                    </div>
+                    <div className="update-progress-track">
+                      <div
+                        className="update-progress-fill"
+                        style={{ width: `${Math.max(4, guiUpdateProgress.percent)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {guiUpdate?.hasUpdate && guiUpdate.notes && guiNotesOpen && (
+                  <div className="update-notes-panel">
+                    <MarkdownView text={guiUpdate.notes} onOpenUrl={openUrl} />
+                  </div>
+                )}
                 <div className="info-row">
                   <div>{t.licenseLabel}</div>
                   <div className="mono muted">GPL-3.0</div>

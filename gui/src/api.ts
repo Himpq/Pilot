@@ -8,6 +8,7 @@ import type {
   FilterCatalog,
   GlobalAnnouncement,
   GuiUpdateInfo,
+  GuiUpdateProgress,
   InstalledFilterItem,
   PatchLogEvent,
   PatchOverview,
@@ -148,6 +149,12 @@ export async function onPatchLog(
   handler: (event: PatchLogEvent) => void
 ): Promise<UnlistenFn> {
   return listen<PatchLogEvent>("patch-log", (e) => handler(e.payload));
+}
+
+export async function onGuiUpdateProgress(
+  handler: (event: GuiUpdateProgress) => void
+): Promise<UnlistenFn> {
+  return listen<GuiUpdateProgress>("gui-update-progress", (e) => handler(e.payload));
 }
 
 export async function fetchCommunityCatalog(): Promise<CommunityCatalog> {

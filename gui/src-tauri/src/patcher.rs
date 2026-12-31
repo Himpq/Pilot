@@ -62,6 +62,7 @@ pub struct ApPatchInfo {
     pub patched_sha256_short: String,
     pub writer_size: u64,
     pub pilot_size: u64,
+    pub pilot_version: String,
     pub active_plan_dir: String,
     pub missing_files: Vec<String>,
 }
@@ -400,6 +401,7 @@ pub fn get_patch_overview(model_id: Option<String>) -> PatchOverview {
                     patched_sha256_short: String::new(),
                     writer_size: 0,
                     pilot_size: 0,
+                    pilot_version: String::new(),
                     active_plan_dir: String::new(),
                     missing_files: vec!["runtime/pilot/tools/pilot.py".to_string()],
                 },
@@ -456,6 +458,7 @@ pub fn get_patch_overview(model_id: Option<String>) -> PatchOverview {
     let pilot_size = fs::metadata(&pilot_dso_path)
         .map(|m| m.len())
         .unwrap_or(0);
+    let pilot_version = detect_local_pilot_version(&pilot_dso_path);
     let cp_writer_size = fs::metadata(vendor.join("patch/pilot_cp_flash.so"))
         .map(|m| m.len())
         .unwrap_or(0);
@@ -538,6 +541,7 @@ pub fn get_patch_overview(model_id: Option<String>) -> PatchOverview {
             patched_sha256_short: ap_patched_short,
             writer_size: ap_writer_size,
             pilot_size,
+            pilot_version,
             active_plan_dir,
             missing_files: ap_missing,
         },
@@ -1285,6 +1289,7 @@ pub struct PilotDsoUpdateInfo {
     pub dso_soname: String,
     pub dso_path: String,
     pub has_update: bool,
+    pub current_version: String,
     pub latest_version: String,
     pub release_tag: String,
     pub current_sha256: String,
@@ -1308,6 +1313,35 @@ fn sha256_hex_bytes(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     format!("{:x}", hasher.finalize())
+}
+
+fn detect_local_pilot_version(path: &Path) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let needle = b"Pilot v";
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let start = i + needle.len();
+            let mut end = start;
+            while end < bytes.len() && end - start < 24 {
+                let b = bytes[end];
+                if b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_' {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if end > start && bytes[start].is_ascii_digit() {
+                if let Ok(ver) = std::str::from_utf8(&bytes[start..end]) {
+                    return format!("v{ver}");
+                }
+            }
+        }
+        i += 1;
+    }
+    String::new()
 }
 
 fn is_valid_aarch64_elf64(data: &[u8]) -> bool {
@@ -1353,6 +1387,7 @@ pub fn check_pilot_dso_update(model_id: Option<String>) -> Result<PilotDsoUpdate
     let current_sha = fs::read(&local_pilot)
         .map(|b| sha256_hex_bytes(&b))
         .unwrap_or_default();
+    let current_version = detect_local_pilot_version(&local_pilot);
     let latest_version = if !manifest.version.is_empty() {
         manifest.version.clone()
     } else {
@@ -1364,6 +1399,7 @@ pub fn check_pilot_dso_update(model_id: Option<String>) -> Result<PilotDsoUpdate
         dso_soname: profile.dso_soname,
         dso_path: profile.dso_path,
         has_update: current_sha != expected_sha,
+        current_version,
         latest_version,
         release_tag: manifest.release_tag,
         current_sha256: current_sha,
