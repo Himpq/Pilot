@@ -24,6 +24,8 @@ pub struct GlobalAnnouncement {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
+    pub date: String,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub severity: String,
@@ -43,7 +45,19 @@ fn default_dismissible() -> bool {
     true
 }
 
-pub fn fetch_global_announcement() -> Result<Option<GlobalAnnouncement>, String> {
+/// 解析 announcement.json（数组，最新在前），丢弃 `id` 为空的条目。
+/// 是否弹窗由前端结合本地"不再提示"记录决定，这里不做 enabled/body 过滤。
+pub fn parse_announcements(raw: &[u8]) -> Result<Vec<GlobalAnnouncement>, String> {
+    let body = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
+    let list: Vec<GlobalAnnouncement> =
+        serde_json::from_slice(body).map_err(|e| format!("解析 announcement.json 失败: {e}"))?;
+    Ok(list
+        .into_iter()
+        .filter(|ann| !ann.id.trim().is_empty())
+        .collect())
+}
+
+pub fn fetch_announcements() -> Result<Vec<GlobalAnnouncement>, String> {
     let out = run_curl(&[
         "-fsSL",
         "--connect-timeout",
@@ -56,14 +70,7 @@ pub fn fetch_global_announcement() -> Result<Option<GlobalAnnouncement>, String>
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!("获取全局公告失败: {err}"));
     }
-    let body = out.stdout.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&out.stdout);
-    let ann: GlobalAnnouncement =
-        serde_json::from_slice(body).map_err(|e| format!("解析 announcement.json 失败: {e}"))?;
-    let has_body = ann.body.values().any(|v| !v.trim().is_empty());
-    if !ann.enabled || ann.id.trim().is_empty() || !has_body {
-        return Ok(None);
-    }
-    Ok(Some(ann))
+    parse_announcements(&out.stdout)
 }
 
 #[derive(Debug, Deserialize)]
@@ -326,5 +333,92 @@ pub fn apply_gui_update(
 
     app.exit(0);
     Ok(())
+    }
+}
+
+#[cfg(test)]
+mod announcement_tests {
+    use super::*;
+
+    #[test]
+    fn parses_array_in_file_order_with_defaults() {
+        let raw = r#"[
+            {
+                "id": "second",
+                "date": "2027-01-02",
+                "enabled": false,
+                "title": {"zh-CN": "B"},
+                "body": {"en": "second body"}
+            },
+            {
+                "id": "first",
+                "date": "2027-01-01",
+                "enabled": true,
+                "severity": "critical",
+                "dismissible": false,
+                "title": {"zh-CN": "A"},
+                "body": {"zh-CN": "first body"},
+                "linkLabel": {"zh-CN": "详情"}
+            }
+        ]"#;
+        let list = parse_announcements(raw.as_bytes()).unwrap();
+        let ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["second", "first"]);
+
+        // 缺省字段：dismissible 默认 true，severity/url 为空。
+        assert_eq!(list[0].date, "2027-01-02");
+        assert!(!list[0].enabled);
+        assert!(list[0].dismissible);
+        assert_eq!(list[0].severity, "");
+        assert!(list[0].url.is_empty());
+
+        assert!(list[1].enabled);
+        assert_eq!(list[1].severity, "critical");
+        assert!(!list[1].dismissible);
+        assert_eq!(list[1].title["zh-CN"], "A");
+        assert_eq!(list[1].link_label["zh-CN"], "详情");
+    }
+
+    #[test]
+    fn strips_bom_and_drops_entries_without_id() {
+        let mut raw = b"\xEF\xBB\xBF".to_vec();
+        raw.extend_from_slice(
+            br#"[{"id":"keep","body":{"en":"x"}},{"id":"   ","body":{"en":"y"}},{"body":{"en":"z"}}]"#,
+        );
+        let list = parse_announcements(&raw).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "keep");
+    }
+
+    #[test]
+    fn missing_date_defaults_to_empty() {
+        let list = parse_announcements(br#"[{"id":"a","date":"2027-01-01"},{"id":"b"}]"#).unwrap();
+        assert_eq!(list[0].date, "2027-01-01");
+        assert_eq!(list[1].date, "");
+    }
+
+    #[test]
+    fn rejects_legacy_single_object_document() {
+        let err = parse_announcements(br#"{"id":"legacy","enabled":true}"#).unwrap_err();
+        assert!(err.contains("解析 announcement.json 失败"), "{err}");
+    }
+
+    #[test]
+    fn serializes_with_camel_case_fields_for_the_frontend() {
+        let ann = GlobalAnnouncement {
+            id: "x".to_string(),
+            date: "2027-01-01".to_string(),
+            enabled: true,
+            severity: "info".to_string(),
+            dismissible: true,
+            title: HashMap::new(),
+            body: HashMap::from([("zh-CN".to_string(), "正文".to_string())]),
+            url: String::new(),
+            link_label: HashMap::from([("zh-CN".to_string(), "详情".to_string())]),
+        };
+        let json = serde_json::to_string(&ann).unwrap();
+        assert!(json.contains(r#""linkLabel":{"zh-CN":"详情"}"#), "{json}");
+        assert!(json.contains(r#""date":"2027-01-01""#), "{json}");
+        assert!(json.contains(r#""body":{"zh-CN":"正文"}"#), "{json}");
     }
 }

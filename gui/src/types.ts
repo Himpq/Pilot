@@ -267,6 +267,7 @@ export interface PilotDsoUpdateInfo {
 
 export interface GlobalAnnouncement {
   id: string;
+  date?: string;
   enabled: boolean;
   severity: "info" | "warning" | "critical" | string;
   dismissible: boolean;

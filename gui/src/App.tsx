@@ -1,5 +1,16 @@
 import { modulePreviews } from "./modulePreviews";
 import { MarkdownView } from "./MarkdownView";
+import {
+  announcementBorderColor,
+  announcementSeverityClass,
+  announcementTagClass,
+  isAnnouncementVisible,
+  isPopupAnnouncement,
+  loadDismissedAnnouncementIds,
+  pickLocalized,
+  saveDismissedAnnouncementIds,
+  withDismissedAnnouncementId,
+} from "./announcements";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type ApAction,
@@ -10,9 +21,9 @@ import {
   checkPilotDsoUpdate,
   checkServiceDriver,
   downloadAndInstallModule,
+  fetchAnnouncements,
   fetchCommunityCatalog,
   fetchFilterCatalog,
-  fetchGlobalAnnouncement,
   fetchReleaseNotes,
   getPatchOverview,
   installFilter,
@@ -76,6 +87,7 @@ type PageId =
   | "community"
   | "filters"
   | "logs"
+  | "announcements"
   | "ap_patch"
   | "pilot_dso"
   | "uipc"
@@ -331,7 +343,59 @@ export function App() {
     notes: string;
   } | null>(null);
   const [dsoBannerDismissed, setDsoBannerDismissed] = useState(false);
+  // 全局公告：announcement.json 是数组（最新在前），公告页与启动弹窗共用同一份列表。
+  // announcement 是当前正在弹的那条；shownAnnIds 记录本次会话已弹过的，关掉一条再弹下一条。
+  const [announcements, setAnnouncements] = useState<GlobalAnnouncement[]>([]);
+  const [announcementsLoading, setAnnouncementsLoading] = useState(false);
+  const [announcementsError, setAnnouncementsError] = useState<string | null>(null);
+  const [dismissedAnnIds, setDismissedAnnIds] = useState<Set<string>>(() =>
+    loadDismissedAnnouncementIds()
+  );
+  const [shownAnnIds, setShownAnnIds] = useState<Set<string>>(() => new Set());
+  const [openAnnIds, setOpenAnnIds] = useState<Set<string> | null>(null);
   const [announcement, setAnnouncement] = useState<GlobalAnnouncement | null>(null);
+  const visibleAnnouncements = useMemo(
+    () => announcements.filter(isAnnouncementVisible),
+    [announcements]
+  );
+  // 还会弹窗的公告：驱动弹窗队列和导航上的数量角标。
+  const popupAnnouncements = useMemo(
+    () => visibleAnnouncements.filter((a) => isPopupAnnouncement(a, dismissedAnnIds)),
+    [visibleAnnouncements, dismissedAnnIds]
+  );
+  useEffect(() => {
+    if (announcement) return;
+    const next = popupAnnouncements.find((a) => !shownAnnIds.has(a.id));
+    if (next) setAnnouncement(next);
+  }, [announcement, popupAnnouncements, shownAnnIds]);
+  const loadAnnouncements = useCallback(async () => {
+    if (!inTauri) return;
+    setAnnouncementsLoading(true);
+    try {
+      const list = await fetchAnnouncements();
+      setAnnouncements(list);
+      setAnnouncementsError(null);
+      // 公告页默认展开第一条。
+      setOpenAnnIds((prev) => {
+        if (prev) return prev;
+        return new Set(list.filter(isAnnouncementVisible).slice(0, 1).map((a) => a.id));
+      });
+    } catch (e) {
+      setAnnouncementsError(String(e));
+    } finally {
+      setAnnouncementsLoading(false);
+    }
+  }, [inTauri]);
+  const closeAnnouncement = (acknowledge: boolean) => {
+    if (!announcement) return;
+    if (acknowledge && announcement.dismissible) {
+      const nextIds = withDismissedAnnouncementId(dismissedAnnIds, announcement.id);
+      saveDismissedAnnouncementIds(nextIds);
+      setDismissedAnnIds(nextIds);
+    }
+    setShownAnnIds((prev) => new Set(prev).add(announcement.id));
+    setAnnouncement(null);
+  };
   const [releaseModal, setReleaseModal] = useState<{
     id?: string;
     name: string;
@@ -877,18 +941,9 @@ export function App() {
   useEffect(() => {
     if (!inTauri) return;
     void runCheckGuiUpdate(true);
-    void (async () => {
-      try {
-        const ann = await fetchGlobalAnnouncement();
-        if (!ann) return;
-        const dismissedId = localStorage.getItem("pilot_dismissed_announcement_id");
-        if (!ann.dismissible || dismissedId !== ann.id) {
-          setAnnouncement(ann);
-        }
-      } catch {
-        // Offline or missing announcement.json — ignore silently.
-      }
-    })();
+    // Offline or missing announcement.json: loadAnnouncements keeps the error for the
+    // Announcements page and stays silent here.
+    void loadAnnouncements();
   }, []);
 
   useEffect(() => {
@@ -1410,69 +1465,80 @@ export function App() {
           </select>
         </div>
 
-        <div className="nav-group">{t.navGeneral}</div>
-        <button
-          className={`nav-item ${page === "devices" ? "active" : ""}`}
-          onClick={() => setPage("devices")}
-        >
-          <span>{t.navDevices}</span>
-          <span className="nav-pill">{sdCards.length}</span>
-        </button>
-        <button
-          className={`nav-item ${page === "modules" ? "active" : ""}`}
-          onClick={() => setPage("modules")}
-        >
-          <span>{t.navModules}</span>
-          <span className="nav-pill">
-            {enabledCount}/{modules.length}
-          </span>
-        </button>
-        <button
-          className={`nav-item ${page === "community" ? "active" : ""}`}
-          onClick={() => setPage("community")}
-        >
-          <span>{t.navCommunity}</span>
-        </button>
-        <button
-          className={`nav-item ${page === "filters" ? "active" : ""}`}
-          onClick={() => setPage("filters")}
-        >
-          <span>{t.navFilters}</span>
-          {filterCatalog && (
-            <span className="nav-pill">{filterCatalog.filters.length}</span>
-          )}
-        </button>
-        <button
-          className={`nav-item ${page === "logs" ? "active" : ""}`}
-          onClick={() => setPage("logs")}
-        >
-          <span>{t.navLogs}</span>
-        </button>
+        <div className="nav-scroll">
+          <div className="nav-group">{t.navGeneral}</div>
+          <button
+            className={`nav-item ${page === "devices" ? "active" : ""}`}
+            onClick={() => setPage("devices")}
+          >
+            <span>{t.navDevices}</span>
+            <span className="nav-pill">{sdCards.length}</span>
+          </button>
+          <button
+            className={`nav-item ${page === "modules" ? "active" : ""}`}
+            onClick={() => setPage("modules")}
+          >
+            <span>{t.navModules}</span>
+            <span className="nav-pill">
+              {enabledCount}/{modules.length}
+            </span>
+          </button>
+          <button
+            className={`nav-item ${page === "community" ? "active" : ""}`}
+            onClick={() => setPage("community")}
+          >
+            <span>{t.navCommunity}</span>
+          </button>
+          <button
+            className={`nav-item ${page === "filters" ? "active" : ""}`}
+            onClick={() => setPage("filters")}
+          >
+            <span>{t.navFilters}</span>
+            {filterCatalog && (
+              <span className="nav-pill">{filterCatalog.filters.length}</span>
+            )}
+          </button>
+          <button
+            className={`nav-item ${page === "logs" ? "active" : ""}`}
+            onClick={() => setPage("logs")}
+          >
+            <span>{t.navLogs}</span>
+          </button>
+          <button
+            className={`nav-item ${page === "announcements" ? "active" : ""}`}
+            onClick={() => setPage("announcements")}
+          >
+            <span>{t.navAnnouncements}</span>
+            {popupAnnouncements.length > 0 && (
+              <span className="nav-pill">{popupAnnouncements.length}</span>
+            )}
+          </button>
 
-        <div className="nav-group">{t.navFirmware}</div>
-        <button
-          className={`nav-item ${page === "ap_patch" ? "active" : ""}`}
-          onClick={() => setPage("ap_patch")}
-        >
-          <span>{t.navAp}</span>
-          {apResult && <span className="nav-pill">{apBadge.text}</span>}
-        </button>
-        <button
-          className={`nav-item ${page === "pilot_dso" ? "active" : ""}`}
-          onClick={() => setPage("pilot_dso")}
-        >
-          <span>{t.navPilotDso}</span>
-          {(dsoUpdate?.hasUpdate || dsoAutoSynced) && (
-            <span className="nav-pill nav-version">{t.updateBadge}</span>
-          )}
-        </button>
-        <button
-          className={`nav-item ${page === "uipc" ? "active" : ""}`}
-          onClick={() => setPage("uipc")}
-        >
-          <span>{t.navUipc}</span>
-          {uipcResult && <span className="nav-pill">{uipcBadge.text}</span>}
-        </button>
+          <div className="nav-group">{t.navFirmware}</div>
+          <button
+            className={`nav-item ${page === "ap_patch" ? "active" : ""}`}
+            onClick={() => setPage("ap_patch")}
+          >
+            <span>{t.navAp}</span>
+            {apResult && <span className="nav-pill">{apBadge.text}</span>}
+          </button>
+          <button
+            className={`nav-item ${page === "pilot_dso" ? "active" : ""}`}
+            onClick={() => setPage("pilot_dso")}
+          >
+            <span>{t.navPilotDso}</span>
+            {(dsoUpdate?.hasUpdate || dsoAutoSynced) && (
+              <span className="nav-pill nav-version">{t.updateBadge}</span>
+            )}
+          </button>
+          <button
+            className={`nav-item ${page === "uipc" ? "active" : ""}`}
+            onClick={() => setPage("uipc")}
+          >
+            <span>{t.navUipc}</span>
+            {uipcResult && <span className="nav-pill">{uipcBadge.text}</span>}
+          </button>
+        </div>
 
         <div className="nav-bottom">
           <button
@@ -2698,6 +2764,130 @@ export function App() {
           </>
         )}
 
+        {page === "announcements" && (
+          <>
+            <header className="page-header">
+              <div className="page-title">{t.navAnnouncements}</div>
+              <div className="header-actions">
+                <button
+                  className="btn"
+                  disabled={!inTauri || announcementsLoading}
+                  onClick={() => void loadAnnouncements()}
+                >
+                  {t.refresh}
+                </button>
+              </div>
+            </header>
+            <div className="page-body ann-page">
+              {announcementsLoading && visibleAnnouncements.length === 0 && (
+                <div className="placeholder">
+                  <div>{t.annLoading}</div>
+                </div>
+              )}
+              {!announcementsLoading && announcementsError && visibleAnnouncements.length === 0 && (
+                <div className="placeholder">
+                  <h3 style={{ color: "var(--danger)", overflowWrap: "anywhere" }}>
+                    {t.annLoadFailed(announcementsError)}
+                  </h3>
+                  <button className="btn" style={{ marginTop: 10 }} onClick={() => void loadAnnouncements()}>
+                    {t.annRetry}
+                  </button>
+                </div>
+              )}
+              {!announcementsLoading && !announcementsError && visibleAnnouncements.length === 0 && (
+                <div className="placeholder">
+                  <h3>{t.annEmptyTitle}</h3>
+                  <div>{t.annEmptyBody}</div>
+                </div>
+              )}
+              {announcementsError && visibleAnnouncements.length > 0 && (
+                <div
+                  className="meta-strip"
+                  style={{ color: "var(--danger)", borderBottomColor: "rgba(248, 81, 73, 0.35)" }}
+                >
+                  <span style={{ overflowWrap: "anywhere" }}>{t.annLoadFailed(announcementsError)}</span>
+                  <button className="btn" disabled={announcementsLoading} onClick={() => void loadAnnouncements()}>
+                    {t.annRetry}
+                  </button>
+                </div>
+              )}
+              {visibleAnnouncements.map((ann, idx) => {
+                const isOpen = !!openAnnIds?.has(ann.id);
+                const severity = ann.severity && ann.severity !== "info" ? ann.severity : "";
+                return (
+                  <div
+                    key={`${ann.id}-${idx}`}
+                    className={`group-box ann-card ${announcementSeverityClass(ann.severity)} ${
+                      isOpen ? "" : "collapsed"
+                    }`}
+                  >
+                    <div
+                      className="group-head ann-head"
+                      style={{ gap: 8 }}
+                      onClick={() =>
+                        setOpenAnnIds((prev) => {
+                          const next = new Set(prev ?? []);
+                          if (next.has(ann.id)) next.delete(ann.id);
+                          else next.add(ann.id);
+                          return next;
+                        })
+                      }
+                    >
+                      <span
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          flexWrap: "wrap",
+                          minWidth: 0,
+                        }}
+                      >
+                        {ann.date && (
+                          <span className="mono muted" style={{ fontSize: 11.5 }}>
+                            {ann.date}
+                          </span>
+                        )}
+                        <span className="ann-title">
+                          {pickLocalized(ann.title, lang, t.announcementDefaultTitle)}
+                        </span>
+                        {severity && (
+                          <span className={`tag ${announcementTagClass(severity)}`}>
+                            {severity.toUpperCase()}
+                          </span>
+                        )}
+                        {isPopupAnnouncement(ann, dismissedAnnIds) && (
+                          <span className="tag accent">{t.annUnreadTag}</span>
+                        )}
+                      </span>
+                      <span className="muted" style={{ fontSize: 11, flexShrink: 0 }}>
+                        {isOpen ? "▴" : "▾"}
+                      </span>
+                    </div>
+                    {isOpen && (
+                      <>
+                        <div className="ann-body">
+                          <MarkdownView
+                            text={pickLocalized(ann.body, lang, "")}
+                            onOpenUrl={openUrl}
+                            onImageClick={(title, url) => setZoomedImg({ title, url })}
+                          />
+                        </div>
+                        {ann.url && (
+                          <div className="ann-foot">
+                            <button className="btn" onClick={() => openUrl(ann.url)}>
+                              {pickLocalized(ann.linkLabel, lang, t.announcementOpenLink)}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
         {page === "ap_patch" && (
           <>
             <header className="page-header">
@@ -3308,25 +3498,15 @@ export function App() {
       )}
 
       {announcement && (() => {
-        const pickLoc = (map: Record<string, string> | undefined, fb: string) =>
-          (map?.[lang] || map?.en || map?.zh || Object.values(map || {}).find((v) => v.trim()) || fb).trim();
-        const annTitle = pickLoc(announcement.title, t.announcementDefaultTitle);
-        const annBody = pickLoc(announcement.body, "");
-        const annLink = pickLoc(announcement.linkLabel, t.announcementOpenLink);
-        const borderColor =
-          announcement.severity === "critical"
-            ? "var(--danger)"
-            : announcement.severity === "warning"
-              ? "var(--warn)"
-              : "var(--accent)";
-        const dismissAnn = () => {
-          if (announcement.dismissible) {
-            localStorage.setItem("pilot_dismissed_announcement_id", announcement.id);
-          }
-          setAnnouncement(null);
-        };
+        const annTitle = pickLocalized(announcement.title, lang, t.announcementDefaultTitle);
+        const annBody = pickLocalized(announcement.body, lang, "");
+        const annLink = pickLocalized(announcement.linkLabel, lang, t.announcementOpenLink);
+        const borderColor = announcementBorderColor(announcement.severity);
         return (
-          <div className="modal-mask" onClick={() => announcement.dismissible && setAnnouncement(null)}>
+          <div
+            className="modal-mask"
+            onClick={() => announcement.dismissible && closeAnnouncement(false)}
+          >
             <div
               className="modal-card"
               style={{ width: 520, borderColor }}
@@ -3335,7 +3515,7 @@ export function App() {
               <div className="modal-head" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span>{annTitle}</span>
                 {announcement.severity && announcement.severity !== "info" && (
-                  <span className={`tag ${announcement.severity === "critical" ? "danger" : "warn"}`}>
+                  <span className={`tag ${announcementTagClass(announcement.severity)}`}>
                     {announcement.severity.toUpperCase()}
                   </span>
                 )}
@@ -3353,7 +3533,7 @@ export function App() {
                     {annLink}
                   </button>
                 )}
-                <button className="btn primary" onClick={dismissAnn}>
+                <button className="btn primary" onClick={() => closeAnnouncement(true)}>
                   {announcement.dismissible ? t.announcementDismiss : t.announcementClose}
                 </button>
               </div>

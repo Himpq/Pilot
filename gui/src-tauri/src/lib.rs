@@ -143,8 +143,8 @@ async fn check_pilot_dso_update(
 }
 
 #[tauri::command]
-async fn fetch_global_announcement() -> Result<Option<updater::GlobalAnnouncement>, String> {
-    tauri::async_runtime::spawn_blocking(updater::fetch_global_announcement)
+async fn fetch_announcements() -> Result<Vec<updater::GlobalAnnouncement>, String> {
+    tauri::async_runtime::spawn_blocking(updater::fetch_announcements)
         .await
         .map_err(|e| e.to_string())?
 }
@@ -283,7 +283,7 @@ pub fn run() {
             run_uipc_action,
             sync_latest_pilot_dso,
             check_pilot_dso_update,
-            fetch_global_announcement,
+            fetch_announcements,
             fetch_release_notes,
             fetch_community_catalog,
             fetch_filter_catalog,

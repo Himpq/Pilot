@@ -128,8 +128,8 @@ export async function checkPilotDsoUpdate(modelId?: string): Promise<PilotDsoUpd
   return invoke<PilotDsoUpdateInfo>("check_pilot_dso_update", { modelId: modelId ?? null });
 }
 
-export async function fetchGlobalAnnouncement(): Promise<GlobalAnnouncement | null> {
-  return invoke<GlobalAnnouncement | null>("fetch_global_announcement");
+export async function fetchAnnouncements(): Promise<GlobalAnnouncement[]> {
+  return invoke<GlobalAnnouncement[]>("fetch_announcements");
 }
 
 export async function fetchReleaseNotes(
