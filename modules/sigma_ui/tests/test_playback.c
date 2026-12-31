@@ -25,7 +25,8 @@ const char *pilot_ui_get_language_code_v1(void) { return test_language; }
 #include "../../pilot_share/share_ui.h"
 
 int sigma_ui_get_dial_role(int id) { (void)id; return SIGMA_DIAL_ROLE_NAV; }
-uint32_t sigma_ui_get_playback_trigger_key(void) { return 0x70E7u; }
+static uint32_t playback_key = SIGMA_KEY_PLAYBACK_C2;
+uint32_t sigma_ui_get_playback_trigger_key(void) { return playback_key; }
 static void fill(const SigmaUiDrawCtx *c, int x, int y, int w, int h, uint32_t rgb)
 {
     (void)rgb;
@@ -187,9 +188,39 @@ int main(void)
         sigma_pb_tick();
         assert(!opened && !hide && !sigma_input_is_menu_open());
     }
-    uint32_t buttons[] = {SIGMA_KEY_FN, SIGMA_KEY_C1, SIGMA_KEY_AEL, SIGMA_KEY_AF_ON,
-                          SIGMA_KEY_C2, SIGMA_KEY_PLAYBACK_C2};
-    for (int i = 0; i < 6; ++i) {
+    const uint32_t bindings[] = {SIGMA_KEY_C1, SIGMA_KEY_C2, SIGMA_KEY_PLAYBACK_C2, 0};
+    for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
+        playback_key = bindings[i];
+        sigma_pb_open();
+        sigma_pb_tick();
+        sigma_input_set_trigger(SIGMA_TRIG_C1_TAP);
+        for (size_t j = 0; j < 3; ++j) {
+            if (bindings[j] == playback_key) continue;
+            uint32_t msg[SIGMA_INPUT_WORDS] = {bindings[j], 0, 1};
+            assert(feed(msg) == msg && feed(msg) == msg);
+            msg[2] = 0;
+            assert(feed(msg) == msg);
+            SigmaInputEvent e;
+            assert(!sigma_input_pop(&e) && opened);
+        }
+        if (playback_key) {
+            uint32_t msg[SIGMA_INPUT_WORDS] = {playback_key, 0, 1};
+            assert(!feed(msg));
+            SigmaInputEvent e;
+            assert(sigma_input_pop(&e));
+            sigma_pb_event(&e);
+            sigma_pb_tick();
+            assert(!opened && !feed(msg));
+            msg[2] = 0;
+            assert(!feed(msg) && !sigma_input_pop(&e));
+        } else {
+            key(SIGMA_KEY_LEFT);
+        }
+    }
+    sigma_input_set_trigger(SIGMA_TRIG_FN_HOLD);
+    playback_key = SIGMA_KEY_PLAYBACK_C2;
+    uint32_t buttons[] = {SIGMA_KEY_FN, SIGMA_KEY_AEL, SIGMA_KEY_AF_ON};
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
         sigma_pb_open();
         sigma_pb_tick();
         uint32_t msg[SIGMA_INPUT_WORDS] = {buttons[i], 0, 1};
@@ -272,7 +303,7 @@ int main(void)
     /* Restart from the list. Drive the press through the real receive hook
      * so every consumed key and native shutter/playback pair are exercised. */
     const uint32_t done_keys[] = {SIGMA_KEY_CENTER, SIGMA_KEY_RIGHT, SIGMA_KEY_UP,
-        SIGMA_KEY_DOWN, SIGMA_KEY_MENU, SIGMA_KEY_FN, SIGMA_KEY_C1, SIGMA_KEY_C2,
+        SIGMA_KEY_DOWN, SIGMA_KEY_MENU, SIGMA_KEY_FN,
         SIGMA_KEY_PLAYBACK_C2, SIGMA_KEY_AF_ON, SIGMA_KEY_AEL, SIGMA_KEY_SHUTTER_HALF,
         SIGMA_KEY_SHUTTER_FULL, SIGMA_KEY_PLAYBACK};
     for (size_t i=0; i<sizeof(done_keys)/sizeof(done_keys[0]); ++i) {

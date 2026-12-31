@@ -9,6 +9,17 @@
 static const char *test_code;
 const char *pilot_ui_get_language_code_v1(void) { return test_code; }
 
+#if SIGMA_DIAL_COUNT >= 4
+/* The option table references callbacks outside this host fixture. */
+void sigma_overlay_set_enabled(int enabled) { (void)enabled; }
+void sigma_overlay_on_mode_change(int mode) { (void)mode; }
+void sigma_input_set_mode(int mode) { (void)mode; }
+void sigma_input_set_trigger(int trigger) { (void)trigger; }
+void sigma_input_set_menu_open(int open, uint32_t key) { (void)open; (void)key; }
+void sigma_pb_request_close(void) {}
+void sigma_menu_close(void) {}
+#endif
+
 int main(void)
 {
     const char *codes[] = {"en", "zh", "de", "fr", "", NULL};
@@ -21,6 +32,12 @@ int main(void)
         assert(strcmp(sigma_tr(words[0], words[1], words[2]), words[expected[i]]) == 0);
     }
 
+#if SIGMA_DIAL_COUNT >= 4
+    g_cfg.dial_rear_r = SIGMA_DIAL_ROLE_VALUE;
+    sigma_sync_menu_options();
+    assert(g_sigma_opts[OPT_DIAL_REAR_R].value == sigma_ui_get_dial_role(SIGMA_DIAL_ID_REAR_R));
+    assert(g_sigma_opts[OPT_DIAL_REAR].value == SIGMA_DIAL_ROLE_NAV);
+#endif
     assert(COUNT(k_sigma_langs) == 3);
     assert(strcmp(k_sigma_langs[2].language, "de") == 0);
     assert(COUNT(k_sigma_texts_de) == COUNT(k_sigma_texts_en));
