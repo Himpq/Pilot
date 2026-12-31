@@ -15,7 +15,7 @@
 #include <sys/resource.h>
 #include <time.h>
 
-PILOT_MODULE_META("sigma_ui", "0.1.0-test.7", "live_ui=1 playback=1")
+PILOT_MODULE_META("sigma_ui", "0.1.0-test.8", "live_ui=1 playback=1")
 
 #ifdef PILOT_MODEL_A7C2
 __attribute__((visibility("default"), used))
