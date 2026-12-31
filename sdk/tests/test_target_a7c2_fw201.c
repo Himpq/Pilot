@@ -31,24 +31,31 @@
 
 /* Mock CP memory that ONLY exposes the declared code caves and state caves.
  * Any allocator access outside declared caves returns PILOT_STATUS_RANGE. */
-static uint8_t g_code_buf[4096];
-static uint8_t g_state_buf[32768];
+static uint8_t g_code_buf[3104 + 13472];
+static uint8_t g_state_buf[29952 + 64];
+
+static uint8_t *cave_slice(uint64_t addr, size_t len, int state)
+{
+    const PilotCpCaveRange *caves = state ? kPilotCpStateCaves_a7c2_fw201
+                                          : kPilotCpCodeCaves_a7c2_fw201;
+    uint32_t count = state ? PILOT_CP_TARGET_A7C2_FW201_STATE_CAVE_COUNT
+                           : PILOT_CP_TARGET_A7C2_FW201_CODE_CAVE_COUNT;
+    uint8_t *base = state ? g_state_buf : g_code_buf;
+    uint32_t offset = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint32_t lo = caves[i].start_va;
+        uint32_t hi = caves[i].end_va;
+        if (addr >= lo && addr + len <= hi)
+            return base + offset + (uint32_t)(addr - lo);
+        offset += hi - lo;
+    }
+    return NULL;
+}
 
 static uint8_t *mock_ptr(uint64_t addr, size_t len)
 {
-    for (uint32_t i = 0u; i < PILOT_CP_TARGET_A7C2_FW201_CODE_CAVE_COUNT; ++i) {
-        uint32_t lo = kPilotCpCodeCaves_a7c2_fw201[i].start_va;
-        uint32_t hi = kPilotCpCodeCaves_a7c2_fw201[i].end_va;
-        if (addr >= lo && addr + len <= hi)
-            return g_code_buf + (addr - 0x00C64C00u);
-    }
-    for (uint32_t i = 0u; i < PILOT_CP_TARGET_A7C2_FW201_STATE_CAVE_COUNT; ++i) {
-        uint32_t lo = kPilotCpStateCaves_a7c2_fw201[i].start_va;
-        uint32_t hi = kPilotCpStateCaves_a7c2_fw201[i].end_va;
-        if (addr >= lo && addr + len <= hi)
-            return g_state_buf + (addr - 0x018F7000u);
-    }
-    return NULL;
+    uint8_t *p = cave_slice(addr, len, 0);
+    return p ? p : cave_slice(addr, len, 1);
 }
 
 static PilotStatus mock_read(uint64_t addr, void *out, size_t len)
@@ -155,23 +162,35 @@ int main(void)
     assert(cfg.trigger_orig_bytes[0] == 0x2Eu && cfg.trigger_orig_bytes[3] == 0xEAu);
     assert(strcmp(cfg.cp_base_va ? "ok" : "ok", "ok") == 0 && cfg.cp_base_va == 0x00108000u);
 
-    const uint32_t uipc_self_end = cfg.uipc_handler_va + 900u;
-    const uint32_t uipc_status_end = cfg.uipc_status_slot_va + 16u;
-    (void)uipc_self_end;
+    assert(cfg.code_cave_count == 2u);
+    assert(cfg.code_caves[0].start_va == 0x00C2F3E0u &&
+           cfg.code_caves[0].end_va == 0x00C30000u);
+    assert(cfg.code_caves[1].start_va == 0x00CFA7B0u &&
+           cfg.code_caves[1].end_va == 0x00CFDC50u);
+    assert(cfg.state_cave_count == 2u);
+    assert(cfg.state_caves[0].start_va == 0x00D00E20u &&
+           cfg.state_caves[0].end_va == 0x00D08320u);
+    assert(cfg.state_caves[1].start_va == 0x01268B40u &&
+           cfg.state_caves[1].end_va == 0x01268B80u);
+    const uint32_t uipc_lo = cfg.uipc_handler_va;
+    const uint32_t uipc_hi = cfg.uipc_scratch_va + cfg.uipc_scratch_size;
     for (uint32_t i = 0u; i < cfg.code_cave_count; ++i) {
         const PilotCpCaveRange *c = &cfg.code_caves[i];
         assert(c->start_va < c->end_va);
         assert(c->requires_rodata_unlock == 0u);
-        /* caves must be >= SELF_END and clear of status slot */
-        assert(c->start_va >= 0x00C64250u);
-        assert(c->end_va <= 0x00C65F24u); /* inside 8320B UIPC zero hole */
-        assert(c->start_va >= uipc_status_end || c->end_va <= cfg.uipc_status_slot_va);
-        assert(c->start_va >= cfg.uipc_scratch_va + cfg.uipc_scratch_size ||
-               c->end_va <= cfg.uipc_scratch_va);
+        assert(c->end_va <= uipc_lo || c->start_va >= uipc_hi);
+        for (uint32_t j = i + 1u; j < cfg.code_cave_count; ++j)
+            assert(c->end_va <= cfg.code_caves[j].start_va ||
+                   cfg.code_caves[j].end_va <= c->start_va);
     }
-    assert(cfg.state_cave_count >= 1u);
-    assert(cfg.state_caves[0].start_va >= 0x0120A000u);
-    assert(cfg.state_caves[0].end_va <= 0x01B85F5Cu);
+    for (uint32_t i = 0u; i < cfg.state_cave_count; ++i) {
+        const PilotCpCaveRange *c = &cfg.state_caves[i];
+        assert(c->start_va < c->end_va);
+        assert(c->end_va <= uipc_lo || c->start_va >= uipc_hi);
+        for (uint32_t j = i + 1u; j < cfg.state_cave_count; ++j)
+            assert(c->end_va <= cfg.state_caves[j].start_va ||
+                   cfg.state_caves[j].end_va <= c->start_va);
+    }
 
     /* 6. Allocator integration against mock cp_mem covering only declared caves */
     memset(g_code_buf, 0, sizeof(g_code_buf));

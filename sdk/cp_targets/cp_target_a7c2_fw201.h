@@ -20,17 +20,18 @@
 #include "pilot_cpmem_alloc.h"
 
 #define PILOT_CP_TARGET_A7C2_FW201_ID "a7c2_fw201"
-#define PILOT_CP_TARGET_A7C2_FW201_SHA256 "60a9de1a0636c7f6b5b98607a4d25eeb48634e25294f632743a6d256e583b370"
+#define PILOT_CP_TARGET_A7C2_FW201_SHA256 "f5a477588698ef965748903b8959a39ce4f59ffd4aee4d4234ef1670f56a1428"
 #define PILOT_CP_TARGET_A7C2_FW201_CODE_CAVE_COUNT 2u
-#define PILOT_CP_TARGET_A7C2_FW201_STATE_CAVE_COUNT 1u
+#define PILOT_CP_TARGET_A7C2_FW201_STATE_CAVE_COUNT 2u
 
 static const PilotCpCaveRange kPilotCpCodeCaves_a7c2_fw201[] = {
-    { 0x00C64C00u, 0x00C65400u, 0u, "pilot_uipc_cave_tail_a" }, /* 2048 B */
-    { 0x00C65500u, 0x00C65D00u, 0u, "pilot_uipc_cave_tail_b" }, /* 2048 B */
+    { 0x00C2F3E0u, 0x00C30000u, 0u, "cp_text_tail_gap" }, /* 3104 B */
+    { 0x00CFA7B0u, 0x00CFDC50u, 0u, "rodata_zero_a_exec" }, /* 13472 B */
 };
 
 static const PilotCpCaveRange kPilotCpStateCaves_a7c2_fw201[] = {
-    { 0x018F7000u, 0x018FD000u, 0u, "bss_tail_unreferenced_18f7" }, /* 24576 B */
+    { 0x00D00E20u, 0x00D08320u, 0u, "rodata_zero_b" }, /* 29952 B */
+    { 0x01268B40u, 0x01268B80u, 0u, "rw_diag_page" }, /* 64 B */
 };
 
 static const uint8_t kPilotCpUnlockStub_a7c2_fw201[1] = {
@@ -60,7 +61,7 @@ static const PilotCpTargetConfig kPilotCpTarget_a7c2_fw201 = {
     .code_caves = kPilotCpCodeCaves_a7c2_fw201,
     .code_cave_count = 2u,
     .state_caves = kPilotCpStateCaves_a7c2_fw201,
-    .state_cave_count = 1u,
+    .state_cave_count = 2u,
 };
 
 #endif
