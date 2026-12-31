@@ -1,5 +1,4 @@
 {
-  "attribution": {"copyright": "2026 Himpq and Pilot contributors", "license": "GPL-3.0-only", "project": "https://github.com/Himpq/Pilot", "research": "https://github.com/Himpq/FireHydrant"},
   "schema": "pilot.still-target.v1",
   "target_id": "a6700_fw200",
   "macro_name": "PILOT_TARGET_A6700_FW200",
@@ -49,9 +48,82 @@
       "movie_rec_haita_off": "0x08d3e124",
       "movie_rec_started_off": "0x08d3e134",
       "af_trig_afon_off": "0x08d3dc18",
-      "af_trig_user_off": "0x08d3dc28",
-      "pb_cur_uid_off": "0x08d2e3d4",
-      "pb_play_uid_off": "0x08d23f6c"
+      "af_trig_user_off": "0x08d3dc28"
+    },
+    "nvram": {
+      "plt_resolver_off": "0x01769df0",
+      "plt_resolver_insns": [
+        "0xa9bf7bf0",
+        "0xb001bdb0",
+        "0xf947fe11",
+        "0x913fe210",
+        "0xd61f0220"
+      ],
+      "write_got_off": "0x04f1fc60",
+      "write_plt_off": "0x0176b6d0",
+      "write_plt_insns": [
+        "0x9001bdb0",
+        "0xf9463211",
+        "0x91318210",
+        "0xd61f0220"
+      ],
+      "write_attr_got_off": "0x04f201d8",
+      "write_attr_plt_off": "0x0176c1c0",
+      "write_attr_plt_insns": [
+        "0x9001bdb0",
+        "0xf940ee11",
+        "0x91076210",
+        "0xd61f0220"
+      ],
+      "write_vsize_got_off": "0x04f20008",
+      "write_vsize_plt_off": "0x0176be20",
+      "write_vsize_plt_insns": [
+        "0xb001bdb0",
+        "0xf9400611",
+        "0x91002210",
+        "0xd61f0220"
+      ],
+      "sync_subsys_got_off": "0x04f1f7f8",
+      "sync_subsys_plt_off": "0x0176ae00",
+      "sync_subsys_plt_insns": [
+        "0xb001bdb0",
+        "0xf943fe11",
+        "0x911fe210",
+        "0xd61f0220"
+      ],
+      "nread_got_off": "0x04f1f840",
+      "nread_plt_off": "0x0176ae90",
+      "nread_plt_insns": [
+        "0xb001bdb0",
+        "0xf9442211",
+        "0x91210210",
+        "0xd61f0220"
+      ],
+      "bkid_sid_app": "0x02cf",
+      "bkid_shutter_speed": "0x032f",
+      "bkid_mr_shutter_speed": "0x102d",
+      "bkid_reg_shutter_speed0": "0x0be0",
+      "cp_backup_ram_site_va": "0x005501ce",
+      "cp_backup_ram_stock_hex": "c2f038e8",
+      "cp_backup_notify_site_va": "0x00bcd910",
+      "cp_backup_notify_stock_hex": "44f696e4",
+      "cp_backup_memcpy_va": "0x00612240"
     }
+  },
+  "cp_adam": {
+    "hook_site_va": "0x0015c8f0",
+    "hook_stock_hex": "d0f043f5",
+    "registry_va": "0x016c62c0",
+    "boot_state_va": "0x010bc9ec",
+    "ps_flags_va": "0x01a12464",
+    "ospi_res_va": "0x016c08e4",
+    "seq_ring_va": "0x011e1f60",
+    "seq_err_flag_va": "0x011e2f6c",
+    "pool_free_va": "0x016c0a44",
+    "stock_net9_ptr_va": "0x014ab9fc",
+    "stock_net10_ptr_va": "0x014abb0c",
+    "miniraw_desc2_va": "0x015b4068",
+    "awb_tap_site_va": "0x002531ba",
+    "awb_still_site_va": "0x002531c0"
   }
 }

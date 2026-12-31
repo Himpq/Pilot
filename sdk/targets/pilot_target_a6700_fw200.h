@@ -74,7 +74,34 @@ static const uint8_t kPilotStillStockThm[12]  = { 0xffu, 0xf7u, 0x14u, 0xfdu, 0x
 #define PILOT_TARGET_APPFW_MOVIE_REC_STARTED_OFF 0x08d3e134u
 #define PILOT_TARGET_APPFW_AF_TRIG_AFON_OFF      0x08d3dc18u
 #define PILOT_TARGET_APPFW_AF_TRIG_USER_OFF      0x08d3dc28u
-#define PILOT_TARGET_APPFW_PB_CUR_UID_OFF        0x08d2e3d4u
-#define PILOT_TARGET_APPFW_PB_PLAY_UID_OFF       0x08d23f6cu
+
+/* AP lib_appFw.so Backup/NVRAM GOT.PLT slots, PLT fingerprints & key BKIDs */
+#define PILOT_TARGET_HAS_NVRAM                   1
+#define PILOT_NVRAM_APPFW_PLT_RESOLVER_OFF       0x01769df0ULL
+static const uint32_t kPilotNvramPltResolverInsns[5] = { 0xa9bf7bf0u, 0xb001bdb0u, 0xf947fe11u, 0x913fe210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_WRITE_GOT_OFF          0x04f1fc60ULL
+#define PILOT_NVRAM_APPFW_WRITE_PLT_OFF          0x0176b6d0ULL
+static const uint32_t kPilotNvramWritePltInsns[4] = { 0x9001bdb0u, 0xf9463211u, 0x91318210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_WRITE_ATTR_GOT_OFF     0x04f201d8ULL
+#define PILOT_NVRAM_APPFW_WRITE_ATTR_PLT_OFF     0x0176c1c0ULL
+static const uint32_t kPilotNvramWriteAttrPltInsns[4] = { 0x9001bdb0u, 0xf940ee11u, 0x91076210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_WRITE_VSIZE_GOT_OFF    0x04f20008ULL
+#define PILOT_NVRAM_APPFW_WRITE_VSIZE_PLT_OFF    0x0176be20ULL
+static const uint32_t kPilotNvramWriteVsizePltInsns[4] = { 0xb001bdb0u, 0xf9400611u, 0x91002210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_SYNC_SUBSYS_GOT_OFF    0x04f1f7f8ULL
+#define PILOT_NVRAM_APPFW_SYNC_SUBSYS_PLT_OFF    0x0176ae00ULL
+static const uint32_t kPilotNvramSyncSubsysPltInsns[4] = { 0xb001bdb0u, 0xf943fe11u, 0x911fe210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_NREAD_GOT_OFF          0x04f1f840ULL
+#define PILOT_NVRAM_APPFW_NREAD_PLT_OFF          0x0176ae90ULL
+static const uint32_t kPilotNvramNreadPltInsns[4] = { 0xb001bdb0u, 0xf9442211u, 0x91210210u, 0xd61f0220u };
+#define PILOT_NVRAM_BKID_SID_APP                 0x02cfu
+#define PILOT_NVRAM_BKID_SHUTTER_SPEED           0x032fu
+#define PILOT_NVRAM_BKID_MR_SHUTTER_SPEED        0x102du
+#define PILOT_NVRAM_BKID_REG_SHUTTER_SPEED0      0x0be0u
+#define PILOT_NVRAM_CP_BACKUP_RAM_SITE_VA        0x005501ceu
+static const uint8_t kPilotNvramCpBackupRamStock[4] = { 0xc2u, 0xf0u, 0x38u, 0xe8u };
+#define PILOT_NVRAM_CP_BACKUP_NOTIFY_SITE_VA     0x00bcd910u
+static const uint8_t kPilotNvramCpBackupNotifyStock[4] = { 0x44u, 0xf6u, 0x96u, 0xe4u };
+#define PILOT_NVRAM_CP_BACKUP_MEMCPY_VA          0x00612240u
 
 #endif /* PILOT_TARGET_A6700_FW200_H */

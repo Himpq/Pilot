@@ -27,6 +27,7 @@ def gen_target_header(cfg: dict) -> str:
     mdb = cfg["ap_appfw"]["media_db"]
     pm = cfg["ap_appfw"].get("pm")
     st = cfg["ap_appfw"].get("state")
+    nv = cfg["ap_appfw"].get("nvram")
 
     extra_blocks = []
     if pm:
@@ -67,6 +68,40 @@ def gen_target_header(cfg: dict) -> str:
         if "pb_play_uid_off" in st:
             st_lines.append(f"#define PILOT_TARGET_APPFW_PB_PLAY_UID_OFF       {st['pb_play_uid_off']}u")
         extra_blocks.append("\n".join(st_lines) + "\n")
+    if nv:
+        def insns_c(arr):
+            return ", ".join(f"{x}u" for x in arr)
+        nv_lines = [
+            "\n/* AP lib_appFw.so Backup/NVRAM GOT.PLT slots, PLT fingerprints & key BKIDs */",
+            "#define PILOT_TARGET_HAS_NVRAM                   1",
+            f"#define PILOT_NVRAM_APPFW_PLT_RESOLVER_OFF       {nv['plt_resolver_off']}ULL",
+            f"static const uint32_t kPilotNvramPltResolverInsns[5] = {{ {insns_c(nv['plt_resolver_insns'])} }};",
+            f"#define PILOT_NVRAM_APPFW_WRITE_GOT_OFF          {nv['write_got_off']}ULL",
+            f"#define PILOT_NVRAM_APPFW_WRITE_PLT_OFF          {nv['write_plt_off']}ULL",
+            f"static const uint32_t kPilotNvramWritePltInsns[4] = {{ {insns_c(nv['write_plt_insns'])} }};",
+            f"#define PILOT_NVRAM_APPFW_WRITE_ATTR_GOT_OFF     {nv['write_attr_got_off']}ULL",
+            f"#define PILOT_NVRAM_APPFW_WRITE_ATTR_PLT_OFF     {nv['write_attr_plt_off']}ULL",
+            f"static const uint32_t kPilotNvramWriteAttrPltInsns[4] = {{ {insns_c(nv['write_attr_plt_insns'])} }};",
+            f"#define PILOT_NVRAM_APPFW_WRITE_VSIZE_GOT_OFF    {nv['write_vsize_got_off']}ULL",
+            f"#define PILOT_NVRAM_APPFW_WRITE_VSIZE_PLT_OFF    {nv['write_vsize_plt_off']}ULL",
+            f"static const uint32_t kPilotNvramWriteVsizePltInsns[4] = {{ {insns_c(nv['write_vsize_plt_insns'])} }};",
+            f"#define PILOT_NVRAM_APPFW_SYNC_SUBSYS_GOT_OFF    {nv['sync_subsys_got_off']}ULL",
+            f"#define PILOT_NVRAM_APPFW_SYNC_SUBSYS_PLT_OFF    {nv['sync_subsys_plt_off']}ULL",
+            f"static const uint32_t kPilotNvramSyncSubsysPltInsns[4] = {{ {insns_c(nv['sync_subsys_plt_insns'])} }};",
+            f"#define PILOT_NVRAM_APPFW_NREAD_GOT_OFF          {nv['nread_got_off']}ULL",
+            f"#define PILOT_NVRAM_APPFW_NREAD_PLT_OFF          {nv['nread_plt_off']}ULL",
+            f"static const uint32_t kPilotNvramNreadPltInsns[4] = {{ {insns_c(nv['nread_plt_insns'])} }};",
+            f"#define PILOT_NVRAM_BKID_SID_APP                 {nv['bkid_sid_app']}u",
+            f"#define PILOT_NVRAM_BKID_SHUTTER_SPEED           {nv['bkid_shutter_speed']}u",
+            f"#define PILOT_NVRAM_BKID_MR_SHUTTER_SPEED        {nv['bkid_mr_shutter_speed']}u",
+            f"#define PILOT_NVRAM_BKID_REG_SHUTTER_SPEED0      {nv['bkid_reg_shutter_speed0']}u",
+            f"#define PILOT_NVRAM_CP_BACKUP_RAM_SITE_VA        {nv['cp_backup_ram_site_va']}u",
+            f"static const uint8_t kPilotNvramCpBackupRamStock[4] = {{ {hex_to_c_bytes(nv['cp_backup_ram_stock_hex'])} }};",
+            f"#define PILOT_NVRAM_CP_BACKUP_NOTIFY_SITE_VA     {nv['cp_backup_notify_site_va']}u",
+            f"static const uint8_t kPilotNvramCpBackupNotifyStock[4] = {{ {hex_to_c_bytes(nv['cp_backup_notify_stock_hex'])} }};",
+            f"#define PILOT_NVRAM_CP_BACKUP_MEMCPY_VA          {nv['cp_backup_memcpy_va']}u",
+        ]
+        extra_blocks.append("\n".join(nv_lines) + "\n")
     pm_block = "".join(extra_blocks)
 
     return f"""/*
