@@ -10,6 +10,14 @@ derivative work's notices. Removing attribution violates the GPL-3.0-only
 license under which this file is provided.
 -->
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pilot-ant-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/pilot-ant-banner-light.svg">
+    <img alt="Pilot Ant" src="assets/pilot-ant-banner-light.svg" width="100%">
+  </picture>
+</p>
+
 # Pilot Ant
 ### Runtime Exception Guard & Crash Log (AP / CP)
 
