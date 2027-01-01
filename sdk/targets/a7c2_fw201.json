@@ -1,5 +1,4 @@
 {
-  "attribution": {"copyright": "2026 Himpq and Pilot contributors", "license": "GPL-3.0-only", "project": "https://github.com/Himpq/Pilot", "research": "https://github.com/Himpq/FireHydrant"},
   "schema": "pilot.still-target.v1",
   "target_id": "a7c2_fw201",
   "macro_name": "PILOT_TARGET_A7C2_FW201",
@@ -52,6 +51,65 @@
       "af_trig_user_off": "0x07e82120",
       "pb_cur_uid_off": "0x07e5d6d8",
       "pb_play_uid_off": "0x07e5177c"
+    },
+    "nvram": {
+      "plt_resolver_off": "0x0165cfd0",
+      "plt_resolver_insns": [
+        "0xa9bf7bf0",
+        "0x90022b30",
+        "0xf947fe11",
+        "0x913fe210",
+        "0xd61f0220"
+      ],
+      "write_got_off": "0x05bc1da8",
+      "write_plt_off": "0x0165eb40",
+      "write_plt_insns": [
+        "0xf0022b10",
+        "0xf946d611",
+        "0x9136a210",
+        "0xd61f0220"
+      ],
+      "write_attr_got_off": "0x05bc2310",
+      "write_attr_plt_off": "0x0165f610",
+      "write_attr_plt_insns": [
+        "0xf0022b10",
+        "0xf9418a11",
+        "0x910c4210",
+        "0xd61f0220"
+      ],
+      "write_vsize_got_off": "0x05bc2150",
+      "write_vsize_plt_off": "0x0165f290",
+      "write_vsize_plt_insns": [
+        "0xf0022b10",
+        "0xf940aa11",
+        "0x91054210",
+        "0xd61f0220"
+      ],
+      "sync_subsys_got_off": "0x05bc18f8",
+      "sync_subsys_plt_off": "0x0165e1e0",
+      "sync_subsys_plt_insns": [
+        "0xf0022b10",
+        "0xf9447e11",
+        "0x9123e210",
+        "0xd61f0220"
+      ],
+      "nread_got_off": "0x05bc1940",
+      "nread_plt_off": "0x0165e270",
+      "nread_plt_insns": [
+        "0xf0022b10",
+        "0xf944a211",
+        "0x91250210",
+        "0xd61f0220"
+      ],
+      "bkid_sid_app": "0x02cf",
+      "bkid_shutter_speed": "0x032f",
+      "bkid_mr_shutter_speed": "0x102d",
+      "bkid_reg_shutter_speed0": "0x0be0",
+      "cp_backup_ram_site_va": "0x0055c222",
+      "cp_backup_ram_stock_hex": "c2f0f4e9",
+      "cp_backup_notify_site_va": "0x00be9d70",
+      "cp_backup_notify_stock_hex": "34f64ce4",
+      "cp_backup_memcpy_va": "0x0061e60c"
     }
   }
 }

@@ -277,6 +277,48 @@ int main(void)
     wr_ap_u32(PILOT_TARGET_APPFW_PB_PLAY_UID_OFF, 0u);
     assert(pilot_appfw_read_playback_unique_id(&ap_api, MOCK_APPFW_BASE, NULL, NULL) == 0x11112222u);
 
+    /* 8. NVRAM / Backup GOT.PLT guard target data */
+#if PILOT_TARGET_HAS_NVRAM
+    assert(PILOT_NVRAM_APPFW_PLT_RESOLVER_OFF == 0x0165cfd0ULL);
+    assert(kPilotNvramPltResolverInsns[0] == 0xa9bf7bf0u);
+    assert(kPilotNvramPltResolverInsns[1] == 0x90022b30u); /* adrp x16, GOT page (A7C II layout) */
+    assert(kPilotNvramPltResolverInsns[2] == 0xf947fe11u);
+    assert(kPilotNvramPltResolverInsns[3] == 0x913fe210u);
+    assert(kPilotNvramPltResolverInsns[4] == 0xd61f0220u);
+
+    assert(PILOT_NVRAM_APPFW_WRITE_GOT_OFF == 0x05bc1da8ULL);
+    assert(PILOT_NVRAM_APPFW_WRITE_PLT_OFF == 0x0165eb40ULL);
+    assert(kPilotNvramWritePltInsns[0] == 0xf0022b10u);
+    assert(kPilotNvramWritePltInsns[1] == 0xf946d611u); /* ldr x17, [x16, #0x6d8] -> write GOT */
+    assert(kPilotNvramWritePltInsns[3] == 0xd61f0220u);
+
+    assert(PILOT_NVRAM_APPFW_WRITE_ATTR_GOT_OFF == 0x05bc2310ULL);
+    assert(PILOT_NVRAM_APPFW_WRITE_ATTR_PLT_OFF == 0x0165f610ULL);
+    assert(kPilotNvramWriteAttrPltInsns[1] == 0xf9418a11u); /* ldr x17, [x16, #0x310] */
+    assert(PILOT_NVRAM_APPFW_WRITE_VSIZE_GOT_OFF == 0x05bc2150ULL);
+    assert(PILOT_NVRAM_APPFW_WRITE_VSIZE_PLT_OFF == 0x0165f290ULL);
+    assert(kPilotNvramWriteVsizePltInsns[1] == 0xf940aa11u); /* ldr x17, [x16, #0x150] */
+    assert(PILOT_NVRAM_APPFW_SYNC_SUBSYS_GOT_OFF == 0x05bc18f8ULL);
+    assert(PILOT_NVRAM_APPFW_SYNC_SUBSYS_PLT_OFF == 0x0165e1e0ULL);
+    assert(kPilotNvramSyncSubsysPltInsns[1] == 0xf9447e11u); /* ldr x17, [x16, #0x8f8] */
+    assert(PILOT_NVRAM_APPFW_NREAD_GOT_OFF == 0x05bc1940ULL);
+    assert(PILOT_NVRAM_APPFW_NREAD_PLT_OFF == 0x0165e270ULL);
+    assert(kPilotNvramNreadPltInsns[1] == 0xf944a211u); /* ldr x17, [x16, #0x940] */
+
+    /* BKIDs verified identical to A6700 via the A7C II backup item registry
+     * (0x02CF032F / 0x02CF0BE0 / 0x02CF102D entries found in appFw.a7c2.so) */
+    assert(PILOT_NVRAM_BKID_SID_APP == 0x02cfu);
+    assert(PILOT_NVRAM_BKID_SHUTTER_SPEED == 0x032fu);
+    assert(PILOT_NVRAM_BKID_MR_SHUTTER_SPEED == 0x102du);
+    assert(PILOT_NVRAM_BKID_REG_SHUTTER_SPEED0 == 0x0be0u);
+
+    assert(PILOT_NVRAM_CP_BACKUP_RAM_SITE_VA == 0x0055c222u);
+    assert(kPilotNvramCpBackupRamStock[0] == 0xc2u && kPilotNvramCpBackupRamStock[3] == 0xe9u);
+    assert(PILOT_NVRAM_CP_BACKUP_NOTIFY_SITE_VA == 0x00be9d70u);
+    assert(kPilotNvramCpBackupNotifyStock[0] == 0x34u && kPilotNvramCpBackupNotifyStock[3] == 0xe4u);
+    assert(PILOT_NVRAM_CP_BACKUP_MEMCPY_VA == 0x0061e60cu);
+#endif
+
     printf("test_target_a7c2_fw201: all assertions passed\n");
     return 0;
 }

@@ -20,7 +20,7 @@ In addition, standalone modules that hook menu tables directly (for example [`mo
 | Camera | Firmware | Layer 1 (`targets/` & `models.json`) | Layer 2 (`sdk/targets/` & `sdk/cp_targets/`) | Notes |
 |---|---|---|---|---|
 | **Sony α6700** (`ILCE-6700`) | `2.00` | Verified (`targets/a6700/`) | Ready (`a6700_fw200.json`) | Baseline camera; all official modules supported |
-| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Merged (`targets/a7c2/patch.json`, `targets/a7c2/cp/uipc_v4/`) | Ready offline (`a7c2_fw201.json` incl. `pm` / `dmm` / `media_db` / `state` groups and CP target, pending on-camera validation) | Supports both `stock` and `fl23` source profiles (`patch/on_camera_profiles.py`); community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) listed in `community.json`; SDK target selectable with `-DPILOT_TARGET_A7C2_FW201=1` (requires Pilot CP UIPC v4 installed for `cpmem` / still hook) |
+| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Merged (`targets/a7c2/patch.json`, `targets/a7c2/cp/uipc_v4/`) | Ready offline (`a7c2_fw201.json` incl. `pm` / `dmm` / `media_db` / `state` / `nvram` groups and CP target, pending on-camera validation) | Supports both `stock` and `fl23` source profiles (`patch/on_camera_profiles.py`); community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) listed in `community.json`; SDK target selectable with `-DPILOT_TARGET_A7C2_FW201=1` (requires Pilot CP UIPC v4 installed for `cpmem` / still hook) |
 | **Sony FX30** (`ILME-FX30`) | `6.01` | Merged (`targets/fx30/`, `pilot_fx30.so`) | Pending | `menu_ui` ported (`modules/menu_ui/targets/fx30.h`); `cp_flash.py` supports FX30 6.01 |
 
 ## 3. Porting Layer 1: Model Identity & AP/CP Boot

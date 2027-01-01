@@ -77,4 +77,33 @@ static const uint8_t kPilotStillStockThm[12]  = { 0xffu, 0xf7u, 0x13u, 0xfdu, 0x
 #define PILOT_TARGET_APPFW_PB_CUR_UID_OFF        0x07e5d6d8u
 #define PILOT_TARGET_APPFW_PB_PLAY_UID_OFF       0x07e5177cu
 
+/* AP lib_appFw.so Backup/NVRAM GOT.PLT slots, PLT fingerprints & key BKIDs */
+#define PILOT_TARGET_HAS_NVRAM                   1
+#define PILOT_NVRAM_APPFW_PLT_RESOLVER_OFF       0x0165cfd0ULL
+static const uint32_t kPilotNvramPltResolverInsns[5] = { 0xa9bf7bf0u, 0x90022b30u, 0xf947fe11u, 0x913fe210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_WRITE_GOT_OFF          0x05bc1da8ULL
+#define PILOT_NVRAM_APPFW_WRITE_PLT_OFF          0x0165eb40ULL
+static const uint32_t kPilotNvramWritePltInsns[4] = { 0xf0022b10u, 0xf946d611u, 0x9136a210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_WRITE_ATTR_GOT_OFF     0x05bc2310ULL
+#define PILOT_NVRAM_APPFW_WRITE_ATTR_PLT_OFF     0x0165f610ULL
+static const uint32_t kPilotNvramWriteAttrPltInsns[4] = { 0xf0022b10u, 0xf9418a11u, 0x910c4210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_WRITE_VSIZE_GOT_OFF    0x05bc2150ULL
+#define PILOT_NVRAM_APPFW_WRITE_VSIZE_PLT_OFF    0x0165f290ULL
+static const uint32_t kPilotNvramWriteVsizePltInsns[4] = { 0xf0022b10u, 0xf940aa11u, 0x91054210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_SYNC_SUBSYS_GOT_OFF    0x05bc18f8ULL
+#define PILOT_NVRAM_APPFW_SYNC_SUBSYS_PLT_OFF    0x0165e1e0ULL
+static const uint32_t kPilotNvramSyncSubsysPltInsns[4] = { 0xf0022b10u, 0xf9447e11u, 0x9123e210u, 0xd61f0220u };
+#define PILOT_NVRAM_APPFW_NREAD_GOT_OFF          0x05bc1940ULL
+#define PILOT_NVRAM_APPFW_NREAD_PLT_OFF          0x0165e270ULL
+static const uint32_t kPilotNvramNreadPltInsns[4] = { 0xf0022b10u, 0xf944a211u, 0x91250210u, 0xd61f0220u };
+#define PILOT_NVRAM_BKID_SID_APP                 0x02cfu
+#define PILOT_NVRAM_BKID_SHUTTER_SPEED           0x032fu
+#define PILOT_NVRAM_BKID_MR_SHUTTER_SPEED        0x102du
+#define PILOT_NVRAM_BKID_REG_SHUTTER_SPEED0      0x0be0u
+#define PILOT_NVRAM_CP_BACKUP_RAM_SITE_VA        0x0055c222u
+static const uint8_t kPilotNvramCpBackupRamStock[4] = { 0xc2u, 0xf0u, 0xf4u, 0xe9u };
+#define PILOT_NVRAM_CP_BACKUP_NOTIFY_SITE_VA     0x00be9d70u
+static const uint8_t kPilotNvramCpBackupNotifyStock[4] = { 0x34u, 0xf6u, 0x4cu, 0xe4u };
+#define PILOT_NVRAM_CP_BACKUP_MEMCPY_VA          0x0061e60cu
+
 #endif /* PILOT_TARGET_A7C2_FW201_H */
