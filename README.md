@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/pilot-hero.jpg" alt="Pilot" width="100%" />
+  <img src="docs/assets/pilot-hero-flight.jpg" alt="Pilot" width="100%" />
 </p>
 
 <p align="center">
