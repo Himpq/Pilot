@@ -30,7 +30,7 @@ static const PilotCpCaveRange kPilotCpCodeCaves_a7c2_fw201[] = {
 };
 
 static const PilotCpCaveRange kPilotCpStateCaves_a7c2_fw201[] = {
-    { 0x00D00E20u, 0x00D08320u, 0u, "rodata_zero_b" }, /* 29952 B */
+    { 0x01268C00u, 0x01269000u, 0u, "bss_rw_01268c00" }, /* 1024 B */
     { 0x01268B40u, 0x01268B80u, 0u, "rw_diag_page" }, /* 64 B */
 };
 

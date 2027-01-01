@@ -32,7 +32,7 @@
 /* Mock CP memory that ONLY exposes the declared code caves and state caves.
  * Any allocator access outside declared caves returns PILOT_STATUS_RANGE. */
 static uint8_t g_code_buf[3104 + 13472];
-static uint8_t g_state_buf[29952 + 64];
+static uint8_t g_state_buf[1024 + 64];
 
 static uint8_t *cave_slice(uint64_t addr, size_t len, int state)
 {
@@ -168,8 +168,8 @@ int main(void)
     assert(cfg.code_caves[1].start_va == 0x00CFA7B0u &&
            cfg.code_caves[1].end_va == 0x00CFDC50u);
     assert(cfg.state_cave_count == 2u);
-    assert(cfg.state_caves[0].start_va == 0x00D00E20u &&
-           cfg.state_caves[0].end_va == 0x00D08320u);
+    assert(cfg.state_caves[0].start_va == 0x01268C00u &&
+           cfg.state_caves[0].end_va == 0x01269000u);
     assert(cfg.state_caves[1].start_va == 0x01268B40u &&
            cfg.state_caves[1].end_va == 0x01268B80u);
     const uint32_t uipc_lo = cfg.uipc_handler_va;

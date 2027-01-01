@@ -45,16 +45,24 @@
   ],
   "state_caves": [
     {
-      "name": "rodata_zero_b",
-      "start_va": "0x00D00E20",
-      "end_va": "0x00D08320",
-      "note": "29952 B zero-reference .rodata zero run; L1[13] = 0x00D18C0E (XN=0). Previously hosted fixed gamma/curve/MC data 0xD01E80..0xD06800 for pilot_creative_look <=0.4.8 without firmware interference across days of live runs."
+      "name": "bss_rw_01268c00",
+      "start_va": "0x01268C00",
+      "end_va": "0x01269000",
+      "note": "1024 B CPU-writable .bss page (AP=001, XN=1); live SDB scan shows only 3 non-zero bytes and 0 stock u32 literal refs to 0x01268C00."
     },
     {
       "name": "rw_diag_page",
       "start_va": "0x01268B40",
       "end_va": "0x01268B80",
       "note": "64 B CPU-writable .bss page (screen_color legacy state page occupies 0x1268AE0..0x1268B20; zero aligned-u32 refs here); required for CP-CPU-written diagnostic counters which cannot live in rodata."
+    }
+  ],
+  "rodata_table_caves": [
+    {
+      "name": "rodata_zero_b",
+      "start_va": "0x00D00E20",
+      "end_va": "0x00D08320",
+      "note": "Read-only .rodata table/curve pool (AP=111 RO on live CP MMU; NOT writable by CP CPU STR). Keep separate from state_caves."
     }
   ]
 }

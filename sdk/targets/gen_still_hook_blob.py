@@ -60,6 +60,13 @@ def main() -> int:
         "OFF_SUB_TYPE": args.sub_type_off,
         "OFF_DESC": args.desc_off,
     }
+    if target != "a6700_fw200":
+        missing = [k for k, v in defsym_map.items() if v is None]
+        if missing:
+            raise ValueError(
+                f"Target '{target}' requires explicit values for: {', '.join(missing)} "
+                "(refusing silent fallback to A6700 defaults)"
+            )
     as_cmd = [f"{THUMB}as", "-march=armv7-a", "-mthumb"]
     for sym, val in defsym_map.items():
         if val is not None:
