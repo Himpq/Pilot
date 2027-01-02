@@ -88,34 +88,44 @@ description name, so either artifact name works in `modules.json`.
 
 ## Build
 
-Run these commands from the repository root. The default A6700 module includes
-Wi-Fi, USB ECM and USB NCM. Docker builds and verifies the USB drivers using the
-local firmware, kernel and analysis files listed in [usb/build.sh](usb/build.sh).
-The script looks two directories above the repository for these inputs. Set
-`A6700_ROOT` if they live elsewhere.
+From the repository root (WSL/Linux with an AArch64 cross compiler and the
+matching camera sysroot):
 
 ```sh
 # A6700 2.00 (Wi-Fi + USB ECM/NCM) -> build/pilot_sdb.so
-bash modules/sdb/build.sh
+PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
 
 # A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
 PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
   PILOT_MODEL=a7c2 bash modules/sdb/build.sh
 
-# A6700 + A7 C II
-PILOT_MODEL=all bash modules/sdb/build.sh
+# both default artifacts
+PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
 ```
 
-The default A6700 build runs inside the container. The two-model build can use
-the same container and embeds USB drivers only in the A6700 artifact. Standalone
-A7 C II builds require an AArch64 cross compiler and a matching sysroot.
-`PILOT_SYSROOT` takes precedence over `PILOT_A6700_SYSROOT` and
-`PILOT_A7C2_SYSROOT`. For host cross builds, `PILOT_CC` or `AARCH64_CC` selects
-the compiler. Docker still builds and checks the A6700 USB drivers.
-Single-model builds accept a custom output path:
+`PILOT_SYSROOT` overrides the model-specific sysroot variable; `PILOT_CC` /
+`AARCH64_CC` select the cross compiler. The default A6700 sysroot is the
+`cameraemu` path used by the other modules; for A7 C II set
+`PILOT_A7C2_SYSROOT` (or `PILOT_SYSROOT`). An explicit output path overrides
+the default artifact:
 
 ```sh
-bash modules/sdb/build.sh build/custom/pilot_sdb.so
+PILOT_SYSROOT=/path/to/a6700-sysroot \
+  bash modules/sdb/build.sh build/custom/pilot_sdb.so
+```
+
+The A6700 cross build checks and embeds the [bundled USB drivers](usb/a6700/README.md).
+The original toolchain and sysroot suffice for an offline build with Wi-Fi, ECM
+and NCM. The A7 C II artifact includes Wi-Fi only.
+
+To rebuild the drivers from kernel source and run the USB tests, prepare the
+inputs listed in [usb/build.sh](usb/build.sh) and run the command below. Set
+`A6700_ROOT` if the files live outside the default location two directories
+above the repository. The default A6700 build also uses this Docker path when
+no toolchain or sysroot is specified and no cross compiler is found.
+
+```sh
+bash modules/sdb/usb/build.sh
 ```
 
 The build refuses an AArch64-less result, `TEXTREL`, a missing

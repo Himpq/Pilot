@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-work=$(mktemp -d)
+# A fixed path in the disposable container keeps __FILE__ reproducible.
+work=/tmp/sdb-kbuild
+mkdir "$work"
 cd "$work"
 tar xzf /kernel.tar.gz
 cd linux-kernel
@@ -31,12 +33,9 @@ for m in *.ko; do
     readelf -p .modinfo "$m" | grep 'vermagic='
 done
 python3 /pilot/modules/sdb/usb/verify.py
+sha256sum *.ko > SHA256SUMS
+bash /pilot/modules/sdb/usb/images.sh "$PWD" > usb_images.h
 bash /pilot/modules/sdb/tests/run_usb_tests.sh
-# A host cross build only needs the generated header.
-if [[ -z $1 ]]; then
-    cp usb_images.h /out/
-    exit 0
-fi
 mkdir -p "$work/sysroot/lib"
 for lib in c:6 pthread:0 dl:2; do
     ln -s "/stock-lib/lib${lib%:*}-2.25.so" "$work/sysroot/lib/lib${lib%:*}.so.${lib#*:}"
@@ -47,12 +46,12 @@ cat > "$work/cc" <<'WRAPPER'
 exec gcc -isystem /usr/include/aarch64-linux-gnu -isystem /usr/include "$@"
 WRAPPER
 chmod +x "$work/cc"
-source /pilot/modules/sdb/build.sh
 PILOT_SYSROOT=$work/sysroot
 PILOT_CC=$work/cc
+source /pilot/modules/sdb/build.sh
 build_one a6700 "$work/$1" "$PWD"
 if [[ $2 == all ]]; then
     build_one a7c2 "$work/pilot_sdb_a7c2.so"
     cp "$work/pilot_sdb_a7c2.so" /out/
 fi
-cp *.ko "$work/$1" /out/
+cp *.ko SHA256SUMS "$work/$1" /out/

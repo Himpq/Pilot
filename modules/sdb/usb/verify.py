@@ -1,4 +1,4 @@
-"""Check the gadget dependency closure against stock exports, then embed the verified modules."""
+"""Check the gadget dependency closure against stock exports before embedding the modules."""
 from pathlib import Path
 import re
 import subprocess
@@ -49,11 +49,3 @@ for name in drivers:
     print(f"{name} verified {len(imports)} imports")
     if name == "u_ether":
         available.update(exports(path))
-
-with open("usb_images.h", "w") as header:
-    for name in drivers:
-        data = Path(name + ".ko").read_bytes()
-        print(f"static const unsigned char image_{name}[] = {{", file=header)
-        for i in range(0, len(data), 32):
-            print(",".join(map(str, data[i:i+32])) + ",", file=header)
-        print("};", file=header)

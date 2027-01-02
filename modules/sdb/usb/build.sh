@@ -13,14 +13,8 @@ for file in "$archive" "$map" "$timeconst" "$fw/nflasha15_unpacked/kmod/libcompo
 done
 # Keep generated kernel assets separate from the installable SDB module.
 target=${1:-$out/pilot_sdb.so}
-if [[ $target == --images ]]; then
-    out=${2:?Missing USB image output directory}
-    name=""
-    model=a6700
-else
-    name=$(basename "$target")
-    model=${2:-a6700}
-fi
+name=$(basename "$target")
+model=${2:-a6700}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 docker run --rm --platform linux/arm64 --network none \
@@ -30,7 +24,7 @@ docker run --rm --platform linux/arm64 --network none \
   -v "$fw/nflasha15_unpacked/kmod:/stock-kmod:ro" \
   -v "$fw/nflasha15_unpacked/lib/appFw.so:/appFw.so:ro" \
   "${USB_BUILD_IMAGE:-rust:1-bookworm}" bash /pilot/modules/sdb/usb/kbuild.sh "$name" "$model"
-if [[ -n $name && ! $target -ef $out/$name ]]; then
+if [[ ! $target -ef $out/$name ]]; then
     mkdir -p "$(dirname "$target")"
     cp "$out/$name" "$target"
 fi

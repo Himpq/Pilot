@@ -79,31 +79,40 @@ socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`
 
 ## 构建
 
-在仓库根目录执行以下命令。A6700 默认把 Wi-Fi、USB ECM 和 USB NCM
-编入同一个模块。构建脚本通过 Docker 编译和校验 USB 驱动，所需的本地固件、
-内核及分析文件路径见 [usb/build.sh](usb/build.sh)。默认从仓库上两级目录
-查找这些文件，其他目录可通过 `A6700_ROOT` 指定。
+在仓库根目录（WSL/Linux、AArch64 交叉编译器、匹配的机身 sysroot）：
 
 ```sh
 # A6700 2.00 (Wi-Fi + USB ECM/NCM) -> build/pilot_sdb.so
-bash modules/sdb/build.sh
+PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
 
 # A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
 PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
   PILOT_MODEL=a7c2 bash modules/sdb/build.sh
 
-# A6700 + A7 C II
-PILOT_MODEL=all bash modules/sdb/build.sh
+# 同时构建两个默认产物
+PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
 ```
 
-A6700 默认在容器内完成编译。双机型构建也能在同一容器内完成，USB
-驱动仅嵌入 A6700 产物。单独构建 A7 C II 时请准备 AArch64 交叉编译器及相应
-sysroot。`PILOT_SYSROOT` 优先于 `PILOT_A6700_SYSROOT` 和 `PILOT_A7C2_SYSROOT`。
-指定交叉工具链时，`PILOT_CC` 或 `AARCH64_CC` 选择编译器，A6700 的驱动仍由
-Docker 生成并校验。单机型构建可以传入输出路径：
+`PILOT_SYSROOT` 优先；也可用 `PILOT_A6700_SYSROOT` / `PILOT_A7C2_SYSROOT`。
+`PILOT_CC` / `AARCH64_CC` 选择交叉编译器。A6700 默认 sysroot 为其他模块使用的
+`cameraemu` 路径；A7 C II 请设置 `PILOT_A7C2_SYSROOT`（或 `PILOT_SYSROOT`）。
+显式传入输出路径可覆盖默认产物名：
 
 ```sh
-bash modules/sdb/build.sh build/custom/pilot_sdb.so
+PILOT_SYSROOT=/path/to/a6700-sysroot \
+  bash modules/sdb/build.sh build/custom/pilot_sdb.so
+```
+
+A6700 的交叉编译会校验并嵌入[随仓库提供的 USB 驱动](usb/a6700/README.md)，
+只需原有工具链和 sysroot，即可离线构建 Wi-Fi、ECM 和 NCM。A7 C II 仅编入 Wi-Fi。
+
+如需从内核源码重新生成驱动并运行 USB 测试，准备好 [usb/build.sh](usb/build.sh)
+列出的本地文件后执行以下命令。脚本默认在仓库上两级目录查找这些文件，也可用
+`A6700_ROOT` 指定目录。未指定工具链和 sysroot 且找不到交叉编译器时，
+A6700 默认构建也会使用这条 Docker 路径。
+
+```sh
+bash modules/sdb/usb/build.sh
 ```
 
 构建脚本会拒绝：非 AArch64、存在 `TEXTREL`、缺少
