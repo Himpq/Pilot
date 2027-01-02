@@ -22,22 +22,42 @@ struct usb_image {
 static const struct usb_image usb_ecm[] = {
     USB_IMAGE(u_ether), USB_IMAGE(usb_f_ecm), USB_IMAGE(g_ether)
 };
+static const struct usb_image usb_ncm[] = {
+    USB_IMAGE(u_ether), USB_IMAGE(usb_f_ncm), USB_IMAGE(g_ncm)
+};
 #undef USB_IMAGE
+_Static_assert(sizeof(usb_ecm) == sizeof(usb_ncm), "matching gadget dependency chains");
 
-/* Never unload a module already present when the worker started. */
+#define USB_DRIVER_COUNT (sizeof(usb_ecm) / sizeof(usb_ecm[0]))
+
 struct usb_session {
-    const char *owned[4];
+    /* Only track modules loaded by this worker, in dependency order. */
+    const char *owned[1 + USB_DRIVER_COUNT];
     size_t count;
-    uint64_t deadline, next_check, vbus;
+    enum { USB_UNBOUND, USB_BINDING, USB_BOUND, USB_RELEASING } phase;
+    enum { USB_TRY_ECM, USB_KEEP_ECM, USB_USE_NCM } protocol;
+    uint64_t next_check, vbus;
+    uint64_t deadline, handoff_after, fallback_at;
+    int stock_gadget;
+    char udc_state[320];
 };
 
-static void usb_release(struct usb_session *session)
+static int usb_release(struct usb_session *session)
 {
+    session->deadline = session->handoff_after = session->fallback_at = 0;
     while (session->count) {
-        const char *name = session->owned[--session->count];
-        if (syscall(SYS_delete_module, name, O_NONBLOCK) < 0)
-            sdb_logf("SDB_USB release %s errno=%d", name, errno);
+        const char *name = session->owned[session->count - 1];
+        if (syscall(SYS_delete_module, name, O_NONBLOCK) < 0 && errno != ENOENT) {
+            /* Keep the busy module and its dependencies for the next poll. */
+            if (session->phase != USB_RELEASING)
+                sdb_logf("SDB_USB release %s errno=%d", name, errno);
+            session->phase = USB_RELEASING;
+            return -1;
+        }
+        --session->count;
     }
+    session->phase = USB_UNBOUND;
+    return 0;
 }
 
 static int usb_read(const char *path, char *buf, size_t size)
@@ -56,8 +76,9 @@ static int usb_read(const char *path, char *buf, size_t size)
 }
 
 /* Sony 4.9 reports the owner via uevent, even before enumeration. */
-static int usb_check_controller(void)
+static int usb_check_controller(struct usb_session *session)
 {
+    session->stock_gadget = 0;
     struct utsname uts;
     if (uname(&uts) < 0) return -1;
     if (strcmp(uts.release, "4.9.337-scel+") || strcmp(uts.machine, "aarch64")) {
@@ -73,6 +94,8 @@ static int usb_check_controller(void)
         if (entry->d_name[0] == '.') continue;
         ++count;
         snprintf(path, sizeof(path), "/sys/class/udc/%s/uevent", entry->d_name);
+        snprintf(session->udc_state, sizeof(session->udc_state),
+                 "/sys/class/udc/%s/state", entry->d_name);
     }
     closedir(dir);
     if (count != 1) {
@@ -81,8 +104,12 @@ static int usb_check_controller(void)
     }
     char buf[1024];
     if (usb_read(path, buf, sizeof(buf))) return -1;
-    if (!strstr(buf, "USB_UDC_NAME=") || strstr(buf, "USB_UDC_DRIVER=") ||
-        access("/sys/class/net/" USB_SDB_NET, F_OK) == 0) {
+    int net_exists = access("/sys/class/net/" USB_SDB_NET, F_OK) == 0;
+    if (!net_exists && errno != ENOENT) return -1;
+    if (!strstr(buf, "USB_UDC_NAME=") || strstr(buf, "USB_UDC_DRIVER=") || net_exists) {
+        session->stock_gadget = !net_exists &&
+            strstr(buf, "USB_UDC_NAME=dwc3-gadget\n") &&
+            strstr(buf, "USB_UDC_DRIVER=usb_gadgetcore\n");
         errno = EBUSY;
         return -1;
     }
@@ -103,9 +130,11 @@ static int usb_load(struct usb_session *session)
         }
         session->owned[session->count++] = "libcomposite";
     }
-    for (size_t i = 0; i < sizeof(usb_ecm) / sizeof(usb_ecm[0]); ++i) {
-        const struct usb_image *m = &usb_ecm[i];
-        if (syscall(SYS_init_module, m->data, m->size, i == 2 ? USB_SDB_PARAMS : "") < 0) {
+    const struct usb_image *images = session->protocol == USB_USE_NCM ? usb_ncm : usb_ecm;
+    for (size_t i = 0; i < USB_DRIVER_COUNT; ++i) {
+        const struct usb_image *m = &images[i];
+        const char *params = i + 1 == USB_DRIVER_COUNT ? USB_SDB_PARAMS : "";
+        if (syscall(SYS_init_module, m->data, m->size, params) < 0) {
             int saved = errno;
             sdb_logf("SDB_USB load %s errno=%d", m->name, saved);
             errno = saved;
@@ -135,15 +164,18 @@ static int usb_configure(int fd)
     if (ioctl(fd, SIOCSIFNETMASK, &req) < 0 || ioctl(fd, SIOCGIFFLAGS, &req) < 0)
         return -1;
     req.ifr_flags |= IFF_UP;
-    if (ioctl(fd, SIOCSIFFLAGS, &req) < 0) return -1;
-    return setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, USB_SDB_NET, sizeof(USB_SDB_NET));
+    return ioctl(fd, SIOCSIFFLAGS, &req);
 }
 
-static int usb_prepare(int fd, struct usb_session *session)
+/* Return an errno value so closing the ioctl socket cannot hide an error. */
+static int usb_prepare(struct usb_session *session)
 {
-    if (usb_check_controller() < 0) return -1;
-    if (usb_load(session) < 0) return -1;
-    return usb_configure(fd);
+    if (usb_check_controller(session) < 0 || usb_load(session) < 0) return errno;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return errno;
+    int error = usb_configure(fd) < 0 ? errno : 0;
+    close(fd);
+    return error;
 }
 
 #endif

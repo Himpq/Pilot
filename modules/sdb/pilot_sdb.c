@@ -53,6 +53,11 @@ PILOT_DECLARE_MODULE_MODEL();
 #define SDB_MODEL_ID "ILCE-6700"
 #endif
 
+/* Only the A6700 2.00 build contains the verified gadget images and menu. */
+#if defined(PILOT_MODEL_A6700) && !defined(SDB_HOST_TEST)
+#define SDB_HAS_USB
+#endif
+
 #define DEVICE PILOT_WIFI_DEFAULT_IFACE
 #define CONTROL PILOT_WIFI_DEFAULT_CTRL_PATH
 #define SDB_PORT 5555
@@ -131,10 +136,9 @@ static void sdb_save_config(void)
                      g_ssid, g_psk, g_token, g_country,
                      g_allow_shell, g_allow_exec, g_allow_reboot,
                      g_fs_all ? "all" : "pilot", __atomic_load_n(&g_wifi_mode, __ATOMIC_ACQUIRE));
+    if (n > 0 && (size_t)n < sizeof(text))
+        (void)g_api->file->write_bytes(g_api->file, "wifi.conf", text, (size_t)n);
     pthread_mutex_unlock(&g_wifi_config_lock);
-    if (n <= 0 || (size_t)n >= sizeof(text))
-        return;
-    (void)g_api->file->write_bytes(g_api->file, "wifi.conf", text, (size_t)n);
 }
 
 static void sdb_option_changed(PilotUiOption *option, void *user)
@@ -1040,18 +1044,18 @@ static int sdb_service_stopping(void)
     return __atomic_load_n(&g_service_stop, __ATOMIC_ACQUIRE) != 0;
 }
 
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
 #include "usb/usb_transport.h"
 #endif
 
 /* Stay responsive to the restart action while sleeping between polls. */
 static void sdb_service_sleep_ms(int ms)
 {
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
     int linked = usb_link_up();
 #endif
     while (ms > 0 && !sdb_service_stopping()) {
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
         if (usb_link_up() != linked) return;
 #endif
         int chunk = ms > 100 ? 100 : ms;
@@ -1154,13 +1158,16 @@ static void describe(char *text, size_t capacity)
              g_ssid, address, SDB_PORT, "[LOCK]");
 }
 
+#ifdef SDB_HAS_USB
+#include "usb/usb_wifi.h"
+#endif
+
 static void *monitor(void *arg)
 {
     (void)arg;
     if (!g_conf_ready || !g_token[0]) return NULL;
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
     struct usb_wifi_pause pause = {0};
-    int wifi_allowed = 1;
     if (!usb_link_up())
 #endif
         sdb_service_sleep_ms(5000);
@@ -1177,25 +1184,8 @@ static void *monitor(void *arg)
             if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE))
                 continue;
         }
-#ifdef PILOT_SDB_USB
-        if (usb_link_up()) {
-            if (!pause.paused) usb_pause_wifi(&pause);
-            snprintf(text, sizeof(text), "USB " USB_SDB_ENDPOINT " [LOCK]");
-        } else {
-            if (pause.paused)
-                wifi_allowed = usb_resume_wifi(&pause, g_api ? g_api->file : NULL);
-            if (usb_link_up() || sdb_service_stopping()) continue;
-            if (!wifi_allowed) {
-                snprintf(text, sizeof(text), "%s", "Wi-Fi paused");
-            } else if (__atomic_load_n(&g_system_wifi, __ATOMIC_ACQUIRE) ||
-                       __atomic_load_n(&g_wifi_mode, __ATOMIC_ACQUIRE) == 2) {
-                char address[64];
-                wlan_address(address, sizeof(address));
-                snprintf(text, sizeof(text), "System Wi-Fi %.40s [LOCK]", address);
-            } else {
-                describe(text, sizeof(text));
-            }
-        }
+#ifdef SDB_HAS_USB
+        if (!usb_describe_link(&pause, text, sizeof(text))) continue;
 #else
         describe(text, sizeof(text));
 #endif
@@ -1203,12 +1193,12 @@ static void *monitor(void *arg)
             pilot_ui_set_module_desc("pilot_sdb.so", text) == PILOT_STATUS_OK) {
             snprintf(previous, sizeof(previous), "%s", text);
         }
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
         if (pause.paused != usb_link_up()) continue;
 #endif
         sdb_service_sleep_ms(3000);
     }
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
     if (pause.restore_system && !__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE))
         (void)pilot_wifi_set_iface_up(DEVICE, 1);
 #endif
@@ -2296,7 +2286,7 @@ static void *sdb_discover_server(void *arg)
         if (strncmp(buf, "SDB_DISCOVER", 12) != 0) continue;
 
         char ip[64];
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
         if (usb_link_up())
             snprintf(ip, sizeof(ip), "%s", USB_SDB_IP);
         else
@@ -2360,8 +2350,9 @@ static void *sdb_server(void *arg)
     if (!g_conf_ready || !g_token[0]) return NULL;
     init_fsys((const PilotApi *)arg);
     int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-#ifdef PILOT_SDB_USB
-    struct usb_session usb = {0};
+#ifdef SDB_HAS_USB
+    /* Listener threads are joined before restart. Retain any pending unload. */
+    static struct usb_session usb;
 #endif
     if (srv < 0) return NULL;
     int yes = 1;
@@ -2376,7 +2367,7 @@ static void *sdb_server(void *arg)
         close(srv);
         return NULL;
     }
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
     __atomic_store_n(&g_usb_listener_ready, 1, __ATOMIC_RELEASE);
 #endif
     /* Non-blocking accept avoids a join race if a connection disappears
@@ -2385,7 +2376,7 @@ static void *sdb_server(void *arg)
     if (flags >= 0)
         (void)fcntl(srv, F_SETFL, flags | O_NONBLOCK);
     while (!sdb_service_stopping()) {
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
         usb_listener_poll(&usb);
 #endif
         struct pollfd pfd = {.fd = srv, .events = POLLIN};
@@ -2451,7 +2442,7 @@ static void *sdb_server(void *arg)
         }
     }
     close(srv);
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
     usb_listener_stop(&usb);
 #endif
     return NULL;
@@ -2475,7 +2466,7 @@ static int sdb_start_services(const PilotApi *api)
         if (mask & 4u) pthread_join(g_discover_thread, NULL);
         mask = 0u;
     }
-#ifdef PILOT_SDB_USB
+#ifdef SDB_HAS_USB
     if (mask == required && !usb_app) {
         uintptr_t base = 0;
         dl_iterate_phdr(usb_find_app, &base);

@@ -279,35 +279,6 @@ static int usb_menu_install(const PilotApi *api, uintptr_t base)
     return 1;
 }
 
-/* On this body extcon can remain in device role after cable removal.
- * The physical port's VBUS edge counter also catches a rapid unplug/replug.
- * Use the IRQ name, not its assigned number. Zero means unavailable. */
-static uint64_t usb_vbus_generation(void)
-{
-    FILE *f = fopen("/proc/interrupts", "r");
-    if (!f) return 0;
-    char row[512];
-    uint64_t generation = 0;
-    while (fgets(row, sizeof(row), f)) {
-        row[strcspn(row, "\r\n")] = 0;
-        char *name = strrchr(row, ' ');
-        char *p = strchr(row, ':');
-        if (!p || !name || strcmp(name + 1, "vbus0")) continue;
-        ++p;
-        for (;;) {
-            char *end;
-            unsigned long count = strtoul(p, &end, 10);
-            if (end == p) break;
-            if (!generation) generation = 1;
-            generation += count;
-            p = end;
-        }
-        break;
-    }
-    fclose(f);
-    return generation;
-}
-
 /* A late worker completion must not reopen a dismissed status page. */
 static void usb_publish(int value)
 {

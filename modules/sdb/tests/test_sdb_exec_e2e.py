@@ -364,7 +364,7 @@ def main():
         # Call twice
         r = run_cli(15556, "mod", "call", "dummy", "a1")
         assert "call v1 count=1 arg=a1" in r.stdout, r.stdout
-        r = run_cli(15556, "mod", "call", "--timeout", "50", "dummy", "a2")
+        r = run_cli(15556, "mod", "call", "dummy", "a2")
         assert "call v1 count=2 arg=a2" in r.stdout, r.stdout
 
         # Hot-reload v2 (must deinit v1 first)

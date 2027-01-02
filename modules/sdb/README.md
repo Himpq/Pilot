@@ -89,13 +89,13 @@ description name, so either artifact name works in `modules.json`.
 ## Build
 
 Run these commands from the repository root. The default A6700 module includes
-Wi-Fi and USB ECM. Docker builds and verifies the USB drivers using the
+Wi-Fi, USB ECM and USB NCM. Docker builds and verifies the USB drivers using the
 local firmware, kernel and analysis files listed in [usb/build.sh](usb/build.sh).
 The script looks two directories above the repository for these inputs. Set
 `A6700_ROOT` if they live elsewhere.
 
 ```sh
-# A6700 2.00 (Wi-Fi + USB ECM) -> build/pilot_sdb.so
+# A6700 2.00 (Wi-Fi + USB ECM/NCM) -> build/pilot_sdb.so
 bash modules/sdb/build.sh
 
 # A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
@@ -141,11 +141,18 @@ cwd marker wrapper/scanner.
 
 ### USB networking (A6700 firmware 2.00)
 
-Install `build/pilot_sdb.so` and connect the USB cable. Choose **USB 网卡 (SDB)**
-in the camera dialog to start ECM immediately. SDB uses the existing listener,
-token, permissions and CLI. Wi-Fi pauses when the USB link comes up. Closing
-the dialog or unplugging releases the interface and restores Wi-Fi according
-to `wifi.conf`. Older `usb_mode` entries are ignored and omitted on the next save.
+Install `build/pilot_sdb.so` and choose **USB 网卡 (SDB)** in the camera's
+cable dialog. The camera tries ECM first. If the computer addresses or
+configures the device but leaves the data link down for six seconds, the
+camera reconnects once using NCM. The camera checks the link, so an ECM
+connection stays on ECM even before you set an IP address. Reopening the
+dialog starts with ECM again.
+
+Windows 11 includes the [Microsoft NCM driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes).
+Wait for the USB network adapter to appear before assigning the IPv4 address
+below. Windows 10 may require a compatible driver. Both protocols share the
+SDB listener, token, permissions and CLI. Wi-Fi pauses on link-up and resumes
+according to `wifi.conf` on exit or unplug.
 
 Use `192.168.77.1/30` on the computer and connect to `192.168.77.2:5555`.
 On macOS, set `SDB_TOKEN` and enable the USB interface on the camera. The ping

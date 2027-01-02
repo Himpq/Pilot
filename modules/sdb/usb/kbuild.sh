@@ -15,12 +15,14 @@ kbuild olddefconfig
 kbuild modules_prepare
 gadget=drivers/usb/gadget
 mkdir "$work/net"
-cp "$gadget"/function/{u_ether,f_ecm}.c "$gadget"/legacy/ether.c "$work/net/"
+cp "$gadget"/function/{u_ether,f_ecm,f_ncm}.c "$gadget"/legacy/{ether,ncm}.c "$work/net/"
 cat > "$work/net/Makefile" <<'KBUILD'
 ccflags-y := -I$(srctree)/drivers/usb/gadget -I$(srctree)/drivers/usb/gadget/function -I$(srctree)/drivers/usb/gadget/udc
-obj-m := u_ether.o usb_f_ecm.o g_ether.o
+obj-m := u_ether.o usb_f_ecm.o g_ether.o usb_f_ncm.o g_ncm.o
 usb_f_ecm-y := f_ecm.o
 g_ether-y := ether.o
+usb_f_ncm-y := f_ncm.o
+g_ncm-y := ncm.o
 KBUILD
 kbuild M="$work/net" modules
 cd "$work/net"
@@ -53,9 +55,4 @@ if [[ $2 == all ]]; then
     build_one a7c2 "$work/pilot_sdb_a7c2.so"
     cp "$work/pilot_sdb_a7c2.so" /out/
 fi
-gcc -std=c11 -O2 -march=armv8-a -mno-outline-atomics -fno-stack-protector \
-    -fPIC -fvisibility=hidden -Wall -Wextra -Werror -I. -I/pilot/modules/sdb -I/pilot/patch \
-    -shared -nostdlib -Wl,--no-undefined -Wl,-z,noexecstack \
-    /pilot/modules/sdb/tests/usb_ecm_probe.c -L"$work/sysroot/lib" \
-    -l:libc.so.6 -lgcc -o usb_ecm_probe.so
-cp *.ko "$work/$1" usb_ecm_probe.so /out/
+cp *.ko "$work/$1" /out/

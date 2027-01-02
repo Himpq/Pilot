@@ -4,10 +4,12 @@ set -eu
 pilot=$(cd "$(dirname "$0")/../../.." && pwd)
 host=192.168.77.1
 camera=192.168.77.2
-interfaces=$(/sbin/ifconfig -a)
-nic=$(printf '%s\n' "$interfaces" | awk '
-    /^[^ \t]/ {dev=$1; sub(/:$/, "", dev)}
-    $1 == "ether" && tolower($2) == "02:67:00:55:55:01" {print dev}')
+# ifconfig can mask link addresses. Match the hardware port by the host
+# MAC shared by ECM and NCM, then require one live interface below.
+nic=$(/usr/sbin/networksetup -listallhardwareports | awk -v mac="02:67:00:55:55:01" '
+    /^Hardware Port:/ {dev=""}
+    /^Device:/ {dev=$2}
+    /^Ethernet Address:/ && tolower($3) == mac {print dev}')
 if ! [[ $nic =~ ^en[0-9]+$ ]]; then
     echo "Expected one Pilot USB network interface. Check the cable and SDB status." >&2
     exit 1
@@ -17,8 +19,12 @@ configured() {
 }
 case ${1:-status} in
     up)
+        if ! /sbin/ifconfig "$nic" | grep -Eq 'status: active$'; then
+            echo "Pilot USB link is down. Check the cable and SDB status." >&2
+            exit 1
+        fi
         if ! configured; then
-            if printf '%s\n' "$interfaces" | grep -Eq 'inet 192\.168\.77\.[0-3] '; then
+            if /sbin/ifconfig -a | grep -Eq 'inet 192\.168\.77\.[0-3] '; then
                 echo "USB subnet already in use" >&2
                 exit 1
             fi

@@ -79,13 +79,13 @@ socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`
 
 ## 构建
 
-在仓库根目录执行以下命令。A6700 默认把 Wi-Fi 和 USB ECM
+在仓库根目录执行以下命令。A6700 默认把 Wi-Fi、USB ECM 和 USB NCM
 编入同一个模块。构建脚本通过 Docker 编译和校验 USB 驱动，所需的本地固件、
 内核及分析文件路径见 [usb/build.sh](usb/build.sh)。默认从仓库上两级目录
 查找这些文件，其他目录可通过 `A6700_ROOT` 指定。
 
 ```sh
-# A6700 2.00 (Wi-Fi + USB ECM) -> build/pilot_sdb.so
+# A6700 2.00 (Wi-Fi + USB ECM/NCM) -> build/pilot_sdb.so
 bash modules/sdb/build.sh
 
 # A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
@@ -126,9 +126,15 @@ qemu 测试实际执行生成的 AArch64 suspend/resume stub、校验寄存器�
 
 ### USB 网卡（A6700 固件 2.00）
 
-安装 `build/pilot_sdb.so` 后插线，在相机弹窗里选「USB 网卡 (SDB)」即可启用 ECM。
-USB 沿用原来的监听、token、权限和客户端命令。链路建立后暂停 Wi-Fi，返回或拔线后
-释放网卡，按 `wifi.conf` 恢复 Wi-Fi。旧配置里的 `usb_mode` 会被忽略，下次保存时自动移除。
+安装 `build/pilot_sdb.so` 后插线，在相机弹窗里选择「USB 网卡 (SDB)」。
+相机会先尝试 ECM。电脑已为 USB 设备分配地址或完成枚举后，若 6 秒内仍未建立
+数据链路，相机会自动断开并用 NCM 重新连接一次。只要 ECM 成功连通过，即使
+电脑还没设置 IP 或进入睡眠，本次连接都会保留 ECM。重新打开弹窗会再次从 ECM 开始。
+
+Windows 11 自带 [NCM 驱动](https://learn.microsoft.com/zh-cn/windows-hardware/drivers/usbcon/supported-usb-classes)，
+等 USB 网卡出现后再按下方地址配置 IPv4。Windows 10 可能需要另装兼容驱动。
+两种协议共用 SDB 的监听、token、权限和客户端命令。链路建立后暂停 Wi-Fi，
+退出或拔线后按 `wifi.conf` 恢复 Wi-Fi。
 
 电脑端使用 `192.168.77.1/30`，相机端为 `192.168.77.2:5555`。
 在 Mac 上设置好 `SDB_TOKEN` 后，插线并启用网卡，再运行以下命令。

@@ -1,12 +1,18 @@
 /* SPDX-License-Identifier: MIT
  * Real SDB listener and CLI on loopback, fake USB subsystem. */
 #define SDB_HOST_TEST
+#define SDB_HAS_USB
 #include "../pilot_sdb.c"
 #include <assert.h>
 
 static char config[1024];
-static int busy, loaded, removed, fail_load, device_bound, stock_loaded;
-static int cable;
+static int busy, loaded, removed, fail_load, configured, stock_loaded;
+static int cable, fail_unload;
+static int no_carrier, no_host;
+static const struct usb_image *expected_images = usb_ecm;
+static FILE *power_handle, *core_handle;
+static int storage, power_stops, stop_error;
+
 static int wlan_up;
 static unsigned vbus_events;
 
@@ -43,6 +49,7 @@ int __wrap_uname(struct utsname *info)
 DIR *__real_opendir(const char *);
 DIR *__wrap_opendir(const char *path)
 {
+    if (!strcmp(path, "/proc/self/fd")) return __real_opendir(path);
     assert(!strcmp(path, "/sys/class/udc"));
     return __real_opendir("udc");
 }
@@ -59,6 +66,8 @@ int __real_open(const char *, int, ...);
 FILE *__real_fopen(const char *, const char *);
 FILE *__wrap_fopen(const char *path, const char *mode)
 {
+    if (!strcmp(path, "/proc/modules"))
+        return __real_fopen(storage ? "storage_modules" : "power_modules", mode);
     if (strcmp(path, "/proc/interrupts")) return __real_fopen(path, mode);
     static char row[256];
     int n = snprintf(row, sizeof(row),
@@ -69,11 +78,14 @@ FILE *__wrap_fopen(const char *path, const char *mode)
 
 int __wrap_open(const char *path, int flags, ...)
 {
-    if (!strcmp(path, "/sys/class/udc/mock/uevent")) path = busy ? "occupied" : "free";
+    if (!strcmp(path, "/sys/class/udc/mock/uevent")) path = busy == 2 ? "buspower" : busy ? "occupied" : "free";
     else if (!strcmp(path, "/sys/class/extcon/extcon0/state"))
         path = cable ? "connected" : "disconnected";
     else if (!strcmp(path, "/sys/class/net/usb0/address")) path = "address";
-    else if (!strcmp(path, "/sys/class/net/usb0/carrier")) path = "carrier";
+    else if (!strcmp(path, "/sys/class/net/usb0/carrier"))
+        path = no_carrier ? "no_carrier" : "carrier";
+    else if (!strcmp(path, "/sys/class/udc/mock/state"))
+        path = no_host ? "unattached" : "configured";
     else if (!strcmp(path, "/usr/kmod/libcomposite.ko")) path = "/dev/null";
     else assert(!strcmp(path, "/dev/urandom"));
     return __real_open(path, flags);
@@ -84,13 +96,13 @@ long __wrap_syscall(long nr, ...)
     va_list ap;
     va_start(ap, nr);
     if (nr == SYS_finit_module) {
-        assert(!stock_loaded && loaded == 0);
+        assert(!stock_loaded && loaded == removed);
         loaded++;
     } else if (nr == SYS_init_module) {
-        int i = loaded - !stock_loaded;
+        int i = loaded - removed - !stock_loaded;
         assert(i >= 0 && i < 3);
-        assert(va_arg(ap, const unsigned char *) == usb_ecm[i].data);
-        assert(va_arg(ap, size_t) == usb_ecm[i].size);
+        assert(va_arg(ap, const unsigned char *) == expected_images[i].data);
+        assert(va_arg(ap, size_t) == expected_images[i].size);
         assert(!strcmp(va_arg(ap, const char *), i == 2 ? USB_SDB_PARAMS : ""));
         if (fail_load && i == 2) {
             va_end(ap);
@@ -100,17 +112,43 @@ long __wrap_syscall(long nr, ...)
         loaded++;
     } else {
         assert(nr == SYS_delete_module && removed < loaded);
-        int i = loaded - ++removed - !stock_loaded;
-        assert(!strcmp(va_arg(ap, const char *), i < 0 ? "libcomposite" : usb_ecm[i].name));
+        int i = loaded - removed - 1 - !stock_loaded;
+        assert(!strcmp(va_arg(ap, const char *), i < 0 ? "libcomposite" : expected_images[i].name));
         assert(va_arg(ap, int) == O_NONBLOCK);
+        if (fail_unload) {
+            va_end(ap);
+            errno = EBUSY;
+            return -1;
+        }
+        ++removed;
     }
     va_end(ap);
     return 0;
 }
 
+/* Use real file descriptors to exercise the handoff without a USB device. */
+ssize_t __wrap_readlinkat(int dir, const char *name, char *dst, size_t cap)
+{
+    (void)dir;
+    struct stat actual, core;
+    int fd = atoi(name);
+    if (power_handle && fd == fileno(power_handle))
+        return snprintf(dst, cap, "/dev/usb/usbg_bspwr");
+    if (core_handle && !fstat(fd, &actual) && !fstat(fileno(core_handle), &core) &&
+        actual.st_ino == core.st_ino && actual.st_dev == core.st_dev)
+        return snprintf(dst, cap, "/dev/usb/gadgetcore");
+    return -1;
+}
+
 int __wrap_ioctl(int fd, unsigned long cmd, ...)
 {
-    (void)fd;
+    if (cmd == USB_IOC_GADGETCORE_STOP) {
+        assert(core_handle && power_handle && fd != fileno(core_handle));
+        ++power_stops;
+        if (stop_error) { errno = EBUSY; return -1; }
+        busy = 0;
+        return 0;
+    }
     va_list ap;
     va_start(ap, cmd);
     struct ifreq *req = va_arg(ap, struct ifreq *);
@@ -130,19 +168,11 @@ int __wrap_ioctl(int fd, unsigned long cmd, ...)
         memcpy(&a, &req->ifr_addr, sizeof(a));
         assert(a.sin_addr.s_addr == inet_addr(cmd == SIOCSIFADDR ? "192.168.77.2" : "255.255.255.252"));
     } else if (cmd == SIOCGIFFLAGS) req->ifr_flags = 0;
-    else assert(cmd == SIOCSIFFLAGS && (req->ifr_flags & IFF_UP));
-    return 0;
-}
-
-int __real_setsockopt(int, int, int, const void *, socklen_t);
-int __wrap_setsockopt(int fd, int level, int opt, const void *data, socklen_t len)
-{
-    if (level == SOL_SOCKET && opt == SO_BINDTODEVICE) {
-        assert(!strcmp(data, "usb0"));
-        device_bound++;
-        return 0;
+    else {
+        assert(cmd == SIOCSIFFLAGS && (req->ifr_flags & IFF_UP));
+        ++configured;
     }
-    return __real_setsockopt(fd, level, opt, data, len);
+    return 0;
 }
 
 int __real_bind(int, const struct sockaddr *, socklen_t);
@@ -152,7 +182,7 @@ int __wrap_bind(int fd, const struct sockaddr *addr, socklen_t len)
     assert(len == sizeof(a));
     memcpy(&a, addr, sizeof(a));
     assert(ntohs(a.sin_port) == SDB_DISCOVER_PORT || ntohs(a.sin_port) == SDB_PORT);
-    assert(a.sin_addr.s_addr == htonl(INADDR_ANY) && !device_bound);
+    assert(a.sin_addr.s_addr == htonl(INADDR_ANY) && !configured);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     return __real_bind(fd, (struct sockaddr *)&a, len);
 }
@@ -237,6 +267,61 @@ static void test_usb_layout(void)
     memcpy(current, orig, sizeof(orig));
 }
 
+static void poll_now(struct usb_session *session)
+{
+    session->next_check = 0;
+    usb_dialog_poll(session);
+}
+
+static void test_boot_power_handoff(void)
+{
+    struct usb_session session = {0};
+    cable = 1;
+    busy = 2;
+    core_handle = tmpfile();
+    assert(core_handle);
+    usb_status(USB_STARTING);
+    usb_requested = 1;
+    usb_dialog_poll(&session);
+    assert(!power_stops && !loaded && session.handoff_after);
+    session.handoff_after = 1;
+    poll_now(&session);   /* No bus-power handle: leave the owner alone. */
+    assert(!power_stops && !loaded);
+    power_handle = tmpfile();
+    assert(power_handle);
+    storage = 1;
+    session.handoff_after = 1;
+    poll_now(&session);
+    assert(!power_stops && !loaded);
+    storage = 0;
+    stop_error = 1;
+    session.handoff_after = 1;
+    poll_now(&session);
+    poll_now(&session);
+    assert(power_stops == 1 && !loaded && busy && !session.handoff_after);
+    usb_stop_dialog();
+    usb_dialog_poll(&session);
+    assert(!session.deadline);
+
+    stop_error = 0;
+    usb_status(USB_STARTING);
+    usb_requested = 1;
+    usb_dialog_poll(&session);
+    assert(power_stops == 1 && !loaded);
+    session.handoff_after = 1;
+    poll_now(&session);
+    assert(power_stops == 2 && !busy && !loaded);
+    poll_now(&session);
+    assert(loaded == 4 && !removed && usb_current() == USB_WAIT_HOST);
+    usb_stop_dialog();
+    usb_dialog_poll(&session);
+    assert(removed == loaded && !session.count);
+    fclose(power_handle);
+    fclose(core_handle);
+    power_handle = core_handle = NULL;
+    loaded = removed = configured = 0;
+}
+
 static void test_usb_dialog(void)
 {
     struct usb_session session = {0};
@@ -248,9 +333,8 @@ static void test_usb_dialog(void)
     busy = usb_requested = 1;
     usb_dialog_poll(&session);
     assert(!loaded && session.deadline && !usb_requested);
-    session.next_check = 0;
     session.deadline = 1;
-    usb_dialog_poll(&session);
+    poll_now(&session);
     assert(!loaded && !session.deadline && usb_current() == USB_BUSY);
 
     usb_status(USB_STARTING);
@@ -266,26 +350,22 @@ static void test_usb_dialog(void)
     usb_dialog_poll(&session);
     busy = 0;
     fail_load = 1;
-    session.next_check = 0;
-    usb_dialog_poll(&session);
-    assert(loaded == 3 && removed == loaded && !device_bound && !session.count);
+    poll_now(&session);
+    assert(loaded == 3 && removed == loaded && !configured && !session.count);
     assert(usb_current() == USB_BUSY);
     loaded = removed = fail_load = 0;
     usb_status(USB_STARTING);
     usb_requested = 1;
-    session.next_check = 0;
-    usb_dialog_poll(&session);
-    assert(loaded == 4 && !removed && g_usb_attached && !session.deadline);
+    poll_now(&session);
+    assert(loaded == 4 && !removed && session.phase == USB_BOUND && !session.deadline);
     assert(usb_current() == USB_WAIT_HOST);
-    usb_requested = 1;
-    usb_dialog_poll(&session);
-    assert(device_bound == 1 && loaded == 4 && usb_current() == USB_LINK_UP);
+    poll_now(&session);
+    assert(configured == 1 && loaded == 4 && usb_current() == USB_LINK_UP);
     ++vbus_events;
-    session.next_check = 0;
-    usb_dialog_poll(&session);
-    assert(removed == loaded && !session.count && !g_usb_attached);
+    poll_now(&session);
+    assert(removed == loaded && !session.count && session.phase == USB_UNBOUND);
     assert(usb_current() == USB_NO_CABLE);
-    loaded = removed = device_bound = 0;
+    loaded = removed = configured = 0;
 
     stock_loaded = 1;
     usb_status(USB_STARTING);
@@ -296,8 +376,114 @@ static void test_usb_dialog(void)
     usb_publish(USB_LINK_UP);
     usb_dialog_poll(&session);
     assert(usb_current() == USB_IDLE && !usb_requested && !session.count);
-    assert(removed == loaded && !g_usb_attached && cable);
-    stock_loaded = loaded = removed = device_bound = 0;
+    assert(removed == loaded && cable);
+    stock_loaded = loaded = removed = configured = 0;
+}
+
+static void test_usb_auto_ecm_ncm(void)
+{
+    struct usb_session s = {0};
+    cable = no_carrier = no_host = 1;
+    usb_status(USB_STARTING);
+    usb_requested = 1;
+    usb_dialog_poll(&s);
+    assert(s.count == 4 && s.protocol == USB_TRY_ECM && !s.fallback_at);
+    s.fallback_at = 1;
+    poll_now(&s);
+    assert(!removed && s.protocol == USB_TRY_ECM && !s.fallback_at); /* No host yet. */
+    no_host = 0;
+    poll_now(&s);
+    assert(s.fallback_at > 1 && !removed);
+    s.fallback_at = 1;
+    poll_now(&s);
+    assert(removed == 4 && !s.count && s.protocol == USB_USE_NCM && s.phase == USB_BINDING);
+    assert(!s.handoff_after && usb_current() == USB_STARTING);
+    expected_images = usb_ncm;
+    poll_now(&s);
+    assert(loaded == 8 && s.count == 4 && s.protocol == USB_USE_NCM && !s.fallback_at);
+    assert(configured == 2 && usb_current() == USB_WAIT_HOST);
+    poll_now(&s);
+    assert(removed == 4 && s.count == 4); /* No loop on a slow NCM host. */
+    no_carrier = 0;
+    poll_now(&s);
+    assert(usb_current() == USB_LINK_UP);
+    usb_stop_dialog();
+    usb_dialog_poll(&s);
+    assert(removed == loaded && !s.count);
+
+    expected_images = usb_ecm;
+    usb_status(USB_STARTING);
+    usb_requested = 1;
+    usb_dialog_poll(&s);
+    assert(s.protocol == USB_TRY_ECM && !s.fallback_at && s.count == 4);
+    s.fallback_at = 1;
+    poll_now(&s);
+    assert(usb_current() == USB_LINK_UP && !s.fallback_at);
+    no_carrier = 1;
+    poll_now(&s);
+    assert(s.protocol == USB_KEEP_ECM && s.count == 4 && !s.fallback_at);
+    usb_stop_dialog();
+    usb_dialog_poll(&s);
+    assert(removed == loaded && !s.count);
+    loaded = removed = configured = no_carrier = 0;
+}
+
+static void test_usb_release_retry(void)
+{
+    struct usb_session session = {0};
+    cable = usb_requested = 1;
+    usb_status(USB_STARTING);
+    usb_dialog_poll(&session);
+    assert(session.phase == USB_BOUND && loaded == 4);
+
+    fail_unload = 1;
+    usb_stop_dialog();
+    usb_dialog_poll(&session);
+    assert(session.phase == USB_RELEASING && session.count == 4 && !removed);
+    usb_status(USB_STARTING);
+    usb_requested = 1;
+    usb_dialog_poll(&session);
+    assert(usb_current() == USB_BUSY && loaded == 4 && !removed);
+
+    fail_unload = 0;
+    poll_now(&session);
+    assert(session.phase == USB_UNBOUND && removed == loaded);
+    usb_stop_dialog();
+    usb_dialog_poll(&session);
+    loaded = removed = configured = 0;
+}
+
+static void test_usb_cancel_fallback(void)
+{
+    struct usb_session session = {0};
+    cable = no_carrier = usb_requested = 1;
+    usb_status(USB_STARTING);
+    usb_dialog_poll(&session);
+    session.fallback_at = 1;
+    poll_now(&session);
+    assert(session.phase == USB_BINDING && session.protocol == USB_USE_NCM);
+
+    usb_stop_dialog();
+    usb_dialog_poll(&session);
+    poll_now(&session);
+    assert(session.phase == USB_UNBOUND && loaded == 4 && removed == loaded);
+    assert(usb_current() == USB_IDLE);
+    /* A quick close/reopen can overwrite the close request before a poll. */
+    usb_status(USB_STARTING);
+    usb_requested = 1;
+    usb_dialog_poll(&session);
+    session.fallback_at = 1;
+    poll_now(&session);
+    assert(session.protocol == USB_USE_NCM && session.phase == USB_BINDING);
+    usb_stop_dialog();
+    usb_status(USB_STARTING);
+    usb_requested = 1;
+    usb_dialog_poll(&session);
+    assert(session.protocol == USB_TRY_ECM && session.phase == USB_BOUND);
+    usb_stop_dialog();
+    usb_dialog_poll(&session);
+    assert(loaded == removed && configured == 3);
+    no_carrier = loaded = removed = configured = 0;
 }
 
 static void test_wifi_policy(const PilotApi *api)
@@ -324,7 +510,7 @@ static void test_wifi_policy(const PilotApi *api)
     assert(!g_system_wifi && !g_tried_bringup && g_wifi_mode == 1);
     assert(!strcmp(g_ssid, "new") && !strcmp(g_psk, "newpass"));
     usb_pause_wifi(&pause);
-    strcpy(config, "token=fixture\nusb_mode=ecm\n");
+    strcpy(config, "token=fixture\n");
     assert(usb_resume_wifi(&pause, api->file));
     usb_pause_wifi(&pause);
     strcpy(config, "wifi_mode=1\n");
@@ -352,9 +538,6 @@ static void test_usb_shared_listener(const PilotApi *api)
     assert(system("SDB_TOKEN=fixture python3 /pilot/tools/sdb.py 127.0.0.1 ping") == 0);
     assert(system("SDB_TOKEN=wrong python3 /pilot/tools/sdb.py 127.0.0.1 ping >/dev/null 2>&1") != 0);
     usb_stop_dialog();
-    for (int i = 0; i < 200 && __atomic_load_n(&g_usb_attached, __ATOMIC_ACQUIRE); ++i)
-        usleep(10000);
-    assert(!__atomic_load_n(&g_usb_attached, __ATOMIC_ACQUIRE));
     for (int i = 0; i < 250 && !__atomic_load_n(&wlan_up, __ATOMIC_ACQUIRE); ++i)
         usleep(10000);
     assert(!usb_link_up() && __atomic_load_n(&wlan_up, __ATOMIC_ACQUIRE));
@@ -363,9 +546,9 @@ static void test_usb_shared_listener(const PilotApi *api)
     pthread_join(listener, NULL);
     pthread_join(watcher, NULL);
     wlan_up = 0;
-    assert(!usb_listener_ready() && removed == loaded && device_bound == 1);
+    assert(!usb_listener_ready() && removed == loaded && configured == 1);
     __atomic_store_n(&g_service_stop, 0, __ATOMIC_RELEASE);
-    loaded = removed = device_bound = 0;
+    loaded = removed = configured = 0;
 }
 
 int main(void)
@@ -374,14 +557,18 @@ int main(void)
     PilotApi api = {.abi_version = PILOT_ABI_VERSION, .struct_size = sizeof(api), .file = &file};
     g_api = &api;
     test_usb_layout();
+    test_boot_power_handoff();
     test_usb_dialog();
+    test_usb_auto_ecm_ncm();
+    test_usb_release_retry();
+    test_usb_cancel_fallback();
     test_wifi_policy(&api);
     test_usb_shared_listener(&api);
-    /* Old settings must still allow normal startup without claiming USB. */
-    strcpy(config, "usb_mode=ecm\n");
+    /* Startup and restart must not claim USB before a menu selection. */
+    strcpy(config, "wifi_mode=2\n");
     assert(!reload_sdb_config(&file));
     assert(g_conf_ready && !strcmp(g_token, "fixture"));
-    strcpy(config, "token=fixture\nusb_mode=ncm\nwifi_mode=2\n");
+    strcpy(config, "token=fixture\nwifi_mode=2\n");
     api.memory_read = read_fw;
     api.memory_patch = patch_fw;
     assert(!usb_app && !label_installed);
@@ -389,12 +576,11 @@ int main(void)
     assert(usb_app == base && label_installed);
     fclose(firmware);
     assert(SDB_OPTION_COUNT == 6 && g_service_thread_mask == 7u);
-    assert(!loaded && !device_bound);
+    assert(!loaded && !configured);
     sdb_save_config();
-    assert(!strstr(config, "usb_mode=") && strstr(config, "token=fixture\n"));
-    strcpy(config, "token=fixture\nwifi_mode=2\nusb_mode=ecm\n");
+    assert(strstr(config, "wifi_mode=2\n") && strstr(config, "token=fixture\n"));
     sdb_restart_worker(NULL);
-    assert(g_service_thread_mask == 7u && !loaded && !device_bound);
+    assert(g_service_thread_mask == 7u && !loaded && !configured);
     sdb_stop_services();
-    puts("USB ECM dialog, rollback, legacy config, authenticated loopback: pass");
+    puts("USB ECM/NCM auto-select, dialog, rollback, Wi-Fi recovery, authenticated loopback: pass");
 }

@@ -34,7 +34,7 @@ def module_layout(path):
 
 stock = "/stock-kmod/libcomposite.ko"
 kernel = set(re.findall(r" __ksymtab_(\w+)", Path("/System.map").read_text()))
-drivers = ("u_ether", "usb_f_ecm", "g_ether")
+drivers = ("u_ether", "usb_f_ecm", "g_ether", "usb_f_ncm", "g_ncm")
 available = kernel | exports(stock)
 reference = module_layout(stock)
 for name in drivers:

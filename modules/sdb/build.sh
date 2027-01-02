@@ -37,7 +37,7 @@ build_one() {
 
     case "$model" in
         a6700)
-            model_flags=(-DPILOT_MODEL_A6700 -DPILOT_SDB_USB -I"${3:?A6700 needs the verified USB images}")
+            model_flags=(-DPILOT_MODEL_A6700 -I"${3:?A6700 needs the verified USB images}")
             model_sym="pilot_module_model_a6700"
             default_out="$BUILD_DIR/pilot_sdb.so"
             sysroot="${PILOT_SYSROOT:-${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}}"
