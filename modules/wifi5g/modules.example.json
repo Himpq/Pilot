@@ -1,0 +1,6 @@
+{
+  "modules": {
+    "pilot_menu_ui.so": true,
+    "pilot_wifi5g.so": false
+  }
+}
