@@ -72,15 +72,34 @@
 ## Discussion
 欢迎开 Issue 反馈问题、交流想法或分享实机成果。Fork 提 PR 或申请将插件收录至 [community.json](community.json) 请见 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)。
 
-## Develop
+## 开发者支持
 
-- **模块加载**：通过 SD 卡清单（`/pilot/modules.json`）组合模块并自动处理依赖顺序，配合 `models.json` / `patch/pilot_model.h` 做机型隔离。
-- **内存操作**：`PilotApi` 统一读写 AP/CP 内存，支持异步 UIPC v4 批量写入与 CP 内存分配。
-- **Hook 与 SDK**：提供 `sdk/pilot_sdk.h`、`sdk/pilot_ap_hook.h`、`sdk/pilot_cpmem_alloc.h`、`sdk/pilot_pm_hook.h`、`sdk/pilot_general_hook.h` 与 `sdk/pilot_mod_util.h`，统一配置、近距跳板、唤醒恢复与安全补丁。
-- **日志系统**：SD 卡文件 I/O，框架（`log`）与各模块（`mlog`）日志独立隔离。
-- **卡载与防变砖**：机身 AP 只挂极简引导钩子，所有功能模块与 `/pilot/modules.json` 均放在 SD 卡上；模块异常时拔卡或在配置中禁用即可恢复，不伤及机身固件。
-- **纯内存热补丁（RAM-only）**：各功能由模块在运行时向 AP / CP 内存打补丁，不改写固化固件里的业务二进制，开关与卸载干净可逆。
-- **SDB 无线调试**：通过 [`pilot_sdb`](modules/sdb/README.zh-CN.md) 在 Wi-Fi 下直接执行命令、推拉 SD 卡文件、查看日志与访问 AP/CP 内存，无需反复插拔卡和冷启动。
+<table>
+  <tr>
+    <td width="50%">
+      <strong>AP / CP 运行时与内存</strong><br />
+      <sub><a href="sdk/pilot_ap_hook.h">AP / CP 运行时内存注入改写</a> · <a href="sdk/pilot_cpmem_alloc.h">CP Alloc</a> · <a href="sdk/pilot_pm_hook.h">休眠唤醒恢复</a></sub>
+    </td>
+    <td width="50%">
+      <strong>相机管线与硬件</strong><br />
+      <sub><a href="sdk/pilot_general_hook.h">拍照管线 Hook</a> · <a href="sdk/pilot_adam_hub.h">Adam NPU</a> · <a href="sdk/hardware/">Wi-Fi / P2P / BLE</a> · <a href="sdk/pilot_media_db.h">媒体库</a></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>UI 与模块框架</strong><br />
+      <sub><a href="modules/menu_ui/">MenuUI</a> · <a href="sdk/pilot_sigma_ui.h">SigmaUI</a> · <a href="sdk/pilot_ux_layer.h">UX 图层绘制</a> · <a href="sdk/pilot_sdk.h">配置与清单加载</a></sub>
+    </td>
+    <td width="50%">
+      <strong>无线调试与安全机制</strong><br />
+      <sub><a href="modules/sdb/README.zh-CN.md">SDB 无线调试（Wi-Fi Shell、文件推拉、日志与内存访问）</a> · 纯 RAM 热补丁 · 拔卡防变砖</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <a href="sdk/README.zh-CN.md">SDK 总览</a> · <a href="docs/DEVELOPMENT.zh-CN.md">开发文档</a> · <a href="docs/PORTING.zh-CN.md">机型移植</a> · <a href="modules/sdb/README.zh-CN.md">SDB 无线调试</a>
+</p>
 
 ## 机型迁移进度
 

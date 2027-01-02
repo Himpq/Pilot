@@ -67,13 +67,32 @@ Feel free to open an issue to report bugs, suggest new ideas, or share your succ
 
 ## Develop
 
-- **Module loading**: SD-card manifest (`/pilot/modules.json`) with dependency ordering and per-model isolation (`models.json` / `patch/pilot_model.h`).
-- **Memory ops**: AP/CP read/write via `PilotApi`, async UIPC v4 batching, CP alloc helpers.
-- **Hook & SDK**: `sdk/pilot_sdk.h`, `sdk/pilot_ap_hook.h`, `sdk/pilot_cpmem_alloc.h`, `sdk/pilot_pm_hook.h`, `sdk/pilot_general_hook.h`, and `sdk/pilot_mod_util.h` for safe patching and lifecycle management.
-- **Logging**: SD-card I/O plus isolated framework (`log`) and per-module (`mlog`) logs.
-- **SD-card loaded & crash-safe**: Only a minimal boot hook lives on the AP. Modules and `/pilot/modules.json` stay on the SD card—if a module misbehaves, pull the card or disable it in `modules.json` to recover without touching internal flash.
-- **RAM-only patching**: Modules patch AP/CP memory at runtime instead of baking feature changes into persistent firmware binaries, keeping installs clean and reversible.
-- **Wireless debugging (`sdb`)**: Run shell commands, push/pull SD card files, inspect logs, and access AP/CP memory over Wi-Fi via [`pilot_sdb`](modules/sdb/) without repeated card swaps and cold reboots.
+<table>
+  <tr>
+    <td width="50%">
+      <strong>AP / CP Runtime &amp; Memory</strong><br />
+      <sub><a href="sdk/pilot_ap_hook.h">AP/CP runtime memory patching</a> · <a href="sdk/pilot_cpmem_alloc.h">CP alloc</a> · <a href="sdk/pilot_pm_hook.h">Wake recovery</a></sub>
+    </td>
+    <td width="50%">
+      <strong>Camera Pipeline &amp; Hardware</strong><br />
+      <sub><a href="sdk/pilot_general_hook.h">Still capture hooks</a> · <a href="sdk/pilot_adam_hub.h">Adam NPU</a> · <a href="sdk/hardware/">Wi-Fi / P2P / BLE</a> · <a href="sdk/pilot_media_db.h">Media DB</a></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>UI &amp; Modules</strong><br />
+      <sub><a href="modules/menu_ui/">MenuUI</a> · <a href="sdk/pilot_sigma_ui.h">SigmaUI</a> · <a href="sdk/pilot_ux_layer.h">UX overlay</a> · <a href="sdk/pilot_sdk.h">Config &amp; manifest loading</a></sub>
+    </td>
+    <td width="50%">
+      <strong>Wireless Debugging &amp; Safety</strong><br />
+      <sub><a href="modules/sdb/">SDB wireless debug (Wi-Fi shell, file push/pull, logs &amp; AP/CP mem)</a> · RAM-only · SD-card crash-safe</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <a href="sdk/README.md">SDK Overview</a> · <a href="docs/DEVELOPMENT.md">Development Guide</a> · <a href="docs/PORTING.md">Porting Guide</a> · <a href="modules/sdb/">SDB</a>
+</p>
 
 ## Camera Porting Status
 
