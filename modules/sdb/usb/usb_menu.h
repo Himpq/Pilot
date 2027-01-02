@@ -127,6 +127,82 @@ static int usb_current(void)
     return __atomic_load_n(&usb_stage, __ATOMIC_ACQUIRE);
 }
 
+struct usb_strings {
+    const char *title;
+    const char *host;
+    const char *back;
+    const char *status[USB_INACTIVE + 1];
+};
+
+#define USB_HOST_CIDR "192.168.77.1/30"
+static const struct usb_strings usb_strings[] = {
+    [PILOT_UI_LANG_EN] = {
+        .title = "USB Ethernet (SDB)",
+        .host = "Computer IP   " USB_HOST_CIDR,
+        .back = "Back and close",
+        .status = {
+            [USB_STARTING] = "Starting USB Ethernet",
+            [USB_WAIT_HOST] = "Waiting for computer",
+            [USB_LINK_UP] = "USB Ethernet connected",
+            [USB_BUSY] = "USB controller busy",
+            [USB_NO_CABLE] = "USB disconnected",
+            [USB_ERROR] = "USB Ethernet failed to start",
+            [USB_INACTIVE] = "SDB unavailable",
+        },
+    },
+    [PILOT_UI_LANG_ZH] = {
+        .title = "USB 网卡 (SDB)",
+        .host = "电脑 IP   " USB_HOST_CIDR,
+        .back = "返回并关闭",
+        .status = {
+            [USB_STARTING] = "正在启动 USB 网卡",
+            [USB_WAIT_HOST] = "等待电脑连接",
+            [USB_LINK_UP] = "USB 网卡已连接",
+            [USB_BUSY] = "USB 控制器被占用",
+            [USB_NO_CABLE] = "USB 已断开",
+            [USB_ERROR] = "USB 网卡启动失败",
+            [USB_INACTIVE] = "SDB 暂不可用",
+        },
+    },
+    [PILOT_UI_LANG_DE] = {
+        .title = "USB-Netzwerk (SDB)",
+        .host = "PC-IP   " USB_HOST_CIDR,
+        .back = "Zurück und schließen",
+        .status = {
+            [USB_STARTING] = "USB-Netzwerk wird gestartet",
+            [USB_WAIT_HOST] = "Warte auf Computer",
+            [USB_LINK_UP] = "USB-Netzwerk verbunden",
+            [USB_BUSY] = "USB-Controller belegt",
+            [USB_NO_CABLE] = "USB getrennt",
+            [USB_ERROR] = "USB-Start fehlgeschlagen",
+            [USB_INACTIVE] = "SDB nicht verfügbar",
+        },
+    },
+};
+#undef USB_HOST_CIDR
+
+/* The cable dialog uses a native resource ID. Keep it in sync with the
+ * status page without resolving the UI provider on every render. */
+static const struct usb_strings *usb_text = &usb_strings[PILOT_UI_LANG_EN];
+
+static int usb_set_language(int lang)
+{
+    if ((size_t)lang >= sizeof(usb_strings) / sizeof(usb_strings[0]))
+        lang = PILOT_UI_LANG_EN;
+    const struct usb_strings *text = &usb_strings[lang];
+    if (pilot_ui_set_rid_override(USB_RID, text->title) != PILOT_STATUS_OK) return 0;
+    __atomic_store_n(&usb_text, text, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static void usb_language_changed(const char *code, int lang, void *user)
+{
+    (void)code;
+    (void)user;
+    if (usb_app && usb_set_language(lang) && usb_current() != USB_IDLE)
+        usb_redraw();
+}
+
 typedef void (*usb_update_fn)(void *, uint32_t);
 
 /* The same scr0019_0007 presenter owns both states. Keep the camera's
@@ -134,10 +210,6 @@ typedef void (*usb_update_fn)(void *, uint32_t);
  * Only the native rendering thread touches view parameters. */
 static void usb_update(void *presenter, uint32_t flag)
 {
-    static const char *const messages[] = {
-        "", "正在启动 USB 网卡", "等待电脑连接", "USB 网卡已连接",
-        "USB 控制器被占用", "USB 已断开", "USB 网卡启动失败", "SDB 暂不可用"
-    };
     int stage = usb_current();
     uint8_t *view = *(uint8_t **)((uint8_t *)presenter + 8);
     uint8_t *model = *(uint8_t **)((uint8_t *)presenter + 16);
@@ -150,14 +222,15 @@ static void usb_update(void *presenter, uint32_t flag)
         if (!param[i] || *(uintptr_t *)entry != *(uintptr_t *)usb_dialog.view[i].type)
             goto stock;
     }
+    const struct usb_strings *text = __atomic_load_n(&usb_text, __ATOMIC_ACQUIRE);
     const int up = stage == USB_WAIT_HOST || stage == USB_LINK_UP;
     const char *const lines[USB_WIDGETS] = {
-        [3] = "USB 网卡 (SDB)",
-        [12] = messages[stage],
+        [3] = text->title,
+        [12] = text->status[stage],
         [11] = up ? USB_SDB_ENDPOINT : "",
-        [10] = up ? "电脑 IP   192.168.77.1/30" : "",
+        [10] = up ? text->host : "",
         [9] = "",
-        [USB_LABEL] = "返回并关闭"
+        [USB_LABEL] = text->back
     };
     for (int i = 1; i < USB_WIDGETS; ++i) {
         uint8_t *p = param[i];
@@ -260,8 +333,7 @@ static int usb_menu_install(const PilotApi *api, uintptr_t base)
     if (api->memory_read(base + USB_LAYOUT, usb_dialog.view, sizeof(usb_dialog.view)) ||
         api->memory_read(base + USB_CONTROL, usb_dialog.focus, sizeof(usb_dialog.focus)) ||
         !usb_layout_build(&usb_dialog, base)) return 0;
-    if (pilot_ui_set_rid_override(USB_RID, "USB 网卡 (SDB)") != PILOT_STATUS_OK)
-        return 0;
+    if (!usb_set_language(pilot_ui_get_language())) return 0;
     usb_app = base;
     for (size_t i = 0; i < sizeof(slots)/sizeof(slots[0]); ++i) {
         if (api->memory_patch(base + slots[i].off, &slots[i].before, &slots[i].after,

@@ -118,10 +118,26 @@ static const PilotUiOptionText k_sdb_option_text_zh[] = {
     {"重启 SDB", NULL, "立即重启", NULL, 0},
     {"重启相机", NULL, "立即重启", NULL, 0},
 };
+static const char *const k_wifi_mode_choices_de[] = {
+    "Standard", "wifi.conf erzwingen", "Nur System-WLAN"
+};
+static const PilotUiOptionText k_sdb_option_text_de[] = {
+    {"Remote-Shell", NULL, NULL, NULL, 0},
+    {"Debug-Module ausführen", NULL, NULL, NULL, 0},
+    {"Remote-Neustart", NULL, NULL, NULL, 0},
+    {"WLAN-Konfiguration", k_wifi_mode_choices_de, NULL, NULL, 0},
+    {"SDB neu starten", NULL, "Jetzt neu starten", NULL, 0},
+    {"Kamera neu starten", NULL, "Jetzt neu starten", NULL, 0},
+};
 static const PilotUiLangTexts k_sdb_langs[] = {
     {"en", k_sdb_option_text_en, SDB_OPTION_COUNT},
     {"zh", k_sdb_option_text_zh, SDB_OPTION_COUNT},
+    {"de", k_sdb_option_text_de, SDB_OPTION_COUNT},
 };
+
+#ifdef SDB_HAS_USB
+static void usb_language_changed(const char *code, int lang, void *user);
+#endif
 
 static void sdb_save_config(void)
 {
@@ -190,7 +206,12 @@ static void sdb_register_ui_options(void)
         .action_text = "Restart now", .on_change = sdb_option_changed};
     PilotUiMenuSpec spec = {
         .struct_size = sizeof(spec), .options = g_sdb_options,
-        .option_count = SDB_OPTION_COUNT, .langs = k_sdb_langs, .lang_count = 2};
+        .option_count = SDB_OPTION_COUNT, .langs = k_sdb_langs,
+        .lang_count = sizeof(k_sdb_langs) / sizeof(k_sdb_langs[0]),
+#ifdef SDB_HAS_USB
+        .on_lang_change = usb_language_changed,
+#endif
+    };
     (void)pilot_ui_register_menu("pilot_sdb.so", &spec);
 }
 

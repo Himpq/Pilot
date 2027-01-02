@@ -194,7 +194,25 @@ static uintptr_t slots[] = {USB_ENTER_SLOT, USB_CONTROL_SLOT, USB_LAYOUT_SLOT, U
                             USB_HELP_SLOT, USB_UNPLUG_SLOT, USB_CLOSE_SLOT};
 enum { SLOT_COUNT = sizeof(slots) / sizeof(*slots) };
 static uintptr_t current[SLOT_COUNT], fail_slot;
-static int label_installed;
+static const char *menu_label;
+static int menu_language = PILOT_UI_LANG_ZH;
+static PilotUiLangChangeFn change_language;
+
+int pilot_ui_get_language_v1(void)
+{
+    return menu_language;
+}
+
+PilotStatus pilot_ui_register_menu_v2(const char *module, const PilotUiMenuSpec *spec)
+{
+    assert(!strcmp(module, "pilot_sdb.so"));
+    assert(spec->lang_count == 3 && spec->on_lang_change);
+    for (size_t i = 0; i < spec->lang_count; ++i)
+        assert(spec->langs[i].item_count == spec->option_count);
+    change_language = spec->on_lang_change;
+    change_language("zh", menu_language, spec->lang_user);
+    return PILOT_STATUS_OK;
+}
 
 int __wrap_dl_iterate_phdr(int (*visit)(struct dl_phdr_info *, size_t, void *), void *arg)
 {
@@ -204,8 +222,8 @@ int __wrap_dl_iterate_phdr(int (*visit)(struct dl_phdr_info *, size_t, void *), 
 
 PilotStatus pilot_ui_set_rid_override_v1(uint32_t rid, const char *text)
 {
-    assert(rid == USB_RID && (!text || !strcmp(text, "USB 网卡 (SDB)")));
-    label_installed = !!text;
+    assert(rid == USB_RID);
+    menu_label = text;
     return PILOT_STATUS_OK;
 }
 
@@ -246,10 +264,11 @@ static void test_usb_layout(void)
     for (size_t i = 0; i < SLOT_COUNT; ++i) {
         fail_slot = slots[i];
         assert(!usb_menu_install(&api, base));
-        assert(!usb_app && !label_installed && !memcmp(current, orig, sizeof(orig)));
+        assert(!usb_app && !menu_label && !memcmp(current, orig, sizeof(orig)));
     }
     fail_slot = 0;
-    assert(usb_menu_install(&api, base) && label_installed);
+    assert(usb_menu_install(&api, base) && menu_label);
+    assert(!strcmp(menu_label, "USB 网卡 (SDB)"));
     assert(current[0] == (uintptr_t)usb_enter && current[1] == (uintptr_t)usb_dialog.focus &&
            current[2] == (uintptr_t)usb_dialog.view);
     assert(usb_dialog.view[USB_LABEL].rid == USB_RID);
@@ -263,8 +282,41 @@ static void test_usb_layout(void)
     assert(end <= 420);
     /* Simulate a fresh boot for the service restart test. */
     usb_app = 0;
-    label_installed = 0;
+    menu_label = NULL;
     memcpy(current, orig, sizeof(orig));
+}
+
+static void test_usb_language(void)
+{
+    assert(change_language && menu_label && !strcmp(menu_label, "USB 网卡 (SDB)"));
+    assert(!strcmp(usb_text->status[USB_WAIT_HOST], "等待电脑连接"));
+    assert(!strcmp(usb_text->back, "返回并关闭"));
+
+    usb_status(USB_WAIT_HOST);
+    change_language("de", PILOT_UI_LANG_DE, NULL);
+    assert(!strcmp(menu_label, "USB-Netzwerk (SDB)") && !strcmp(menu_label, usb_text->title));
+    assert(!strcmp(usb_text->status[USB_WAIT_HOST], "Warte auf Computer"));
+    assert(!strcmp(usb_text->back, "Zurück und schließen"));
+    assert(!strcmp(usb_text->host, "PC-IP   192.168.77.1/30"));
+    assert(usb_current() == USB_WAIT_HOST && !usb_requested);
+
+    change_language("en", PILOT_UI_LANG_EN, NULL);
+    assert(!strcmp(menu_label, "USB Ethernet (SDB)"));
+    assert(!strcmp(usb_text->status[USB_BUSY], "USB controller busy"));
+    assert(!strcmp(usb_text->back, "Back and close"));
+    change_language("zh", PILOT_UI_LANG_ZH, NULL);
+    assert(!strcmp(menu_label, "USB 网卡 (SDB)"));
+    change_language("unknown", -1, NULL);
+    assert(!strcmp(menu_label, "USB Ethernet (SDB)"));
+    assert(usb_current() == USB_WAIT_HOST && !usb_requested);
+    usb_status(USB_IDLE);
+
+    for (int lang = 0; lang < PILOT_UI_LANG_COUNT; ++lang) {
+        const struct usb_strings *text = &usb_strings[lang];
+        assert(text->title && strlen(text->title) <= 63 && text->back && text->host);
+        for (int stage = USB_STARTING; stage <= USB_INACTIVE; ++stage)
+            assert(text->status[stage] && text->status[stage][0]);
+    }
 }
 
 static void poll_now(struct usb_session *session)
@@ -571,9 +623,10 @@ int main(void)
     strcpy(config, "token=fixture\nwifi_mode=2\n");
     api.memory_read = read_fw;
     api.memory_patch = patch_fw;
-    assert(!usb_app && !label_installed);
+    assert(!usb_app && !menu_label);
     assert(pilot_module_init(&api) == PILOT_STATUS_OK);
-    assert(usb_app == base && label_installed);
+    assert(usb_app == base && menu_label);
+    test_usb_language();
     fclose(firmware);
     assert(SDB_OPTION_COUNT == 6 && g_service_thread_mask == 7u);
     assert(!loaded && !configured);
@@ -582,5 +635,5 @@ int main(void)
     sdb_restart_worker(NULL);
     assert(g_service_thread_mask == 7u && !loaded && !configured);
     sdb_stop_services();
-    puts("USB ECM/NCM auto-select, dialog, rollback, Wi-Fi recovery, authenticated loopback: pass");
+    puts("USB ECM/NCM auto-select, localized dialog, rollback, Wi-Fi recovery, authenticated loopback: pass");
 }

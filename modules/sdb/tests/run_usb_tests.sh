@@ -5,6 +5,7 @@ gcc -Wall -Wextra -Werror -std=c11 -O2 -DPILOT_MODEL_A6700 \
     -I. -I/pilot/sdk -I/pilot/patch -I/pilot/modules/menu_ui -I/pilot/tools/runtime \
     /pilot/modules/sdb/tests/test_sdb_usb.c /pilot/tools/runtime/pilot_sha256.c \
     -Wl,--wrap=uname,--wrap=opendir,--wrap=readlinkat,--wrap=dl_iterate_phdr,--wrap=access,--wrap=open,--wrap=fopen,--wrap=syscall \
+    -Wl,--export-dynamic-symbol=pilot_ui_get_language_v1,--export-dynamic-symbol=pilot_ui_register_menu_v2 \
     -Wl,--export-dynamic-symbol=pilot_ui_set_rid_override_v1 \
     -Wl,--wrap=ioctl,--wrap=bind -pthread -ldl -o test_usb
 mkdir -p udc/mock

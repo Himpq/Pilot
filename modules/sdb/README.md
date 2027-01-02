@@ -151,8 +151,11 @@ cwd marker wrapper/scanner.
 
 ### USB networking (A6700 firmware 2.00)
 
-Install `build/pilot_sdb.so` and choose **USB 网卡 (SDB)** in the camera's
-cable dialog. The camera tries ECM first. If the computer addresses or
+Install `build/pilot_sdb.so` and choose **USB Ethernet (SDB)** in the camera's
+cable dialog. The entry and connection screen follow the Pilot menu language
+(English, Simplified Chinese or German).
+
+The camera tries ECM first. If the computer addresses or
 configures the device but leaves the data link down for six seconds, the
 camera reconnects once using NCM. The camera checks the link, so an ECM
 connection stays on ECM even before you set an IP address. Reopening the
