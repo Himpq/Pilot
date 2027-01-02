@@ -31,7 +31,7 @@
 
 ## 研究来源
 
-4K 与 5.76K OpenGate 的设计参考了 [ArcaneLantern 的 A6700 OpenGate 项目](https://github.com/ArcaneLantern/a6700-open-gate-test)。[resaviewsgit](https://github.com/resaviewsgit)（Instagram @resaviews）分享了最初的 A6700 移植。Pilot 将这些模式整合到 VideoModes 中。
+4K 与 5.76K OpenGate 的设计参考了 [ArcaneLantern 的 A6700 OpenGate 项目](https://github.com/ArcaneLantern/a6700-open-gate-test)。[resaviewsgit](https://github.com/resaviewsgit)（Instagram @resaviews）分享了最初的 A6700 移植。5.76K 机内回放（通过原厂 8K stream-property 路径解码 5760 宽 10-bit 素材）参考了 Athiril（FX3 3:2 回放成因）、Seibeltron（FX3 修复）、[@yanispap](https://github.com/yanispap)（[ArcaneLantern/fx2-open-gate-test#37](https://github.com/ArcaneLantern/fx2-open-gate-test/pull/37)）、Maximapple（[ArcaneLantern/zve10ii-open-gate-test#19](https://github.com/ArcaneLantern/zve10ii-open-gate-test/pull/19)）以及 [giovaaaaar](https://github.com/giovaaaaar/zve10ii-opengate-windows-notes) 的研究与实机验证。Pilot 将这些模式整合到 VideoModes 中。
 
 更多研究来源见 [NOTICE.md](../../NOTICE.md)。
 

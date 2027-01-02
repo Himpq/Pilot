@@ -117,7 +117,21 @@ int main(void) {
     memset(&dims, 0, sizeof(dims));
     vmod_mp4_walk_boxes(mem_read_cb, &mr, 0ULL, mp4_len, 0, &dims);
     assert(dims.codec_fcc == 0x61766331u);
-    assert(dims.box_w == 3840u && dims.sps_w == 5760u);
+    assert(dims.box_w == 3840u && dims.sps_w == 5760u && dims.avc_profile == 0x42u);
+
+    /* 5. 10-bit H.264 High422 (profile 122 = 0x7A) 5760x3840 avcC profile parsed */
+    avcc[9] = 0x7Au;
+    sample_avc[32] = (5760u >> 8);
+    sample_avc[33] = (5760u & 0xFFu);
+    sample_avc[34] = (3840u >> 8);
+    sample_avc[35] = (3840u & 0xFFu);
+    memcpy(sample_avc + 86u, avcc, 16u + sizeof(sps_5760));
+    mp4_len = wrap_moov_stsd(mp4, sample_avc, 86u + 16u + sizeof(sps_5760));
+    mr.len = mp4_len;
+    memset(&dims, 0, sizeof(dims));
+    vmod_mp4_walk_boxes(mem_read_cb, &mr, 0ULL, mp4_len, 0, &dims);
+    assert(dims.codec_fcc == 0x61766331u);
+    assert(dims.box_w == 5760u && dims.box_h == 3840u && dims.avc_profile == 122u);
 
     printf("test_og_playback OK\n");
     return 0;

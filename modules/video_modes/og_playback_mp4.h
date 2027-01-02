@@ -12,6 +12,7 @@ struct vmod_mp4_dims {
     uint32_t box_h;
     uint32_t sps_w;
     uint32_t codec_fcc;
+    uint8_t  avc_profile;
 };
 
 static inline uint16_t vmod_be16(const uint8_t *p) {
@@ -181,6 +182,7 @@ static inline void vmod_mp4_parse_stsd(vmod_mp4_read_fn rd, void *ctx,
         if (ssz < 8u || q + ssz > qend)
             break;
         if (styp == 0x61766343u && ssz >= 16u) { /* avcC */
+            out->avc_profile = stsd[q + 8u + 1u];
             uint8_t n_sps = stsd[q + 8u + 5u] & 0x1Fu;
             if (n_sps >= 1u) {
                 uint16_t slen = vmod_be16(stsd + q + 8u + 6u);

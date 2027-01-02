@@ -50,7 +50,7 @@
 #include <time.h>
 #include <unistd.h>
 
-PILOT_MODULE_META("video_modes", "0.3.0", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs25+30,og30p,hs50,hs24,og3k,og3k_bin,og2k,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx,cp_batch,sm2_guard,fast_ee,no_rec_sw,og_rtmd")
+PILOT_MODULE_META("video_modes", "0.3.0", "pm_hub=1,wake_guard,pb_lock,cp3k_flush,hs25+30,hs25_opt,pb57k,og30p,hs50,hs24,og3k,og3k_bin,og2k,proxy,nocp,iif_reload,cp_dcache,pb_guard,rec_guard2,ddx,cp_batch,sm2_guard,fast_ee,no_rec_sw,og_rtmd")
 
 #define MODULE_SO_NAME    "pilot_video_modes.so"
 #define CONFIG_FILE_NAME  "config.txt"
@@ -306,21 +306,26 @@ static const struct avcam_pair AVCAM_6K_PAIRS[AVCAM_6K_COUNT] = {
 };
 
 /* --- Config persistence --- */
+static int g_hs4k_desired = 0;
+static int g_hs4k_toast = 0;
+
 struct vmod_config {
     int mode;
     int native_menu;
     int og2k_100p;
+    int hs_25_30;
 };
 static const PilotConfigInt vmod_config_fields[] = {
     PILOT_CONFIG_INT(struct vmod_config, mode, VMODE_STOCK, 0, VMODE_COUNT - 1),
     PILOT_CONFIG_INT(struct vmod_config, native_menu, 1, 0, 1),
     PILOT_CONFIG_INT(struct vmod_config, og2k_100p, OG2K_100P_375M, 0, OG2K_100P_COUNT - 1),
+    PILOT_CONFIG_INT(struct vmod_config, hs_25_30, 0, 0, 1),
 };
 static const PilotConfigSchema vmod_config_schema =
     PILOT_CONFIG_SCHEMA(struct vmod_config, vmod_config_fields, 128);
 
 static struct vmod_config load_config(const PilotSdk *sdk) {
-    struct vmod_config config = {VMODE_STOCK, 1, OG2K_100P_375M};
+    struct vmod_config config = {VMODE_STOCK, 1, OG2K_100P_375M, 0};
     sdk->config->load(sdk->config, CONFIG_FILE_NAME, &config, &vmod_config_schema);
     return config;
 }
@@ -331,6 +336,7 @@ static int save_config_mode(const PilotApi *api, int mode) {
         mode,
         __atomic_load_n(&g_native_menu_enabled, __ATOMIC_ACQUIRE) ? 1 : 0,
         __atomic_load_n(&g_og2k_100p_desired, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&g_hs4k_desired, __ATOMIC_ACQUIRE) ? 1 : 0,
     };
     PilotStatus status = sdk->config->save(sdk->config, CONFIG_FILE_NAME, &config, &vmod_config_schema);
     if (status != PILOT_STATUS_OK) {
@@ -5487,6 +5493,70 @@ static void service_og2k_100p(const PilotApi *api) {
             show_toast((vmode_german() ? "2K 100p: Bitraten-Patch fehlgeschlagen" : "2K 100p bitrate: patch failed"), 3000u);
     }
 }
+static void on_hs4k_changed(PilotUiOption *opt, void *user) {
+    (void)user;
+    if (!opt) return;
+    int want = opt->value ? 1 : 0;
+    pthread_mutex_lock(&g_state_lock);
+    __atomic_store_n(&g_hs4k_desired, want, __ATOMIC_RELEASE);
+    g_hs4k_toast = 1;
+    int desired = g_desired_mode;
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
+    if (g_api && !VMOD_STOCK_BOOT_DIAGNOSTIC)
+        (void)save_config_mode(g_api, desired);
+    if (!want) {
+        int active = __atomic_load_n(&g_hs4k_gates_ok, __ATOMIC_ACQUIRE);
+        if (active) {
+            show_toast(vmode_german() ? "HS 4K 25p/30p: Aus (Neustart noetig)"
+                                      : "HS 4K 25p/30p: Off (restart to revert)", 3500u);
+        } else {
+            show_toast(vmode_german() ? "HS 4K 25p/30p: Aus" : "HS 4K 25p/30p: Off", 2500u);
+        }
+    }
+}
+
+static void service_hs4k_unlock(const PilotApi *api) {
+    if (!api) return;
+    pthread_mutex_lock(&g_state_lock);
+    int want = __atomic_load_n(&g_hs4k_desired, __ATOMIC_ACQUIRE);
+    int do_toast = g_hs4k_toast;
+    g_hs4k_toast = 0;
+    int cur_mode = g_applied_mode;
+    pthread_mutex_unlock(&g_state_lock);
+
+    if (!want)
+        return;
+    if (__atomic_load_n(&g_hs4k_gates_ok, __ATOMIC_ACQUIRE)) {
+        if (do_toast)
+            show_toast(vmode_german() ? "HS 4K 25p/30p: Ein" : "HS 4K 25p/30p: On", 2500u);
+        return;
+    }
+
+    install_hs4k_nvram_shield(api);
+    install_hs4k_25p_30p(api);
+    if (__atomic_load_n(&g_hs4k_gates_ok, __ATOMIC_ACQUIRE)) {
+        u64 appfw = pm_find_so_base("appFw.so");
+        if (appfw) {
+            u32 reg = read_movie_setting(appfw, VMOD_REGION_GETTER_OFF);
+            if (reg == 0u) {
+                unsigned bw = 0u, bsk = 0u;
+                vmod_patch_begin(api);
+                int ok30 = apply_hs4k_30p_menu_slot(api, appfw, cur_mode, 0, &bw, &bsk);
+                vmod_patch_end();
+                char line[96];
+                snprintf(line, sizeof(line), "VMOD_HS30P_APPLY ok=%d mode=%d w=%u sk=%u",
+                         ok30, cur_mode, bw, bsk);
+                pm_emit_log(api, line);
+            }
+        }
+        if (do_toast)
+            show_toast(vmode_german() ? "HS 4K 25p/30p: Ein" : "HS 4K 25p/30p: On", 2500u);
+    } else if (do_toast) {
+        show_toast(vmode_german() ? "HS 4K 25p/30p: fehlgeschlagen" : "HS 4K 25p/30p: unlock failed", 3000u);
+    }
+}
+
 static PilotUiOption g_vmode_options[] = {
     {
         .label = "Video Mode",
@@ -5528,6 +5598,14 @@ static PilotUiOption g_vmode_options[] = {
         .choice_count = 2,
         .on_change = on_native_menu_changed,
     },
+    {
+        .label = "HS 4K 25p/30p",
+        .kind = PILOT_UI_OPT_ENUM,
+        .value = 0,
+        .choices = kNativeMenuChoices,
+        .choice_count = 2,
+        .on_change = on_hs4k_changed,
+    },
 };
 
 static const char *const kModeNamesZh[VMODE_COUNT] = {
@@ -5543,37 +5621,40 @@ static const char *const kModeNamesZh[VMODE_COUNT] = {
 static const char *const kNrChoicesZh[] = {"原厂", "关闭"};
 static const char *const kNativeMenuChoicesZh[] = {"关闭", "开启"};
 
-static const PilotUiOptionText kVmodeMenuEn[5] = {
+static const PilotUiOptionText kVmodeMenuEn[6] = {
     { .label = "Video Mode",         .choices = kModeNames },
     { .label = "2K 100p Bitrate",    .choices = kOg2k100pChoices },
     { .label = "Temporal NR",        .choices = nr_choices },
     { .label = "Spatial NR",         .choices = nr_choices },
     { .label = "Native Format Menu", .choices = kNativeMenuChoices },
+    { .label = "HS 4K 25p/30p",      .choices = kNativeMenuChoices },
 };
 
-static const PilotUiOptionText kVmodeMenuZh[5] = {
+static const PilotUiOptionText kVmodeMenuZh[6] = {
     { .label = "视频模式",      .choices = kModeNamesZh },
     { .label = "2K 100p 码率", .choices = kOg2k100pChoices },
     { .label = "时域降噪",      .choices = kNrChoicesZh },
     { .label = "空域降噪",      .choices = kNrChoicesZh },
     { .label = "原生格式菜单",  .choices = kNativeMenuChoicesZh },
+    { .label = "HS 4K 25p/30p", .choices = kNativeMenuChoicesZh },
 };
 
 static const char *const kNrChoicesDe[] = {"Standard", "Aus"};
 static const char *const kNativeMenuChoicesDe[] = {"Aus", "Ein"};
 
-static const PilotUiOptionText kVmodeMenuDe[5] = {
+static const PilotUiOptionText kVmodeMenuDe[6] = {
     { .label = "Videomodus",           .choices = kModeNamesDe },
     { .label = "Bitrate 2K 100p",      .choices = kOg2k100pChoices },
     { .label = "Zeitliche Rauschred.", .choices = kNrChoicesDe },
     { .label = "Räumliche Rauschred.", .choices = kNrChoicesDe },
     { .label = "Sony-Formatmenü",      .choices = kNativeMenuChoicesDe },
+    { .label = "HS 4K 25p/30p",        .choices = kNativeMenuChoicesDe },
 };
 
 static const PilotUiLangTexts kVmodeLangs[] = {
-    { .language = "en", .items = kVmodeMenuEn, .item_count = 5u },
-    { .language = "zh", .items = kVmodeMenuZh, .item_count = 5u },
-    { .language = "de", .items = kVmodeMenuDe, .item_count = 5u },
+    { .language = "en", .items = kVmodeMenuEn, .item_count = 6u },
+    { .language = "zh", .items = kVmodeMenuZh, .item_count = 6u },
+    { .language = "de", .items = kVmodeMenuDe, .item_count = 6u },
 };
 
 /* Only the Video Modes worker accesses CP. Off expires on leaving Movie. */
@@ -6105,22 +6186,7 @@ static void *vmode_worker(void *unused) {
     pthread_mutex_unlock(&g_state_lock);
 
     vmod_pb_init(api);
-    install_hs4k_nvram_shield(api);
-    install_hs4k_25p_30p(api);
-    {
-        u64 appfw_boot = pm_find_so_base("appFw.so");
-        if (appfw_boot && __atomic_load_n(&g_hs4k_gates_ok, __ATOMIC_ACQUIRE)) {
-            u32 reg = read_movie_setting(appfw_boot, VMOD_REGION_GETTER_OFF);
-            if (reg == 0u) {
-                unsigned bw = 0u, bsk = 0u;
-                vmod_patch_begin(api);
-                int ok30 = apply_hs4k_30p_menu_slot(api, appfw_boot, VMODE_STOCK, 0, &bw, &bsk);
-                vmod_patch_end();
-                snprintf(line, sizeof(line), "VMOD_HS30P_BOOT ok=%d w=%u sk=%u", ok30, bw, bsk);
-                pm_emit_log(api, line);
-            }
-        }
-    }
+    service_hs4k_unlock(api);
     install_sysmode_hook(api);
     install_seq_0x25_hook(api);
     install_seq_start_rec_hook(api);
@@ -6209,6 +6275,7 @@ static void *vmode_worker(void *unused) {
     u32 last_diag_capture = UINT32_MAX;
     struct vmod_dial_setup dial = {0};
     while (!__atomic_load_n(&g_switch_blocked, __ATOMIC_ACQUIRE)) {
+        service_hs4k_unlock(api);
         service_og2k_100p(api);
         service_og2k_col7(api);
         service_nr(api, 0);
@@ -6495,6 +6562,8 @@ PilotStatus pilot_module_init(const PilotApi *api) {
     g_vmode_options[4].value = cfg.native_menu ? 1 : 0;
     __atomic_store_n(&g_og2k_100p_desired, cfg.og2k_100p, __ATOMIC_RELEASE);
     g_vmode_options[1].value = cfg.og2k_100p;
+    __atomic_store_n(&g_hs4k_desired, cfg.hs_25_30 ? 1 : 0, __ATOMIC_RELEASE);
+    g_vmode_options[5].value = cfg.hs_25_30 ? 1 : 0;
     if (VMOD_STOCK_BOOT_DIAGNOSTIC) {
         char msg[128];
         snprintf(msg, sizeof(msg),

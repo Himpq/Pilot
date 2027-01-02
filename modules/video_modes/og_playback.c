@@ -1,17 +1,31 @@
-/* A6700 In-Camera OpenGate Playback Support (4K/2K Always-On + 50p/60p DMM/Pool Fix)
+/*
+ * SPDX-FileCopyrightText: 2026 Himpq and Pilot contributors
+ * SPDX-License-Identifier: MIT
+ * Pilot: https://github.com/Himpq/Pilot
+ *
+ * 5.76K in-camera playback (routing 5760-wide 10-bit clips via the native 8K
+ * stream-property path) references upstream research by Athiril (FX3 3:2
+ * playback cause), Seibeltron (working FX3 fix), @yanispap
+ * (ArcaneLantern/fx2-open-gate-test#37), Maximapple
+ * (ArcaneLantern/zve10ii-open-gate-test#19), and giovaaaaar
+ * (giovaaaaar/zve10ii-opengate-windows-notes). See NOTICE.md.
+ */
+/* A6700 In-Camera OpenGate Playback Support (2K/3K/4K/5.76K + 50p/60p DMM/Pool Fix)
  *
  * Combines:
- *   1. libmpr.so permanent CompareResolution (0x15E4E4/F4) + XavcsMovieReader >4096px guard.
- *   2. libmpr.so .got.plt hook on MoviePlayer::PbStart (0x2ABA18) & ChangeContents (0x2AA4C8):
- *      - Inspects MP4 stsd + avcC SPS width via Fsys_Open/Read/Seek/Close (<2 KB I/O).
- *      - Rejects >4096px (5.76K/6K) cleanly before Codec::DecOpen (avoids CP lockup).
- *      - Self-heals av-cam.bin & CP DMM 0x369 right before <=4096px playback (standby/wake safe).
+ *   1. libmpr.so permanent CompareResolution (0x15E4E0/F4) allowing 2K/3K/4K/5.76K/6K.
+ *   2. libmpr.so .got.plt hook on MoviePlayer::PbStart (0x2ABA18), ChangeContents (0x2AA4C8),
+ *      and ConvertLibSizeAndFrameRateToMprStreamProperty (0x2AA2E0):
+ *      - Inspects MP4 stsd + avcC SPS width/profile via Fsys_Open/Read/Seek/Close (<2 KB I/O).
+ *      - Allows 10-bit 5760x3840 / 5760x3240 (routed via native 8K stream type 0x3c/0x3b for
+ *        23.976/25/29.97p; 50p/60p stay type 0) and rejects 8-bit/unsupported >4096px clips.
+ *      - Self-heals av-cam.bin & CP DMM 0x369 right before playback (standby/wake safe).
  *   3. av-cam.bin 6-page + data-page patcher (with 2 MB VA alias & AArch64 I-cache sync):
- *      - Unlocks 3840x2560 / 1920x1280 decode & aspect ratio.
+ *      - Unlocks 3840x2560 / 3072x2048 / 1920x1280 decode & aspect ratio.
  *      - Bumps 4 YC pool cutoffs (8,847,361 -> 9,945,089 px) so 3840x2560 routes to
  *        the 15-buffer 0x369 pool instead of the 8-buffer 8K 0x498 pool (which starved at 50p/60p).
  *      - Raises sfmc_dec_output_video underflow tolerance (0 -> 3 VSYNCs).
- *   4. CP DMM div#67 (mem_id 0x369, key 0x04AB) atomic resize:
+ *   4. CP DMM div#67 (mem_id 0x369, key 0x04AB) atomic resize (gated on working CP UIPC write):
  *      - Shrinks 8 -> 7 units per bank FIRST, then expands each unit 12.66 MB -> 14.50 MB
  *        (7 x 14.50 = 101.50 MB <= 102 MB bank, 21 physical buffers for 14.0625 MB 4K OG YC).
  */
@@ -74,6 +88,7 @@ static fsys_seek_fn    g_fsys_seek            = NULL;
 static fsys_close_fn   g_fsys_close           = NULL;
 static int             g_got_installed        = 0;
 static int             g_conv_prop_installed  = 0;
+static int             g_pb_cp_ready          = 0;
 
 static void pb_set_err(char *err, size_t cap, const char *fmt, ...) {
     if (!err || cap == 0u)
@@ -626,6 +641,23 @@ void vmod_pb_trace_tick(const PilotApi *api) {
         dump_cp_kprint(api, "tick", 0, files[stage++]);
 }
 
+static int pb_is_5760_10bit_supported(const struct vmod_mp4_dims *dims) {
+    if (!dims)
+        return 0;
+    u32 max_w = (dims->sps_w > dims->box_w) ? dims->sps_w : dims->box_w;
+    if (max_w != 5760u)
+        return 0;
+    if (dims->box_h != 3840u && dims->box_h != 3240u)
+        return 0;
+    /* HEVC (XAVC HS 4K) is always 10-bit on A6700; H.264 requires High10/High422/High444. */
+    if (dims->codec_fcc == 0x68766331u || dims->codec_fcc == 0x68657631u) /* hvc1 / hev1 */
+        return 1;
+    if (dims->codec_fcc == 0x61766331u || dims->codec_fcc == 0x61766333u) { /* avc1 / avc3 */
+        return dims->avc_profile == 110u || dims->avc_profile == 122u || dims->avc_profile == 244u;
+    }
+    return 0;
+}
+
 static int vmod_pb_dispatch(const char *fn, mpr_pb_fn orig, const void *in_param) {
     __atomic_store_n(&pb_trace_start, 0, __ATOMIC_RELEASE);
     struct vmod_mp4_dims dims;
@@ -640,14 +672,14 @@ static int vmod_pb_dispatch(const char *fn, mpr_pb_fn orig, const void *in_param
     }
 
     u32 max_w = (dims.sps_w > dims.box_w) ? dims.sps_w : dims.box_w;
-    if (max_w > 4096u) {
+    if (max_w > 4096u && !pb_is_5760_10bit_supported(&dims)) {
         if (g_pb_api) {
             char line[224];
-            snprintf(line, sizeof(line), "VMOD_PB_REJECT fn=%s w=%u(box=%u,sps=%u) path=%.96s",
-                     fn, max_w, dims.box_w, dims.sps_w, path ? path : "");
+            snprintf(line, sizeof(line), "VMOD_PB_REJECT fn=%s w=%u(box=%u,sps=%u) h=%u prof=%u path=%.96s",
+                     fn, max_w, dims.box_w, dims.sps_w, dims.box_h, (unsigned)dims.avc_profile, path ? path : "");
             pm_emit_log(g_pb_api, line);
         }
-        const char *msg = "5.76K/6K: Cannot play in-camera (use DaVinci/PC)";
+        const char *msg = "5.76K/6K: Only 10-bit 24/25/30p plays in-camera";
         if (pilot_ui_show_text(msg, 4000u) != PILOT_STATUS_OK)
             pm_toast_show("vmod", 0, 36, 480, 32, msg, 4000u);
         return 2;
@@ -655,7 +687,7 @@ static int vmod_pb_dispatch(const char *fn, mpr_pb_fn orig, const void *in_param
 
     int pb4k_rc = 0, dmm_rc = 0;
     char pb4k_err[32] = {0}, dmm_err[32] = {0};
-    if (g_pb_api) {
+    if (g_pb_api && __atomic_load_n(&g_pb_cp_ready, __ATOMIC_ACQUIRE)) {
         pb4k_rc = vmod_pb_apply_avcam(g_pb_api, 1, pb4k_err, sizeof(pb4k_err));
         dmm_rc  = vmod_pb_apply_dmmyc(g_pb_api, 1, dmm_err, sizeof(dmm_err));
     }
@@ -687,7 +719,11 @@ static int vmod_pb_dispatch(const char *fn, mpr_pb_fn orig, const void *in_param
 }
 
 static u32 hook_conv_prop(void *self, u32 width, u32 height, u32 fps, u32 scan) {
-    u32 eff_w = (width == 3072u && height == 2048u) ? 3840u : width;
+    u32 eff_w = width;
+    if (width == 3072u && height == 2048u)
+        eff_w = 3840u;
+    else if (width == 5760u && (height == 3840u || height == 3240u))
+        eff_w = 7680u; /* Native 8K branch: 0x3c (23.976p) / 0x3b (25p, 29.97p); 50p/60p stay 0. */
     return g_orig_conv_prop ? g_orig_conv_prop(self, eff_w, height, fps, scan) : 0u;
 }
 
@@ -714,24 +750,15 @@ static int patch_got_slot(u64 slot_va, void *new_fn) {
 static u32 pb_uhd_dimensions(u32 unused, u32 height, u32 cls, u32 width) {
     (void)unused;
     (void)cls;
-    return (width == 3840u && height >= 2160u) || (width == 3072u && height == 2048u);
+    return (width == 3840u && height >= 2160u) ||
+           (width == 3072u && height == 2048u) ||
+           (width == 5760u && (height == 3840u || height == 3240u));
 }
 
 static int install_mpr_pb_patches(u64 base, int *got_ok) {
     static const struct { u64 off; u8 len; u8 exp[24]; u8 rep[24]; } mpr_pb[] = {
         /* 2K CompareResolution: h >= 1080 (eq -> hs) */
         {0x15e4f4ULL, 4u, {0xe0,0x17,0x9f,0x1a}, {0xe0,0x37,0x9f,0x1a}},
-        /* Belt-and-suspenders guard XavcsMovieReader (0x0f1a4c -> unused 8K slot 0x0eaee0) */
-        {0x0eaedcULL, 24u,
-         {0x61,0xfb,0xff,0x54, 0x7f,0x40,0x46,0x71, 0x60,0x01,0x00,0x54,
-          0x60,0x0a,0x9f,0x52, 0xa0,0x03,0xa0,0x72, 0x7f,0x00,0x00,0x6b},
-         {0xdb,0xff,0xff,0x17, 0x29,0x38,0x40,0x79, 0x3f,0x05,0x40,0x71,
-          0x09,0x3e,0x03,0x54, 0x40,0x00,0x80,0x52, 0xc0,0x03,0x5f,0xd6}},
-        {0x0eaef4ULL, 16u,
-         {0xe0,0x00,0x00,0x54, 0x80,0x3b,0x9f,0x52, 0xe0,0x02,0xa0,0x72, 0x7f,0x00,0x00,0x6b},
-         {0xe2,0x03,0x00,0x2a, 0x42,0x96,0x03,0x35, 0xd9,0x94,0x03,0x34, 0x85,0x1c,0x00,0x14}},
-        {0x0f1a4cULL, 4u, {0x17,0xff,0xff,0x97}, {0x25,0xe5,0xff,0x97}},
-        {0x0f210cULL, 4u, {0xe2,0x03,0x00,0x2a}, {0x7a,0xe3,0xff,0x17}},
     };
 
     /* Tail branch to the resident playback module, keeping the caller's LR. */
@@ -872,14 +899,26 @@ void vmod_pb_init(const PilotApi *api) {
         return;
     g_pb_api = api;
 
+    /* Probe/apply CP DMM 0x369 FIRST. On cameras without working UIPC V4 CP writes,
+     * patching av-cam.bin or invoking UIPC synchronously inside PbStart leaves a
+     * half-patched playback pipeline and can reboot on normal video playback (issue #105). */
+    char av_err[48] = {0}, yc_err[48] = {0};
+    int yc_rc = vmod_pb_apply_dmmyc(api, 1, yc_err, sizeof(yc_err));
+    if (yc_rc != 0) {
+        __atomic_store_n(&g_pb_cp_ready, 0, __ATOMIC_RELEASE);
+        char line[160];
+        snprintf(line, sizeof(line), "VMOD_PB_SKIP reason=NO_CP_WRITE dmmyc=%s", yc_err);
+        pm_emit_log(api, line);
+        return;
+    }
+    __atomic_store_n(&g_pb_cp_ready, 1, __ATOMIC_RELEASE);
+
     int mpr_ok = 0, got_ok = 0;
     u64 mpr = pm_find_so_base("libmpr.so");
     if (mpr)
         mpr_ok = install_mpr_pb_patches(mpr, &got_ok);
 
-    char av_err[48] = {0}, yc_err[48] = {0};
     int av_rc = vmod_pb_apply_avcam(api, 1, av_err, sizeof(av_err));
-    int yc_rc = vmod_pb_apply_dmmyc(api, 1, yc_err, sizeof(yc_err));
     int cp3k_ok = pb_apply_cp_3k_index(api);
 
     char line[224];
@@ -893,7 +932,7 @@ void vmod_pb_init(const PilotApi *api) {
 }
 
 void vmod_pb_reapply(const PilotApi *api, const char *tag) {
-    if (!api)
+    if (!api || !__atomic_load_n(&g_pb_cp_ready, __ATOMIC_ACQUIRE))
         return;
     const char *t = tag ? tag : "wake";
     char av_err[48] = {0}, yc_err[48] = {0};
