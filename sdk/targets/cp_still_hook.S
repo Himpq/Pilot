@@ -54,6 +54,31 @@
  *     +0x3c: pad
  */
 
+/* Target-specific ImageParam_Capture offsets and stock_encoder Thumb VA.
+ * Defaults match Sony ILCE-6700 FW 2.00 so assembling without --defsym produces
+ * the exact a6700_fw200 blob; other targets pass overrides via gen_still_hook_blob.py. */
+.ifndef STOCK_ENCODER
+.set STOCK_ENCODER, 0x00481aa9
+.endif
+.ifndef OFF_PLANNED
+.set OFF_PLANNED, 0x5c10
+.endif
+.ifndef OFF_SEQ_ID
+.set OFF_SEQ_ID, 0x5c0c
+.endif
+.ifndef OFF_FRAME_IDX
+.set OFF_FRAME_IDX, 0x210
+.endif
+.ifndef OFF_SUB_TYPE
+.set OFF_SUB_TYPE, 0x218
+.endif
+.ifndef OFF_YC_HANDLE
+.set OFF_YC_HANDLE, 0x5b04
+.endif
+.ifndef OFF_DESC
+.set OFF_DESC, 0x5f88
+.endif
+
 .global pilot_still_hook_entry
 .thumb_func
 pilot_still_hook_entry:
@@ -82,7 +107,7 @@ pilot_still_hook_entry:
 
     /* Fast bypass #2: planned_bitmap */
     ldr r6, [r5, #0x04]          /* planned_bitmap */
-    movw r2, #0x5c10
+    movw r2, #OFF_PLANNED
     ldr r0, [r4, r2]             /* r0 = planned */
     tst r6, #1                   /* bit 0 = wildcard (any planned) */
     bne 1f
@@ -113,23 +138,23 @@ pilot_still_hook_entry:
     str r3, [r5, #0x18]          /* enc_kind */
     str r4, [r5, #0x30]          /* param_ptr */
 
-    movw r2, #0x5c0c
+    movw r2, #OFF_SEQ_ID
     ldr r0, [r4, r2]
     str r0, [r5, #0x08]          /* seq_id */
 
-    ldr.w r0, [r4, #0x210]
+    ldr.w r0, [r4, #OFF_FRAME_IDX]
     str r0, [r5, #0x0c]          /* frame_idx */
 
-    ldr.w r0, [r4, #0x218]
+    ldr.w r0, [r4, #OFF_SUB_TYPE]
     str r0, [r5, #0x14]          /* sub_type */
 
-    /* yc_handle = r4[0x5b04 + enc_kind * 8] */
-    movw r2, #0x5b04
+    /* yc_handle = r4[OFF_YC_HANDLE + enc_kind * 8] */
+    movw r2, #OFF_YC_HANDLE
     add.w r2, r2, r3, lsl #3
     ldr r0, [r4, r2]
     str r0, [r5, #0x1c]          /* yc_handle */
 
-    movw r2, #0x5f88
+    movw r2, #OFF_DESC
     ldr r0, [r4, r2]
     str r0, [r5, #0x20]          /* desc_5f88 */
 
@@ -188,4 +213,4 @@ pilot_still_hook_entry:
 .balign 4
 .global pilot_still_state_addr
 pilot_still_state_addr: .word 0x00000000
-stock_encoder:          .word 0x00481aa9
+stock_encoder:          .word STOCK_ENCODER

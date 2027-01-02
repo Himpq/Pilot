@@ -1,0 +1,68 @@
+{
+  "attribution": {"copyright": "2026 Himpq and Pilot contributors", "license": "GPL-3.0-only", "project": "https://github.com/Himpq/Pilot", "research": "Sony_Cam_Compare project: cave ranges byte-verified zero on ILCE-7CM2 2.01 (stock image + live SDB reads, see work/creative_look/a7c2-cp-cave-scan-2026-12-31.md); UIPC addresses from Pilot targets/a7c2 (patch/pilot_cp_mem.c A7C2 block and targets/a7c2/patch.json receiver-hook)"},
+  "schema": "pilot.cp-target.v1",
+  "target_id": "a7c2_fw201",
+  "model": "Sony ILCE-7CM2 (A7C II)",
+  "firmware": "2.01",
+  "cp_image_sha256": "f5a477588698ef965748903b8959a39ce4f59ffd4aee4d4234ef1670f56a1428",
+  "cp_base_va": "0x00108000",
+  "uipc_v4": {
+    "hook_site_va": "0x004B3B0A",
+    "handler_va": "0x00C63EA4",
+    "status_slot_va": "0x00C64230",
+    "scratch_va": "0x00C64250",
+    "scratch_size": 64,
+    "trigger_site_va": "0x004B3B32",
+    "trigger_orig_hex": "2ef112ea",
+    "trigger_callee_va": "0x005E1F58",
+    "trigger_callee_is_thumb": false,
+    "trigger_resume_va": "0x004B3B36",
+    "note": "hook_site_va is the flash-installed CP receiver branch into the Pilot UIPC v4 handler (targets/a7c2/patch.json a7c2-cp-uipc-v4; stock bytes 30 78 18 b1 at 0x3ABB0A + cp_base_va). trigger_site_va is the receiver's original BLX site, only consumed by the disabled rodata-unlock helper."
+  },
+  "rodata_unlock": {
+    "enabled": false,
+    "stub_va": "0x00C64250",
+    "l1_start_va": "0x00000000",
+    "l1_count": 0,
+    "clear_mask": "0x00000000",
+    "note": "Disabled on A7C II: CP MMU L1 base is 0x01B88000 (16KB-aligned, from *(0x108F1C) set by the boot prefix TTBR0 write). L1[13..15] covering 0x00D00000..0x00FFFFFF are ALREADY 0x00D18C0E/0x00E18C0E/0x00F18C0E (bit4 XN=0), and the 0xC segment L2 table 0x01B8C400 uses small-page descriptors 0x00Cxx63E (bit0 XN=0) - i.e. A7C II rodata is natively executable, unlike a6700 which needs the unlock stub."
+  },
+  "code_caves": [
+    {
+      "name": "cp_text_tail_gap",
+      "start_va": "0x00C2F3E0",
+      "end_va": "0x00C30000",
+      "requires_rodata_unlock": false,
+      "note": "Inter-segment gap after .text, 3104 B. 0xC2F3E0..0xC2F490 (176 B) audited: zero aligned-u32 pointers, zero movw/movt pairs, zero 16-bit ADR refs; live SDB read confirms all-zero. Excludes Pilot UIPC handler block 0x00C63EA4..0x00C64250 far above."
+    },
+    {
+      "name": "rodata_zero_a_exec",
+      "start_va": "0x00CFA7B0",
+      "end_va": "0x00CFDC50",
+      "requires_rodata_unlock": false,
+      "note": "13472 B zero-reference .rodata zero run; L2 small pages 0x01B8C4C0+ descriptors 0x00CFA63E..0x00CFF63E confirm XN=0 (natively executable). Previously the fixed six-table home 0xCFA800 for pilot_creative_look <=0.4.8; days of live runs with zero firmware interference."
+    }
+  ],
+  "state_caves": [
+    {
+      "name": "bss_rw_01268c00",
+      "start_va": "0x01268C00",
+      "end_va": "0x01269000",
+      "note": "1024 B CPU-writable .bss page (AP=001, XN=1); live SDB scan shows only 3 non-zero bytes and 0 stock u32 literal refs to 0x01268C00."
+    },
+    {
+      "name": "rw_diag_page",
+      "start_va": "0x01268B40",
+      "end_va": "0x01268B80",
+      "note": "64 B CPU-writable .bss page (screen_color legacy state page occupies 0x1268AE0..0x1268B20; zero aligned-u32 refs here); required for CP-CPU-written diagnostic counters which cannot live in rodata."
+    }
+  ],
+  "rodata_table_caves": [
+    {
+      "name": "rodata_zero_b",
+      "start_va": "0x00D00E20",
+      "end_va": "0x00D08320",
+      "note": "Read-only .rodata table/curve pool (AP=111 RO on live CP MMU; NOT writable by CP CPU STR). Keep separate from state_caves."
+    }
+  ]
+}

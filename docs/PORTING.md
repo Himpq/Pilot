@@ -20,7 +20,7 @@ In addition, standalone modules that hook menu tables directly (for example [`mo
 | Camera | Firmware | Layer 1 (`targets/` & `models.json`) | Layer 2 (`sdk/targets/` & `sdk/cp_targets/`) | Notes |
 |---|---|---|---|---|
 | **Sony α6700** (`ILCE-6700`) | `2.00` | Verified (`targets/a6700/`) | Ready (`a6700_fw200.json`) | Baseline camera; all official modules supported |
-| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Merged (`targets/a7c2/patch.json`, `targets/a7c2/cp/uipc_v4/`) | Pending | Supports both `stock` and `fl23` source profiles (`patch/on_camera_profiles.py`); community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) listed in `community.json` |
+| **Sony α7C II** (`ILCE-7CM2`) | `2.01` | Merged (`targets/a7c2/patch.json`, `targets/a7c2/cp/uipc_v4/`) | Ready offline (`a7c2_fw201.json` incl. `pm` / `dmm` / `media_db` / `state` / `nvram` groups and CP target, pending on-camera validation) | Supports both `stock` and `fl23` source profiles (`patch/on_camera_profiles.py`); community port [`Pilot-a7c2`](https://github.com/UzLung1435/Pilot-a7c2) listed in `community.json`; SDK target selectable with `-DPILOT_TARGET_A7C2_FW201=1` (requires Pilot CP UIPC v4 installed for `cpmem` / still hook) |
 | **Sony FX30** (`ILME-FX30`) | `6.01` | Merged (`targets/fx30/`, `pilot_fx30.so`) | Pending | `menu_ui` ported (`modules/menu_ui/targets/fx30.h`); `cp_flash.py` supports FX30 6.01 |
 
 ## 3. Porting Layer 1: Model Identity & AP/CP Boot
@@ -69,12 +69,18 @@ Follow [`sdk/targets/a6700_fw200.json`](../sdk/targets/a6700_fw200.json) (`schem
 - `target_id` (e.g. `fx30_fw601`), `macro_name` (`PILOT_TARGET_FX30_FW601`), `model`, `firmware`.
 - `ap_appfw.pm`: `suspend_bl_off` / `resume_bl_off` + original instructions/targets + `engine_state_off` / `engine_mgr_ptr_off` (required by `pilot_pm_hook.h`).
 - `cp_still_sites`, `ap_appfw.dmm`, and `ap_appfw.media_db` (required by `pilot_general_hook.h` / `pilot_media_db.h`).
+- `ap_appfw.state` (optional): shooting/AF/movie-rec/playback state globals used by `pilot_appfw_state.h` (`pilot_target_select.h` consumers that do not include `pilot_appfw_state.h` work without it). Omit unverified offsets rather than guessing.
 
-Regenerate `sdk/pilot_target_<id>.h` and `sdk/pilot_target_select.h`:
+`gen_target.py` emits `sdk/targets/pilot_target_<id>.h`, which includes `pilot_general_hook_blob_<id>.h` and `../cp_targets/cp_target_<id>.h`. Generate the per-target still-hook blob first if `ImageParam_Capture` offsets or `stock_encoder` differ from A6700 (pass the verified `r4` struct offsets and Thumb `stock_encoder` VA; `cp_still_hook.S` defaults keep A6700 unchanged):
 
 ```sh
+python3 sdk/targets/gen_still_hook_blob.py --target <id> \
+    --stock-encoder 0x... --yc-handle-off 0x... --seq-id-off 0x... \
+    --planned-off 0x... --frame-idx-off 0x... --sub-type-off 0x... --desc-off 0x...
 python sdk/targets/gen_target.py
 ```
+
+This regenerates `sdk/targets/pilot_target_<id>.h` and `sdk/pilot_target_select.h`.
 
 ### CP Memory Cave Target (`sdk/cp_targets/<model>_fw<ver>.json`)
 
@@ -84,11 +90,13 @@ Follow [`sdk/cp_targets/a6700_fw200.json`](../sdk/cp_targets/a6700_fw200.json) (
 - `rodata_unlock`: L1 descriptor range if any code caves sit in `.rodata` (`XN=1`).
 - `code_caves` and `state_caves`: audited unused `.text` / `.rodata` / `.bss` spans.
 
-Generate `sdk/cp_target_<id>.h`:
+Generate `sdk/cp_targets/cp_target_<id>.h`:
 
 ```sh
-python sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_target_<id>.h
+python sdk/cp_targets/gen_cp_target.py sdk/cp_targets/<id>.json sdk/cp_targets/cp_target_<id>.h
 ```
+
+Run host offline checks (for example `sdk/tests/test_target_a7c2_fw201.c` with `-DPILOT_MODEL_A7C2=1 -DPILOT_TARGET_A7C2_FW201=1`) before on-camera testing.
 
 ## 5. Module Compatibility Declarations (`module.json` & `build.sh`)
 
