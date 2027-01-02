@@ -481,6 +481,7 @@ def cmd_mod_call(args):
     arg_str = " ".join(args.arg).strip()
     line = f"MOD CALL {args.name}" + (f" {arg_str}" if arg_str else "") + "\n"
     with connect(args.host, args.port, args.token) as s:
+        s.settimeout(args.timeout)
         s.sendall(line.encode("utf-8"))
         _recv_ok_body(s)
 
@@ -499,6 +500,7 @@ def cmd_runso(args):
     arg_str = " ".join(args.arg).strip()
     hdr = f"RUNSO {size}" + (f" {arg_str}" if arg_str else "") + "\n"
     with connect(args.host, args.port, args.token) as s:
+        s.settimeout(args.timeout)
         _send_so_payload(s, args.local, hdr)
 
 
@@ -597,6 +599,7 @@ def main():
     mod_load.set_defaults(func=cmd_mod_load)
 
     mod_call = mod_sub.add_parser("call", help="call sdb_mod_call on a loaded module")
+    mod_call.add_argument("--timeout", type=int, default=15, help="Module socket timeout in seconds (default 15)")
     mod_call.add_argument("name", help="module slot name")
     mod_call.add_argument("arg", nargs=argparse.REMAINDER, help="optional call argument")
     mod_call.set_defaults(func=cmd_mod_call)
@@ -606,6 +609,7 @@ def main():
     mod_unload.set_defaults(func=cmd_mod_unload)
 
     sp_runso = sub.add_parser("runso", help="one-shot upload, execute sdb_probe_main, and dlclose")
+    sp_runso.add_argument("--timeout", type=int, default=15, help="Probe socket timeout in seconds (default 15)")
     sp_runso.add_argument("local", help="local .so file path")
     sp_runso.add_argument("arg", nargs=argparse.REMAINDER, help="optional probe argument")
     sp_runso.set_defaults(func=cmd_runso)

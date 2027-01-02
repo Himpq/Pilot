@@ -78,10 +78,11 @@ static char g_country[8] = "CN";
 static int g_allow_shell = 0;
 static int g_allow_exec = 0;
 static int g_allow_reboot = 0;
-static int g_reboot_explicit = 0;
 static int g_fs_all = 0;
 /* 0=default, 1=force wifi.conf, 2=system Wi-Fi only */
 static int g_wifi_mode = 0;
+static pthread_mutex_t g_wifi_config_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SDB_OPTION_COUNT 6
 static int g_conf_loaded = 0;
 static int g_conf_ready = 0;
 static const PilotApi *g_api = NULL;
@@ -89,7 +90,7 @@ static void sdb_do_reboot(void);
 static void sdb_request_restart(void);
 static volatile int g_restart_in_progress = 0;
 
-static PilotUiOption g_sdb_options[6];
+static PilotUiOption g_sdb_options[SDB_OPTION_COUNT];
 static const char *const k_wifi_mode_choices[] = {
     "Default", "Force wifi.conf", "System Wi-Fi only"
 };
@@ -113,22 +114,24 @@ static const PilotUiOptionText k_sdb_option_text_zh[] = {
     {"重启相机", NULL, "立即重启", NULL, 0},
 };
 static const PilotUiLangTexts k_sdb_langs[] = {
-    {"en", k_sdb_option_text_en, 6},
-    {"zh", k_sdb_option_text_zh, 6},
+    {"en", k_sdb_option_text_en, SDB_OPTION_COUNT},
+    {"zh", k_sdb_option_text_zh, SDB_OPTION_COUNT},
 };
 
 static void sdb_save_config(void)
 {
     if (!g_api || !g_api->file || !PM_FILE_HAS(g_api->file, write_bytes))
         return;
-    char text[512];
+    pthread_mutex_lock(&g_wifi_config_lock);
+    char text[640];
     int n = snprintf(text, sizeof(text),
                      "ssid=%s\npsk=%s\ntoken=%s\ncountry=%s\n"
                      "allow_shell=%d\nallow_exec=%d\nallow_reboot=%d\n"
                      "fs_scope=%s\nwifi_mode=%d\n",
                      g_ssid, g_psk, g_token, g_country,
                      g_allow_shell, g_allow_exec, g_allow_reboot,
-                     g_fs_all ? "all" : "pilot", g_wifi_mode);
+                     g_fs_all ? "all" : "pilot", __atomic_load_n(&g_wifi_mode, __ATOMIC_ACQUIRE));
+    pthread_mutex_unlock(&g_wifi_config_lock);
     if (n <= 0 || (size_t)n >= sizeof(text))
         return;
     (void)g_api->file->write_bytes(g_api->file, "wifi.conf", text, (size_t)n);
@@ -146,7 +149,7 @@ static void sdb_option_changed(PilotUiOption *option, void *user)
     } else if (option == &g_sdb_options[2]) {
         g_allow_reboot = option->value ? 1 : 0;
     } else if (option == &g_sdb_options[3]) {
-        g_wifi_mode = option->value;
+        __atomic_store_n(&g_wifi_mode, option->value, __ATOMIC_RELEASE);
     } else if (option == &g_sdb_options[4]) {
         sdb_request_restart();
         return;
@@ -173,7 +176,7 @@ static void sdb_register_ui_options(void)
         .value = g_allow_reboot, .on_change = sdb_option_changed};
     g_sdb_options[3] = (PilotUiOption){
         .label = "WiFi Configuration", .kind = PILOT_UI_OPT_ENUM,
-        .value = g_wifi_mode, .choices = k_wifi_mode_choices,
+        .value = __atomic_load_n(&g_wifi_mode, __ATOMIC_ACQUIRE), .choices = k_wifi_mode_choices,
         .choice_count = 3, .on_change = sdb_option_changed};
     g_sdb_options[4] = (PilotUiOption){
         .label = "Restart SDB", .kind = PILOT_UI_OPT_ACTION,
@@ -183,7 +186,7 @@ static void sdb_register_ui_options(void)
         .action_text = "Restart now", .on_change = sdb_option_changed};
     PilotUiMenuSpec spec = {
         .struct_size = sizeof(spec), .options = g_sdb_options,
-        .option_count = 6, .langs = k_sdb_langs, .lang_count = 2};
+        .option_count = SDB_OPTION_COUNT, .langs = k_sdb_langs, .lang_count = 2};
     (void)pilot_ui_register_menu("pilot_sdb.so", &spec);
 }
 
@@ -204,11 +207,23 @@ static int valid_sdb_token(const char *token)
     return has_nonspace;
 }
 
-/* Read once under the init mutex, before any network worker can observe it. */
-static int load_wifi_conf(const PilotFileApi *file)
+struct sdb_config {
+    char ssid[sizeof(g_ssid)];
+    char psk[sizeof(g_psk)];
+    char token[sizeof(g_token)];
+    char country[sizeof(g_country)];
+    int allow_shell;
+    int allow_exec;
+    int allow_reboot;
+    int fs_all;
+    int wifi_mode;
+};
+
+/* Parse into a private snapshot. USB disconnect only reapplies networking,
+ * never authentication or permissions on an already running listener. */
+static int read_sdb_config(const PilotFileApi *file, struct sdb_config *cfg)
 {
-    if (g_conf_loaded) return g_conf_ready;
-    g_conf_loaded = 1;
+    *cfg = (struct sdb_config){.country = "CN"};
     char buf[1024] = "";
     size_t length = 0;
     /* A C-string reader cannot report a NUL hidden inside the file. */
@@ -217,42 +232,72 @@ static int load_wifi_conf(const PilotFileApi *file)
         length >= sizeof(buf) || memchr(buf, '\0', length))
         return 0;
     buf[length] = '\0';
+    int reboot_explicit = 0;
     const char *token = NULL;
     char *cursor = NULL;
     for (char *line = strtok_r(buf, "\r\n", &cursor); line; line = strtok_r(NULL, "\r\n", &cursor)) {
         if (strncmp(line, "ssid=", 5) == 0) {
-            snprintf(g_ssid, sizeof(g_ssid), "%s", line + 5);
+            snprintf(cfg->ssid, sizeof(cfg->ssid), "%s", line + 5);
         } else if (strncmp(line, "psk=", 4) == 0) {
-            snprintf(g_psk, sizeof(g_psk), "%s", line + 4);
+            snprintf(cfg->psk, sizeof(cfg->psk), "%s", line + 4);
         } else if (strncmp(line, "token=", 6) == 0) {
             if (token || !valid_sdb_token(line + 6)) return 0;
             token = line + 6;
         } else if (strncmp(line, "country=", 8) == 0 &&
                    pilot_wifi_is_country_code(line + 8)) {
-            snprintf(g_country, sizeof(g_country), "%s", line + 8);
+            snprintf(cfg->country, sizeof(cfg->country), "%s", line + 8);
         } else if (strncmp(line, "allow_shell=", 12) == 0) {
-            g_allow_shell = parse_bool_val(line + 12);
+            cfg->allow_shell = parse_bool_val(line + 12);
         } else if (strncmp(line, "allow_exec=", 11) == 0) {
-            g_allow_exec = parse_bool_val(line + 11);
+            cfg->allow_exec = parse_bool_val(line + 11);
         } else if (strncmp(line, "allow_reboot=", 13) == 0) {
-            g_allow_reboot = parse_bool_val(line + 13);
-            g_reboot_explicit = 1;
+            cfg->allow_reboot = parse_bool_val(line + 13);
+            reboot_explicit = 1;
         } else if (strncmp(line, "fs_scope=", 9) == 0) {
-            g_fs_all = (strcmp(line + 9, "all") == 0);
+            cfg->fs_all = (strcmp(line + 9, "all") == 0);
         } else if (strncmp(line, "wifi_mode=", 10) == 0) {
             int mode = atoi(line + 10);
             if (mode >= 0 && mode <= 2)
-                g_wifi_mode = mode;
+                cfg->wifi_mode = mode;
         }
     }
-    if (!g_reboot_explicit) {
-        g_allow_reboot = g_allow_exec;
+    if (!reboot_explicit) {
+        cfg->allow_reboot = cfg->allow_exec;
     }
     if (!token)
         return 0;
-    memcpy(g_token, token, strlen(token) + 1);
+    memcpy(cfg->token, token, strlen(token) + 1);
+    return 1;
+}
+
+static void sdb_apply_wifi_config(const struct sdb_config *cfg)
+{
+    memcpy(g_ssid, cfg->ssid, sizeof(g_ssid));
+    memcpy(g_psk, cfg->psk, sizeof(g_psk));
+    memcpy(g_country, cfg->country, sizeof(g_country));
+    __atomic_store_n(&g_wifi_mode, cfg->wifi_mode, __ATOMIC_RELEASE);
+}
+
+/* Apply a complete snapshot only before starting workers. */
+static int reload_sdb_config(const PilotFileApi *file)
+{
+    struct sdb_config cfg;
+    if (!file || !read_sdb_config(file, &cfg)) return 0;
+    sdb_apply_wifi_config(&cfg);
+    memcpy(g_token, cfg.token, sizeof(g_token));
+    g_allow_shell = cfg.allow_shell;
+    g_allow_exec = cfg.allow_exec;
+    g_allow_reboot = cfg.allow_reboot;
+    g_fs_all = cfg.fs_all;
     g_conf_ready = 1;
     return 1;
+}
+
+static int load_wifi_conf(const PilotFileApi *file)
+{
+    if (g_conf_loaded) return g_conf_ready;
+    g_conf_loaded = 1;
+    return reload_sdb_config(file);
 }
 
 #define FSYS_OPEN_READ 1
@@ -886,10 +931,8 @@ static void sdb_reset_wifi_timers(int reset_bringup)
 
 static int wlan_has_ipv4(const char *address)
 {
-    return address && address[0] &&
-           strstr(address, " no IPv4") == NULL &&
-           strstr(address, " absent") == NULL &&
-           strstr(address, " down") == NULL;
+    struct in_addr ip;
+    return address && inet_pton(AF_INET, address, &ip) == 1;
 }
 
 static void sdb_on_suspend(void)
@@ -925,13 +968,14 @@ static void bring_up_wifi(void)
     if (!g_conf_ready || !g_token[0]) return;
     char address[64];
     wlan_address(address, sizeof(address));
-    if (g_wifi_mode != 1 && wlan_has_ipv4(address)) {
+    int mode = __atomic_load_n(&g_wifi_mode, __ATOMIC_ACQUIRE);
+    if (mode != 1 && wlan_has_ipv4(address)) {
         __atomic_store_n(&g_system_wifi, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&g_wifi_started, 1, __ATOMIC_RELEASE);
         sdb_logf("SDB_WIFI_SYSTEM ip=%s", address);
         return;
     }
-    if (g_wifi_mode == 2) {
+    if (mode == 2) {
         sdb_logf("SDB_WIFI_SYSTEM_ONLY no IPv4");
         return;
     }
@@ -996,10 +1040,20 @@ static int sdb_service_stopping(void)
     return __atomic_load_n(&g_service_stop, __ATOMIC_ACQUIRE) != 0;
 }
 
+#ifdef PILOT_SDB_USB
+#include "usb/usb_transport.h"
+#endif
+
 /* Stay responsive to the restart action while sleeping between polls. */
 static void sdb_service_sleep_ms(int ms)
 {
+#ifdef PILOT_SDB_USB
+    int linked = usb_link_up();
+#endif
     while (ms > 0 && !sdb_service_stopping()) {
+#ifdef PILOT_SDB_USB
+        if (usb_link_up() != linked) return;
+#endif
         int chunk = ms > 100 ? 100 : ms;
         usleep((useconds_t)chunk * 1000u);
         ms -= chunk;
@@ -1104,7 +1158,12 @@ static void *monitor(void *arg)
 {
     (void)arg;
     if (!g_conf_ready || !g_token[0]) return NULL;
-    sdb_service_sleep_ms(5000);
+#ifdef PILOT_SDB_USB
+    struct usb_wifi_pause pause = {0};
+    int wifi_allowed = 1;
+    if (!usb_link_up())
+#endif
+        sdb_service_sleep_ms(5000);
     char previous[128] = "", text[128];
     for (;;) {
         if (sdb_service_stopping()) break;
@@ -1118,13 +1177,41 @@ static void *monitor(void *arg)
             if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE))
                 continue;
         }
+#ifdef PILOT_SDB_USB
+        if (usb_link_up()) {
+            if (!pause.paused) usb_pause_wifi(&pause);
+            snprintf(text, sizeof(text), "USB " USB_SDB_ENDPOINT " [LOCK]");
+        } else {
+            if (pause.paused)
+                wifi_allowed = usb_resume_wifi(&pause, g_api ? g_api->file : NULL);
+            if (usb_link_up() || sdb_service_stopping()) continue;
+            if (!wifi_allowed) {
+                snprintf(text, sizeof(text), "%s", "Wi-Fi paused");
+            } else if (__atomic_load_n(&g_system_wifi, __ATOMIC_ACQUIRE) ||
+                       __atomic_load_n(&g_wifi_mode, __ATOMIC_ACQUIRE) == 2) {
+                char address[64];
+                wlan_address(address, sizeof(address));
+                snprintf(text, sizeof(text), "System Wi-Fi %.40s [LOCK]", address);
+            } else {
+                describe(text, sizeof(text));
+            }
+        }
+#else
         describe(text, sizeof(text));
+#endif
         if (strcmp(previous, text) != 0 &&
             pilot_ui_set_module_desc("pilot_sdb.so", text) == PILOT_STATUS_OK) {
             snprintf(previous, sizeof(previous), "%s", text);
         }
+#ifdef PILOT_SDB_USB
+        if (pause.paused != usb_link_up()) continue;
+#endif
         sdb_service_sleep_ms(3000);
     }
+#ifdef PILOT_SDB_USB
+    if (pause.restore_system && !__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE))
+        (void)pilot_wifi_set_iface_up(DEVICE, 1);
+#endif
     return NULL;
 }
 
@@ -2209,8 +2296,14 @@ static void *sdb_discover_server(void *arg)
         if (strncmp(buf, "SDB_DISCOVER", 12) != 0) continue;
 
         char ip[64];
-        wlan_address(ip, sizeof(ip));
+#ifdef PILOT_SDB_USB
+        if (usb_link_up())
+            snprintf(ip, sizeof(ip), "%s", USB_SDB_IP);
+        else
+#endif
+            wlan_address(ip, sizeof(ip));
         char reply[512];
+        pthread_mutex_lock(&g_wifi_config_lock);
         int rn = snprintf(reply, sizeof(reply),
                           "{\"proto\":1,\"port\":%d,\"ip\":\"%s\",\"ssid\":\"%s\","
                           "\"auth\":%d,\"shell\":%d,\"exec\":%d,\"reboot\":%d,"
@@ -2219,6 +2312,7 @@ static void *sdb_discover_server(void *arg)
                           g_allow_shell ? 1 : 0, g_allow_exec ? 1 : 0,
                           g_allow_reboot ? 1 : 0,
                           g_fs_all ? "all" : "pilot", SDB_MODEL_ID);
+        pthread_mutex_unlock(&g_wifi_config_lock);
         if (rn > 0) {
             sendto(srv, reply, (size_t)rn, 0, (struct sockaddr *)&peer, plen);
         }
@@ -2266,6 +2360,9 @@ static void *sdb_server(void *arg)
     if (!g_conf_ready || !g_token[0]) return NULL;
     init_fsys((const PilotApi *)arg);
     int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#ifdef PILOT_SDB_USB
+    struct usb_session usb = {0};
+#endif
     if (srv < 0) return NULL;
     int yes = 1;
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
@@ -2279,12 +2376,18 @@ static void *sdb_server(void *arg)
         close(srv);
         return NULL;
     }
+#ifdef PILOT_SDB_USB
+    __atomic_store_n(&g_usb_listener_ready, 1, __ATOMIC_RELEASE);
+#endif
     /* Non-blocking accept avoids a join race if a connection disappears
      * between poll() and accept() while a restart is pending. */
     int flags = fcntl(srv, F_GETFL, 0);
     if (flags >= 0)
         (void)fcntl(srv, F_SETFL, flags | O_NONBLOCK);
     while (!sdb_service_stopping()) {
+#ifdef PILOT_SDB_USB
+        usb_listener_poll(&usb);
+#endif
         struct pollfd pfd = {.fd = srv, .events = POLLIN};
         int ready = poll(&pfd, 1, 200);
         if (ready < 0) {
@@ -2348,6 +2451,9 @@ static void *sdb_server(void *arg)
         }
     }
     close(srv);
+#ifdef PILOT_SDB_USB
+    usb_listener_stop(&usb);
+#endif
     return NULL;
 }
 
@@ -2355,21 +2461,29 @@ static int sdb_start_services(const PilotApi *api)
 {
     unsigned mask = 0u;
     __atomic_store_n(&g_service_stop, 0, __ATOMIC_RELEASE);
+    const unsigned required = 7u;
     if (pthread_create(&g_monitor_thread, NULL, monitor, (void *)api) == 0)
         mask |= 1u;
     if (pthread_create(&g_tcp_thread, NULL, sdb_server, (void *)api) == 0)
         mask |= 2u;
     if (pthread_create(&g_discover_thread, NULL, sdb_discover_server, (void *)api) == 0)
         mask |= 4u;
-    if (mask != 7u) {
+    if (mask != required) {
         __atomic_store_n(&g_service_stop, 1, __ATOMIC_RELEASE);
         if (mask & 1u) pthread_join(g_monitor_thread, NULL);
         if (mask & 2u) pthread_join(g_tcp_thread, NULL);
         if (mask & 4u) pthread_join(g_discover_thread, NULL);
         mask = 0u;
     }
+#ifdef PILOT_SDB_USB
+    if (mask == required && !usb_app) {
+        uintptr_t base = 0;
+        dl_iterate_phdr(usb_find_app, &base);
+        sdb_logf("SDB_USB menu=%d", usb_menu_install(api, base));
+    }
+#endif
     g_service_thread_mask = mask;
-    return mask == 7u;
+    return mask == required;
 }
 
 static void sdb_join_services(void)
@@ -2386,69 +2500,6 @@ static void sdb_stop_services(void)
     __atomic_store_n(&g_service_stop, 1, __ATOMIC_RELEASE);
     sdb_disconnect_clients();
     sdb_join_services();
-}
-
-struct sdb_config_backup {
-    char ssid[sizeof(g_ssid)];
-    char psk[sizeof(g_psk)];
-    char token[sizeof(g_token)];
-    char country[sizeof(g_country)];
-    int allow_shell;
-    int allow_exec;
-    int allow_reboot;
-    int reboot_explicit;
-    int fs_all;
-    int wifi_mode;
-    int conf_loaded;
-    int conf_ready;
-};
-
-static void sdb_config_backup_save(struct sdb_config_backup *b)
-{
-    memcpy(b->ssid, g_ssid, sizeof(b->ssid));
-    memcpy(b->psk, g_psk, sizeof(b->psk));
-    memcpy(b->token, g_token, sizeof(b->token));
-    memcpy(b->country, g_country, sizeof(b->country));
-    b->allow_shell = g_allow_shell;
-    b->allow_exec = g_allow_exec;
-    b->allow_reboot = g_allow_reboot;
-    b->reboot_explicit = g_reboot_explicit;
-    b->fs_all = g_fs_all;
-    b->wifi_mode = g_wifi_mode;
-    b->conf_loaded = g_conf_loaded;
-    b->conf_ready = g_conf_ready;
-}
-
-static void sdb_config_backup_restore(const struct sdb_config_backup *b)
-{
-    memcpy(g_ssid, b->ssid, sizeof(g_ssid));
-    memcpy(g_psk, b->psk, sizeof(g_psk));
-    memcpy(g_token, b->token, sizeof(g_token));
-    memcpy(g_country, b->country, sizeof(g_country));
-    g_allow_shell = b->allow_shell;
-    g_allow_exec = b->allow_exec;
-    g_allow_reboot = b->allow_reboot;
-    g_reboot_explicit = b->reboot_explicit;
-    g_fs_all = b->fs_all;
-    g_wifi_mode = b->wifi_mode;
-    g_conf_loaded = b->conf_loaded;
-    g_conf_ready = b->conf_ready;
-}
-
-static void sdb_config_clear(void)
-{
-    g_ssid[0] = '\0';
-    g_psk[0] = '\0';
-    g_token[0] = '\0';
-    snprintf(g_country, sizeof(g_country), "CN");
-    g_allow_shell = 0;
-    g_allow_exec = 0;
-    g_allow_reboot = 0;
-    g_reboot_explicit = 0;
-    g_fs_all = 0;
-    g_wifi_mode = 0;
-    g_conf_loaded = 0;
-    g_conf_ready = 0;
 }
 
 static void sdb_sync_ui_options(void)
@@ -2480,11 +2531,7 @@ static void *sdb_restart_worker(void *arg)
     sdb_reset_wifi_timers(1);
     __atomic_store_n(&g_shutting_down, 0, __ATOMIC_RELEASE);
 
-    struct sdb_config_backup old;
-    sdb_config_backup_save(&old);
-    sdb_config_clear();
-    if (!g_api || !g_api->file || !load_wifi_conf(g_api->file)) {
-        sdb_config_backup_restore(&old);
+    if (!g_api || !reload_sdb_config(g_api->file)) {
         sdb_logf("SDB_RESTART config invalid; keeping previous config");
     }
     sdb_sync_ui_options();
@@ -2494,7 +2541,7 @@ static void *sdb_restart_worker(void *arg)
         bring_up_wifi();
     }
     if (sdb_start_services(g_api)) {
-        sdb_logf("SDB_RESTART ok");
+        sdb_logf("SDB_RESTART workers started");
     } else {
         sdb_logf("SDB_RESTART failed to start service threads");
         (void)pilot_ui_set_module_desc("pilot_sdb.so", "SDB restart failed");
@@ -2527,7 +2574,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
     pthread_mutex_lock(&g_service_lock);
     if (!load_wifi_conf(file)) {
         pthread_mutex_unlock(&g_service_lock);
-        const char *message = "SDB_DISABLED: wifi.conf needs valid ssid, psk and token";
+        const char *message = "SDB_DISABLED: check wifi.conf and token";
         if (pm_api_compatible(api, offsetof(PilotApi, mlog) + sizeof(api->mlog))) {
             pm_emit_log(api, message);
         } else if (pm_api_compatible(api, offsetof(PilotApi, log) + sizeof(api->log)) &&
@@ -2559,7 +2606,6 @@ void sdb_host_test_set_conf(int allow_exec, int allow_reboot)
 {
     g_allow_exec = allow_exec;
     g_allow_reboot = allow_reboot;
-    g_reboot_explicit = 1;
     snprintf(g_token, sizeof(g_token), "%s", "sdb-host-test-token");
     g_conf_loaded = 1;
     g_conf_ready = 1;

@@ -79,28 +79,31 @@ socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`
 
 ## 构建
 
-在仓库根目录（WSL/Linux、AArch64 交叉编译器、匹配的机身 sysroot）：
+在仓库根目录执行以下命令。A6700 默认把 Wi-Fi 和 USB ECM
+编入同一个模块。构建脚本通过 Docker 编译和校验 USB 驱动，所需的本地固件、
+内核及分析文件路径见 [usb/build.sh](usb/build.sh)。默认从仓库上两级目录
+查找这些文件，其他目录可通过 `A6700_ROOT` 指定。
 
 ```sh
-# A6700 2.00 -> build/pilot_sdb.so
-PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
+# A6700 2.00 (Wi-Fi + USB ECM) -> build/pilot_sdb.so
+bash modules/sdb/build.sh
 
-# A7 C II 2.01 -> build/pilot_sdb_a7c2.so
+# A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
 PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
   PILOT_MODEL=a7c2 bash modules/sdb/build.sh
 
-# 同时构建两个默认产物
-PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
+# A6700 + A7 C II
+PILOT_MODEL=all bash modules/sdb/build.sh
 ```
 
-`PILOT_SYSROOT` 优先；也可用 `PILOT_A6700_SYSROOT` / `PILOT_A7C2_SYSROOT`。
-`PILOT_CC` / `AARCH64_CC` 选择交叉编译器。A6700 默认 sysroot 为其他模块使用的
-`cameraemu` 路径；A7 C II 请设置 `PILOT_A7C2_SYSROOT`（或 `PILOT_SYSROOT`）。
-显式传入输出路径可覆盖默认产物名：
+A6700 默认在容器内完成编译。双机型构建也能在同一容器内完成，USB
+驱动仅嵌入 A6700 产物。单独构建 A7 C II 时请准备 AArch64 交叉编译器及相应
+sysroot。`PILOT_SYSROOT` 优先于 `PILOT_A6700_SYSROOT` 和 `PILOT_A7C2_SYSROOT`。
+指定交叉工具链时，`PILOT_CC` 或 `AARCH64_CC` 选择编译器，A6700 的驱动仍由
+Docker 生成并校验。单机型构建可以传入输出路径：
 
 ```sh
-PILOT_SYSROOT=/path/to/a7c2-sysroot \
-  bash modules/sdb/build.sh build/pilot_sdb_a7c2.so
+bash modules/sdb/build.sh build/custom/pilot_sdb.so
 ```
 
 构建脚本会拒绝：非 AArch64、存在 `TEXTREL`、缺少
@@ -120,6 +123,23 @@ python3 -m unittest tools.tests.test_sdb_client
 qemu 测试实际执行生成的 AArch64 suspend/resume stub、校验寄存器恢复与
 事件 8/非 8 分支，并加载 mock `libWlanResource.so` 验证完整 hook 安装路径；
 `test_sdb_client.py` 覆盖交互 shell 的 cwd 标记包装/剥离。
+
+### USB 网卡（A6700 固件 2.00）
+
+安装 `build/pilot_sdb.so` 后插线，在相机弹窗里选「USB 网卡 (SDB)」即可启用 ECM。
+USB 沿用原来的监听、token、权限和客户端命令。链路建立后暂停 Wi-Fi，返回或拔线后
+释放网卡，按 `wifi.conf` 恢复 Wi-Fi。旧配置里的 `usb_mode` 会被忽略，下次保存时自动移除。
+
+电脑端使用 `192.168.77.1/30`，相机端为 `192.168.77.2:5555`。
+在 Mac 上设置好 `SDB_TOKEN` 后，插线并启用网卡，再运行以下命令。
+`ping` 会检查 USB 路由并完成 SDB 认证，成功时输出 `OK`。拔线前用 `down` 移除临时地址。
+
+```sh
+bash modules/sdb/usb/mac.sh up
+bash modules/sdb/usb/mac.sh ping
+python3 tools/sdb.py 192.168.77.2 ls sd:/pilot
+bash modules/sdb/usb/mac.sh down
+```
 
 ## 部署
 

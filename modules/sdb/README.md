@@ -88,30 +88,34 @@ description name, so either artifact name works in `modules.json`.
 
 ## Build
 
-From the repository root (WSL/Linux with an AArch64 cross compiler and the
-matching camera sysroot):
+Run these commands from the repository root. The default A6700 module includes
+Wi-Fi and USB ECM. Docker builds and verifies the USB drivers using the
+local firmware, kernel and analysis files listed in [usb/build.sh](usb/build.sh).
+The script looks two directories above the repository for these inputs. Set
+`A6700_ROOT` if they live elsewhere.
 
 ```sh
-# A6700 2.00 -> build/pilot_sdb.so
-PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
+# A6700 2.00 (Wi-Fi + USB ECM) -> build/pilot_sdb.so
+bash modules/sdb/build.sh
 
-# A7 C II 2.01 -> build/pilot_sdb_a7c2.so
+# A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
 PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
   PILOT_MODEL=a7c2 bash modules/sdb/build.sh
 
-# both default artifacts
-PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
+# A6700 + A7 C II
+PILOT_MODEL=all bash modules/sdb/build.sh
 ```
 
-`PILOT_SYSROOT` overrides the model-specific sysroot variable; `PILOT_CC` /
-`AARCH64_CC` select the cross compiler. The default A6700 sysroot is the
-`cameraemu` path used by the other modules; for A7 C II set
-`PILOT_A7C2_SYSROOT` (or `PILOT_SYSROOT`). An explicit output path overrides
-the default artifact:
+The default A6700 build runs inside the container. The two-model build can use
+the same container and embeds USB drivers only in the A6700 artifact. Standalone
+A7 C II builds require an AArch64 cross compiler and a matching sysroot.
+`PILOT_SYSROOT` takes precedence over `PILOT_A6700_SYSROOT` and
+`PILOT_A7C2_SYSROOT`. For host cross builds, `PILOT_CC` or `AARCH64_CC` selects
+the compiler. Docker still builds and checks the A6700 USB drivers.
+Single-model builds accept a custom output path:
 
 ```sh
-PILOT_SYSROOT=/path/to/a7c2-sysroot \
-  bash modules/sdb/build.sh build/pilot_sdb_a7c2.so
+bash modules/sdb/build.sh build/custom/pilot_sdb.so
 ```
 
 The build refuses an AArch64-less result, `TEXTREL`, a missing
@@ -134,6 +138,26 @@ the prologue replay, and loads a mock `libWlanResource.so` to exercise the
 full hook-install path (fingerprint checks, trampoline pool, entry patching,
 callbacks and sticky flags). `test_sdb_client.py` covers the interactive-shell
 cwd marker wrapper/scanner.
+
+### USB networking (A6700 firmware 2.00)
+
+Install `build/pilot_sdb.so` and connect the USB cable. Choose **USB 网卡 (SDB)**
+in the camera dialog to start ECM immediately. SDB uses the existing listener,
+token, permissions and CLI. Wi-Fi pauses when the USB link comes up. Closing
+the dialog or unplugging releases the interface and restores Wi-Fi according
+to `wifi.conf`. Older `usb_mode` entries are ignored and omitted on the next save.
+
+Use `192.168.77.1/30` on the computer and connect to `192.168.77.2:5555`.
+On macOS, set `SDB_TOKEN` and enable the USB interface on the camera. The ping
+checks routing and SDB authentication and prints `OK` on success. Run `down`
+before unplugging to remove the temporary address.
+
+```sh
+bash modules/sdb/usb/mac.sh up
+bash modules/sdb/usb/mac.sh ping
+python3 tools/sdb.py 192.168.77.2 ls sd:/pilot
+bash modules/sdb/usb/mac.sh down
+```
 
 ## Deployment
 

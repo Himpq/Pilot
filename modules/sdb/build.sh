@@ -4,7 +4,7 @@
 # Pilot: https://github.com/Himpq/Pilot
 # Build pilot_sdb for Sony ILCE-6700 2.00 and ILCE-7CM2 (A7 C II) 2.01.
 #
-#   bash modules/sdb/build.sh                         # a6700 -> build/pilot_sdb.so
+#   bash modules/sdb/build.sh                         # a6700 Wi-Fi + USB -> build/pilot_sdb.so
 #   PILOT_MODEL=a7c2 bash modules/sdb/build.sh        # a7c2  -> build/pilot_sdb_a7c2.so
 #   PILOT_MODEL=all bash modules/sdb/build.sh         # both default artifacts
 #   PILOT_MODEL=a7c2 bash modules/sdb/build.sh /path/to/pilot_sdb_a7c2.so
@@ -16,30 +16,28 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MODULE_DIR="$ROOT/modules/sdb"
 BUILD_DIR="$ROOT/build"
-MODEL="${PILOT_MODEL:-a6700}"
-OUT_ARG="${1:-}"
-
-CC="${PILOT_CC:-${AARCH64_CC:-}}"
-if [ -z "$CC" ]; then
-    if command -v aarch64-linux-gnu-gcc-11 >/dev/null 2>&1; then
-        CC="aarch64-linux-gnu-gcc-11"
-    elif command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-        CC="aarch64-linux-gnu-gcc"
-    else
-        echo "aarch64-linux-gnu-gcc not found (set PILOT_CC)" >&2
-        exit 1
-    fi
-fi
-command -v "$CC" >/dev/null 2>&1 || { echo "compiler $CC not found" >&2; exit 1; }
 
 build_one() {
     local model="$1"
     local out_override="${2:-}"
+    local CC="${PILOT_CC:-${AARCH64_CC:-}}"
     local model_flags=() model_sym default_out sysroot out soname
+
+    if [ -z "$CC" ]; then
+        if command -v aarch64-linux-gnu-gcc-11 >/dev/null 2>&1; then
+            CC="aarch64-linux-gnu-gcc-11"
+        elif command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+            CC="aarch64-linux-gnu-gcc"
+        else
+            echo "aarch64-linux-gnu-gcc not found (set PILOT_CC)" >&2
+            exit 1
+        fi
+    fi
+    command -v "$CC" >/dev/null 2>&1 || { echo "compiler $CC not found" >&2; exit 1; }
 
     case "$model" in
         a6700)
-            model_flags=(-DPILOT_MODEL_A6700)
+            model_flags=(-DPILOT_MODEL_A6700 -DPILOT_SDB_USB -I"${3:?A6700 needs the verified USB images}")
             model_sym="pilot_module_model_a6700"
             default_out="$BUILD_DIR/pilot_sdb.so"
             sysroot="${PILOT_SYSROOT:-${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}}"
@@ -124,13 +122,33 @@ build_one() {
     stat -c '%n %s bytes' "$out"
 }
 
-if [ "$MODEL" = "all" ]; then
-    if [ -n "$OUT_ARG" ]; then
-        echo "PILOT_MODEL=all does not accept an output path" >&2
-        exit 1
-    fi
-    build_one a6700
-    build_one a7c2
-else
-    build_one "$MODEL" "$OUT_ARG"
+# The USB builder sources build_one after generating and verifying the drivers.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    return
 fi
+
+model=${PILOT_MODEL:-a6700}
+if [[ $model == all && -n ${1:-} ]]; then
+    echo "PILOT_MODEL=all does not accept an output path" >&2
+    exit 1
+fi
+
+if [[ $model == a6700 || $model == all ]]; then
+    out=${1:-$BUILD_DIR/pilot_sdb.so}
+    if [[ -n ${PILOT_CC:-${AARCH64_CC:-}} || -n ${PILOT_SYSROOT:-${PILOT_A6700_SYSROOT:-}} ]]; then
+        # An explicit cross toolchain consumes the same verified images.
+        mkdir -p "$BUILD_DIR"
+        images=$(mktemp -d "$BUILD_DIR/sdb-images.XXXXXX")
+        trap 'rm -rf "$images"' EXIT
+        bash "$MODULE_DIR/usb/build.sh" --images "$images"
+        build_one a6700 "$out" "$images"
+    elif [[ $model == all && -z ${PILOT_A7C2_SYSROOT:-} && ! -d /opt/a7c2-sysroot ]]; then
+        # Both targets use the same glibc 2.25 ABI. Keep per-model flags and checks.
+        exec bash "$MODULE_DIR/usb/build.sh" "$out" all
+    else
+        bash "$MODULE_DIR/usb/build.sh" "$out"
+    fi
+    [[ $model == all ]] || exit 0
+    model=a7c2
+fi
+build_one "$model" "${1:-}"
