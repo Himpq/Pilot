@@ -4,7 +4,7 @@
 # Pilot: https://github.com/Himpq/Pilot
 # Build pilot_sdb for Sony ILCE-6700 2.00 and ILCE-7CM2 (A7 C II) 2.01.
 #
-#   bash modules/sdb/build.sh                         # a6700 -> build/pilot_sdb.so
+#   bash modules/sdb/build.sh                         # a6700 Wi-Fi + USB -> build/pilot_sdb.so
 #   PILOT_MODEL=a7c2 bash modules/sdb/build.sh        # a7c2  -> build/pilot_sdb_a7c2.so
 #   PILOT_MODEL=all bash modules/sdb/build.sh         # both default artifacts
 #   PILOT_MODEL=a7c2 bash modules/sdb/build.sh /path/to/pilot_sdb_a7c2.so
@@ -20,11 +20,16 @@ MODEL="${PILOT_MODEL:-a6700}"
 OUT_ARG="${1:-}"
 
 CC="${PILOT_CC:-${AARCH64_CC:-}}"
+
 if [ -z "$CC" ]; then
     if command -v aarch64-linux-gnu-gcc-11 >/dev/null 2>&1; then
         CC="aarch64-linux-gnu-gcc-11"
     elif command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
         CC="aarch64-linux-gnu-gcc"
+    elif [[ $MODEL == a6700 || ( $MODEL == all && -z $OUT_ARG ) ]] &&
+         [[ -z ${PILOT_SYSROOT:-${PILOT_A6700_SYSROOT:-}} ]]; then
+        # Hosts without a cross toolchain can still run the isolated camera build.
+        exec bash "$MODULE_DIR/usb/build.sh" "${OUT_ARG:-$BUILD_DIR/pilot_sdb.so}" "$MODEL"
     else
         echo "aarch64-linux-gnu-gcc not found (set PILOT_CC)" >&2
         exit 1
@@ -35,11 +40,12 @@ command -v "$CC" >/dev/null 2>&1 || { echo "compiler $CC not found" >&2; exit 1;
 build_one() {
     local model="$1"
     local out_override="${2:-}"
+    local images="${3:-}"
     local model_flags=() model_sym default_out sysroot out soname
 
     case "$model" in
         a6700)
-            model_flags=(-DPILOT_MODEL_A6700)
+            model_flags=(-DPILOT_MODEL_A6700 -I"$images")
             model_sym="pilot_module_model_a6700"
             default_out="$BUILD_DIR/pilot_sdb.so"
             sysroot="${PILOT_SYSROOT:-${PILOT_A6700_SYSROOT:-/home/cameraemu/.cache/a6700-kernel-20230712/a6700-original-boot/pilot-merged-root-test}}"
@@ -124,13 +130,23 @@ build_one() {
     stat -c '%n %s bytes' "$out"
 }
 
-if [ "$MODEL" = "all" ]; then
-    if [ -n "$OUT_ARG" ]; then
-        echo "PILOT_MODEL=all does not accept an output path" >&2
-        exit 1
+# The isolated kernel builder calls build_one with its freshly verified drivers.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    return
+fi
+
+if [[ $MODEL == all && -n $OUT_ARG ]]; then
+    echo "PILOT_MODEL=all does not accept an output path" >&2
+    exit 1
+fi
+if [[ $MODEL == a6700 || $MODEL == all ]]; then
+    images=$(mktemp -d)
+    trap 'rm -rf "$images"' EXIT
+    bash "$MODULE_DIR/usb/images.sh" "$MODULE_DIR/usb/a6700" > "$images/usb_images.h"
+    build_one a6700 "$OUT_ARG" "$images"
+    if [[ $MODEL == all ]]; then
+        build_one a7c2
     fi
-    build_one a6700
-    build_one a7c2
 else
     build_one "$MODEL" "$OUT_ARG"
 fi

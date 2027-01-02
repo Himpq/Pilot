@@ -82,10 +82,10 @@ socket / 线程 / Wi-Fi / discovery 之前直接 inactive）、`APMEM`、`MOD`/`
 在仓库根目录（WSL/Linux、AArch64 交叉编译器、匹配的机身 sysroot）：
 
 ```sh
-# A6700 2.00 -> build/pilot_sdb.so
+# A6700 2.00 (Wi-Fi + USB ECM/NCM) -> build/pilot_sdb.so
 PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
 
-# A7 C II 2.01 -> build/pilot_sdb_a7c2.so
+# A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
 PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
   PILOT_MODEL=a7c2 bash modules/sdb/build.sh
 
@@ -99,8 +99,20 @@ PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
 显式传入输出路径可覆盖默认产物名：
 
 ```sh
-PILOT_SYSROOT=/path/to/a7c2-sysroot \
-  bash modules/sdb/build.sh build/pilot_sdb_a7c2.so
+PILOT_SYSROOT=/path/to/a6700-sysroot \
+  bash modules/sdb/build.sh build/custom/pilot_sdb.so
+```
+
+A6700 的交叉编译会校验并嵌入[随仓库提供的 USB 驱动](usb/a6700/README.md)，
+只需原有工具链和 sysroot，即可离线构建 Wi-Fi、ECM 和 NCM。A7 C II 仅编入 Wi-Fi。
+
+如需从内核源码重新生成驱动并运行 USB 测试，准备好 [usb/build.sh](usb/build.sh)
+列出的本地文件后执行以下命令。脚本默认在仓库上两级目录查找这些文件，也可用
+`A6700_ROOT` 指定目录。未指定工具链和 sysroot 且找不到交叉编译器时，
+A6700 默认构建也会使用这条 Docker 路径。
+
+```sh
+bash modules/sdb/usb/build.sh
 ```
 
 构建脚本会拒绝：非 AArch64、存在 `TEXTREL`、缺少
@@ -120,6 +132,31 @@ python3 -m unittest tools.tests.test_sdb_client
 qemu 测试实际执行生成的 AArch64 suspend/resume stub、校验寄存器恢复与
 事件 8/非 8 分支，并加载 mock `libWlanResource.so` 验证完整 hook 安装路径；
 `test_sdb_client.py` 覆盖交互 shell 的 cwd 标记包装/剥离。
+
+### USB 网卡（A6700 固件 2.00）
+
+安装 `build/pilot_sdb.so` 后插线，在相机弹窗里选择「USB 网卡 (SDB)」。
+入口和连接页面跟随 Pilot 菜单的语言设置，支持简体中文、英语和德语。
+
+相机会先尝试 ECM。电脑已为 USB 设备分配地址或完成枚举后，若 6 秒内仍未建立
+数据链路，相机会自动断开并用 NCM 重新连接一次。只要 ECM 成功连通过，即使
+电脑还没设置 IP 或进入睡眠，本次连接都会保留 ECM。重新打开弹窗会再次从 ECM 开始。
+
+Windows 11 自带 [NCM 驱动](https://learn.microsoft.com/zh-cn/windows-hardware/drivers/usbcon/supported-usb-classes)，
+等 USB 网卡出现后再按下方地址配置 IPv4。Windows 10 可能需要另装兼容驱动。
+两种协议共用 SDB 的监听、token、权限和客户端命令。链路建立后暂停 Wi-Fi，
+退出或拔线后按 `wifi.conf` 恢复 Wi-Fi。
+
+电脑端使用 `192.168.77.1/30`，相机端为 `192.168.77.2:5555`。
+在 Mac 上设置好 `SDB_TOKEN` 后，插线并启用网卡，再运行以下命令。
+`ping` 会检查 USB 路由并完成 SDB 认证，成功时输出 `OK`。拔线前用 `down` 移除临时地址。
+
+```sh
+bash modules/sdb/usb/mac.sh up
+bash modules/sdb/usb/mac.sh ping
+python3 tools/sdb.py 192.168.77.2 ls sd:/pilot
+bash modules/sdb/usb/mac.sh down
+```
 
 ## 部署
 

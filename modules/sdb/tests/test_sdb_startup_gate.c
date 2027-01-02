@@ -30,7 +30,7 @@ static PilotStatus mock_read(const PilotFileApi *file, const char *name,
 
 static PilotStatus mock_log(const char *line)
 {
-    assert(strcmp(line, "SDB_DISABLED: wifi.conf needs valid ssid, psk and token") == 0);
+    assert(strcmp(line, "SDB_DISABLED: check wifi.conf and token") == 0);
     ++disabled_logs;
     return PILOT_STATUS_OK;
 }

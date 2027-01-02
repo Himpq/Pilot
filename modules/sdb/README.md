@@ -92,10 +92,10 @@ From the repository root (WSL/Linux with an AArch64 cross compiler and the
 matching camera sysroot):
 
 ```sh
-# A6700 2.00 -> build/pilot_sdb.so
+# A6700 2.00 (Wi-Fi + USB ECM/NCM) -> build/pilot_sdb.so
 PILOT_A6700_SYSROOT=/path/to/a6700-sysroot bash modules/sdb/build.sh
 
-# A7 C II 2.01 -> build/pilot_sdb_a7c2.so
+# A7 C II 2.01 (Wi-Fi) -> build/pilot_sdb_a7c2.so
 PILOT_A7C2_SYSROOT=/path/to/a7c2-sysroot \
   PILOT_MODEL=a7c2 bash modules/sdb/build.sh
 
@@ -110,8 +110,22 @@ PILOT_SYSROOT=/path/to/sysroot PILOT_MODEL=all bash modules/sdb/build.sh
 the default artifact:
 
 ```sh
-PILOT_SYSROOT=/path/to/a7c2-sysroot \
-  bash modules/sdb/build.sh build/pilot_sdb_a7c2.so
+PILOT_SYSROOT=/path/to/a6700-sysroot \
+  bash modules/sdb/build.sh build/custom/pilot_sdb.so
+```
+
+The A6700 cross build checks and embeds the [bundled USB drivers](usb/a6700/README.md).
+The original toolchain and sysroot suffice for an offline build with Wi-Fi, ECM
+and NCM. The A7 C II artifact includes Wi-Fi only.
+
+To rebuild the drivers from kernel source and run the USB tests, prepare the
+inputs listed in [usb/build.sh](usb/build.sh) and run the command below. Set
+`A6700_ROOT` if the files live outside the default location two directories
+above the repository. The default A6700 build also uses this Docker path when
+no toolchain or sysroot is specified and no cross compiler is found.
+
+```sh
+bash modules/sdb/usb/build.sh
 ```
 
 The build refuses an AArch64-less result, `TEXTREL`, a missing
@@ -134,6 +148,36 @@ the prologue replay, and loads a mock `libWlanResource.so` to exercise the
 full hook-install path (fingerprint checks, trampoline pool, entry patching,
 callbacks and sticky flags). `test_sdb_client.py` covers the interactive-shell
 cwd marker wrapper/scanner.
+
+### USB networking (A6700 firmware 2.00)
+
+Install `build/pilot_sdb.so` and choose **USB Ethernet (SDB)** in the camera's
+cable dialog. The entry and connection screen follow the Pilot menu language
+(English, Simplified Chinese or German).
+
+The camera tries ECM first. If the computer addresses or
+configures the device but leaves the data link down for six seconds, the
+camera reconnects once using NCM. The camera checks the link, so an ECM
+connection stays on ECM even before you set an IP address. Reopening the
+dialog starts with ECM again.
+
+Windows 11 includes the [Microsoft NCM driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes).
+Wait for the USB network adapter to appear before assigning the IPv4 address
+below. Windows 10 may require a compatible driver. Both protocols share the
+SDB listener, token, permissions and CLI. Wi-Fi pauses on link-up and resumes
+according to `wifi.conf` on exit or unplug.
+
+Use `192.168.77.1/30` on the computer and connect to `192.168.77.2:5555`.
+On macOS, set `SDB_TOKEN` and enable the USB interface on the camera. The ping
+checks routing and SDB authentication and prints `OK` on success. Run `down`
+before unplugging to remove the temporary address.
+
+```sh
+bash modules/sdb/usb/mac.sh up
+bash modules/sdb/usb/mac.sh ping
+python3 tools/sdb.py 192.168.77.2 ls sd:/pilot
+bash modules/sdb/usb/mac.sh down
+```
 
 ## Deployment
 
